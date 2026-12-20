@@ -1,0 +1,51 @@
+name: RC1 lab image (not release-approved)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 6e08acd60297dd2121f992d87f8bc3e325691183
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.5', cache: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Build and sign lab packages
+        shell: bash
+        env:
+          LAB_KEY: ${{ secrets.RC1_LAB_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = 6e08acd60297dd2121f992d87f8bc3e325691183
+          test -n "$LAB_KEY"
+          key=$(mktemp "$RUNNER_TEMP/rc1-key.XXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$LAB_KEY" > "$key"
+          unset LAB_KEY
+          (cd tools/release-sign && go build -trimpath -o "$RUNNER_TEMP/release-sign" .)
+          read -r kid pub < <("$RUNNER_TEMP/release-sign" pubkey "$key")
+          docker build --target go-agent -t pph-rc1-go .
+          id=$(docker create pph-rc1-go)
+          docker cp "$id":/out ./bin-home
+          docker rm "$id"
+          PATCHPLAN_RELEASE_KEY="$key" PATCHPLAN_RELEASE_PUBKEY="$pub" PATCHPLAN_RELEASE_SIGN_TOOL="$RUNNER_TEMP/release-sign" python3 packaging/build.py . bin-home release-packages
+          python3 -I scripts/release-gate.py release-packages --pubkey "$pub" --scope signing
+          rm -f "$key"
+          docker build --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$pub" -t patchplan-home:3.3.0-rc1 .
+          mkdir -p lab-output
+          docker save patchplan-home:3.3.0-rc1 | gzip > lab-output/patchplan-rc1.tar.gz
+          cp release-packages/RELEASE-TRUST.txt lab-output/
+          docker image inspect patchplan-home:3.3.0-rc1 --format '{{.Id}}' > lab-output/IMAGE-ID.txt
+          (cd lab-output && sha256sum patchplan-rc1.tar.gz RELEASE-TRUST.txt IMAGE-ID.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: patchplan-rc1-lab-amd64
+          path: lab-output/
+          if-no-files-found: error
+          retention-days: 7
