@@ -13,6 +13,8 @@ $taskName='Patchplan Home Agent - Windows Update'
 if ((Test-Path $guard) -or (Test-Path ($guard+'.retired')) -or (Test-Path $runtime) -or (Test-Path "$env:ProgramFiles\PatchplanHomeAgent - WinGet System") -or (Get-ScheduledTask -TaskName 'Patchplan Home Agent -*' -ErrorAction SilentlyContinue)) {throw 'Use a fresh disposable VM without Home deployments.'}
 if ((Get-FileHash -LiteralPath $Package).Hash -ne $SHA256) {throw 'Wrong test ZIP hash.'}
 $stage=Join-Path $env:ProgramFiles ('PatchplanHomeAcceptance-'+[guid]::NewGuid().ToString('N'))
+. (Join-Path $PSScriptRoot 'windows-acceptance-token.ps1')
+$secret=$null
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
  & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
@@ -23,7 +25,7 @@ try {
  $manifest=Get-Content -LiteralPath "$stage\manifest.json" -Raw | ConvertFrom-Json
  if ($manifest.profile -cne 'home' -or $manifest.target -cne 'windows-amd64') {throw 'Not a Windows Home ZIP.'}
  $server='https://127.0.0.1:49199'
- $secret=ConvertTo-SecureString ('home-'+('a'*64)) -AsPlainText -Force
+ $secret=New-HomeAcceptanceEnrollmentSecret
  $script:responses=[Collections.Generic.Queue[string]]::new()
  $script:enrollCount=0
  $script:failEnrollment=$false
@@ -77,4 +79,7 @@ try {
  & "$guard\Uninstall-Runner.ps1" -Channel windows-update -FullRemoval -Confirm:$false
  Assert-Removed
  Write-Output 'PASS: actual Windows task creation, Guard, rejection cleanup, Repair, pending job, offline removal, CLEAN, FULL retirement, RECOVER.'
-} finally {Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
+} finally {
+ if ($null -ne $secret) { $secret.Dispose() }
+ Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+}

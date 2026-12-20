@@ -49,6 +49,21 @@ def main():
     assert 'Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop' in analyzer
     assert '$issues = foreach' in analyzer and 'if ($issues) { exit 1 }' in analyzer
     assert '-Path agents/windows,packaging,scripts' not in analyzer
+    # K-24: acceptance credentials are synthetic and built directly as SecureString.
+    acceptance = (ROOT / 'scripts/home-windows-acceptance.ps1').read_text()
+    helper = (ROOT / 'scripts/windows-acceptance-token.ps1').read_text()
+    token_test = (ROOT / 'scripts/windows-acceptance-token.test.ps1').read_text()
+    for source in (acceptance, helper, token_test):
+        assert '-AsPlainText' not in source, 'acceptance fixture must not use plaintext conversion'
+        assert 'SuppressMessage' not in source, 'acceptance fixture must not suppress analyzer rules'
+    for source in (acceptance, token_test):
+        assert "Join-Path $PSScriptRoot 'windows-acceptance-token.ps1'" in source
+        assert 'New-HomeAcceptanceEnrollmentSecret' in source
+    for required in ('[System.Security.SecureString]::new()', 'RandomNumberGenerator]::Create()',
+                     '$rng.GetBytes($bytes)', '$secret.AppendChar(', '$secret.MakeReadOnly()'):
+        assert required in helper, 'synthetic SecureString fixture missing ' + required
+    assert '$secret.Dispose()' in acceptance and '^home-[a-f0-9]{64}$' in token_test
+    assert 'ZeroFreeBSTR' in token_test
     for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
         assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):
