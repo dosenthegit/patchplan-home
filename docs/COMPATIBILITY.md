@@ -1,57 +1,57 @@
-# Patchplan Home 3.3.0 – kompatibilitet (H-09)
+# Patchplan Home 3.3.0 – compatibility (H-09)
 
-Gäller endast Patchplan Home Edition.
+Applies only to Patchplan Home Edition.
 
-## Versioner i den här releasen
+## Versions in this release
 
-| Komponent | Version | Var den anges |
+| Component | Version | Location |
 |---|---|---|
 | Server (container) | 3.3.0 | `package.json` `version` |
-| Agentpaket (release) | 3.2.0 | `package.json` `agentVersion`, `release.json` |
-| Linux-agent (Go) | 3.2.0 | `components.linux` och binären (`--version`) |
-| Windows-agent (Runner.ps1 + Go-motor) | 3.2.0 | `components.windows` |
-| Lokal Guard | 3.2.0 | `components.guard`, `patchplan-guard version`. `build.py` kontrollerar att `guard/main.go` stämmer |
-| Agent-API | 1 | `components.api`, skickas av agenten som `agentApi` |
-| Releaseschema | `patchplan-home-release-v2` | `release.json`, verifieras av launcher, `setup.sh`/`Setup.ps1`, maint och Guard |
-| Trust store-schema | `patchplan-home-trust-v1` | `/etc/patchplan-home-release-trust/release-keys.json` och `C:\Program Files\Patchplan Home Release Trust\release-keys.json` |
-| Jobbjournal | schema 2 (`mutationStarted`, `executorLaunched`) | Agenternas tillståndskataloger. Schema 1 läses och migreras. |
-| Releaseinnehåll | `patchplan-home-release-contents-v1` | `packaging/release-contents.json`. Installerade verifierare kräver minimimängden, så att senare releaser kan lägga till filer; gaten kräver exakt mängd. |
-| Acceptansevidens | `patchplan-home-acceptance-evidence-v2` (krav `patchplan-home-acceptance-requirements-v2`); v1 nekas uttryckligen och måste spelas in på nytt (K-13) | `release/acceptance-requirements.json`, `docs/RELEASE-ACCEPTANCE.md` |
-| Windows-uppgift | utan exekveringsgräns (PT0S), IgnoreNew | Uppgifter från före 3.3.0 normaliseras vid uppgradering och repair. |
+| Agent packages (release) | 3.2.0 | `package.json` `agentVersion`, `release.json` |
+| Linux agent (Go) | 3.2.0 | `components.linux` and binary (`--version`) |
+| Windows agent (Runner.ps1 + Go engine) | 3.2.0 | `components.windows` |
+| Local Guard | 3.2.0 | `components.guard`, `patchplan-guard version`. `build.py` checks `guard/main.go` matches |
+| Agent API | 1 | `components.api`, sent by agent as `agentApi` |
+| Release schema | `patchplan-home-release-v2` | `release.json`, verified by launcher, `setup.sh`/`Setup.ps1`, maint and Guard |
+| Trust store schema | `patchplan-home-trust-v1` | `/etc/patchplan-home-release-trust/release-keys.json` and `C:\Program Files\Patchplan Home Release Trust\release-keys.json` |
+| Job journal | schema 2 (`mutationStarted`, `executorLaunched`) | Agent state directories. Schema 1 is read and migrated. |
+| Release contents | `patchplan-home-release-contents-v1` | `packaging/release-contents.json`. Installed verifiers require minimum contents, permitting additions in future releases; the gate requires exact contents. |
+| Acceptance evidence | `patchplan-home-acceptance-evidence-v2` (requirements `patchplan-home-acceptance-requirements-v2`); v1 explicitly rejected and must be recorded again (K-13) | `release/acceptance-requirements.json`, `docs/RELEASE-ACCEPTANCE.md` |
+| Windows task | no execution limit (PT0S), IgnoreNew | Pre-3.3.0 tasks normalized during upgrade and repair. |
 
-## Server 3.3.0 mot agenter
+## Server 3.3.0 with agents
 
-| Agentversion | Status | Beteende |
+| Agent version | Status | Behaviour |
 |---|---|---|
-| 3.2.0 (den här releasen) | **Stöds, lägsta version för underhållsjobb** | Alla 3.3.0-skydd gäller: lokala spärrar, journal schema 2, ingen kill under paketoperationer, leveransklasser, lokal releaseverifiering, offline-underhåll. |
-| 2.2.0–3.1.x (bland annat 3.1.9/3.1.10 från 3.2.3) | **Endast inventering tills värden uppgraderats** | Servern tar emot poll, inventering och rapporter (API 1). Den erbjuder dock inga underhållsjobb (patch eller omstart), och ett claim nekas med 403. Agent status visar *Update required* och *Inventory only*. Skälet är att äldre agenter saknar 3.3.0-skydden (H-10, H-04, H-07, N-03, N-13 och N-14) och inte får kringgå dem. Jobb som redan pågick vid serveruppgraderingen kan fortfarande rapporteras. Uppgradera med den verifierande launchern, så återupptas planerade jobb med samma registrering. Lägsta version för underhållsjobb är `minimumMutatingAgent` i `schedule.mjs`. |
-| 2.0.158–2.1.x | Endast migrering | Servern svarar 403 på claim, Trivy-data och borttagning. Agenten måste uppgraderas lokalt. |
-| Äldre än 2.0.158, eller okänd version | Blockeras | 426 `Agent 2.0.158 or later required`. |
-| Annan `agentApi` än 1 | Blockeras | 426 `Unsupported agent API`. |
+| 3.2.0 (this release) | **Supported, minimum version for maintenance jobs** | All 3.3.0 protections apply: local holds, journal schema 2, no killing package operations, delivery classes, local release verification, offline maintenance. |
+| 2.2.0–3.1.x (including 3.1.9/3.1.10 from 3.2.3) | **Inventory only until the host is upgraded** | Server accepts polling, inventory and reports (API 1). It offers no maintenance jobs (patch/reboot); claims are rejected with 403. Agent status displays *Update required* and *Inventory only*. Older agents lack 3.3.0 protections (H-10, H-04, H-07, N-03, N-13 and N-14) and must not bypass them. Jobs already active during server upgrade may still report. Upgrade via the verifying launcher; scheduled jobs resume with existing enrollment. Minimum maintenance agent version is `minimumMutatingAgent` in `schedule.mjs`. |
+| 2.0.158–2.1.x | Migration only | Server returns 403 for claim, Trivy data and removal. Local upgrade required. |
+| Older than 2.0.158 or unknown version | Blocked | 426 `Agent 2.0.158 or later required`. |
+| `agentApi` other than 1 | Blocked | 426 `Unsupported agent API`. |
 
-Servern kan aldrig uppgradera en agent på distans. `agent-update`, `agent-check`, `go-stage` och nedladdning av runner returnerar 410. Uppgradering sker bara lokalt: med launchern på värden (3.2.3-värdar) eller med `patchplan-home-maint upgrade` / `Maint-Windows.ps1 -Operation Upgrade` (värdar med 3.3.0-verktygen).
+The server can never remotely upgrade an agent. `agent-update`, `agent-check`, `go-stage` and runner download return 410. Upgrades are local: via launcher (3.2.3 hosts) or `patchplan-home-maint upgrade` / `Maint-Windows.ps1 -Operation Upgrade` (hosts with 3.3.0 tools).
 
-## Agent mot lokal Guard
+## Agent with local Guard
 
-| Kombination | Status | Kommentar |
+| Combination | Status | Comment |
 |---|---|---|
-| Agent 3.2.0 + Guard 3.2.0 | **Stöds** | Installeras och uppgraderas alltid tillsammans ur samma signerade release. |
-| Agent 3.2.0 + Guard 3.1.x | Stöds inte | Kan bara uppstå om en uppgradering avbröts. Agenten rapporterar `GUARD_VERSION_UNKNOWN`, och `patchplan-home-maint repair` (eller `Maint-Windows -Operation Repair`) återställer en konsistent release. Guard 3.1.x saknar `release-verify`, `rotation-verify` och den beständiga replay-gränsen. |
-| Agent 3.1.x + Guard 3.2.0 | Stöds inte | Uppstår inte vid normal installation. |
+| Agent 3.2.0 + Guard 3.2.0 | **Supported** | Always installed and upgraded together from the same signed release. |
+| Agent 3.2.0 + Guard 3.1.x | Unsupported | Can only occur after interrupted upgrade. Agent reports `GUARD_VERSION_UNKNOWN`; `patchplan-home-maint repair` (or `Maint-Windows -Operation Repair`) restores a consistent release. Guard 3.1.x lacks `release-verify`, `rotation-verify` and persistent replay boundary. |
+| Agent 3.1.x + Guard 3.2.0 | Unsupported | Does not arise during normal installation. |
 
-Det lokala underhållsverktyget skickar aldrig okända flaggor till runtimes äldre än 3.2.0. `--maintenance-check` används bara mot agenter som rapporterar 3.2.0 eller senare, och äldre värdar hanteras av launcherns legacy-väg.
+Local maintenance never passes unknown flags to runtimes older than 3.2.0. `--maintenance-check` is used only with agents reporting 3.2.0 or later; the launcher legacy path handles older hosts.
 
-## Server 3.2.3 mot agenter 3.2.0
+## Server 3.2.3 with agents 3.2.0
 
-Stöds inte och är inte testat. Uppgradera servern först och värdarna därefter. Mellan de två stegen får värdarna bara inventering, inga underhållsjobb. Om servern rullas tillbaka till 3.2.3 behåller 3.2.0-agenterna sina lokala spärrar. Den gamla servern förstår dock inte `localHold`, `deliveryDiagnostic` eller `lateReport`, och dess paket är osignerade, så de verifierande verktygen vägrar installera dem.
+Unsupported and untested. Upgrade the server first, then hosts. Between steps hosts receive inventory only, no maintenance jobs. If the server is rolled back to 3.2.3, agents 3.2.0 retain local holds. However, the old server does not understand `localHold`, `deliveryDiagnostic` or `lateReport`, and its unsigned packages are refused by verifying tools.
 
-## Databas och konfiguration
+## Database and configuration
 
-- Schemaändringar i 3.3.0 är bara tillägg: kolumnerna `schedule_result.late_report` och `schedule_runner.local_hold`. De skapas automatiskt vid start. Befintliga data, profiler och scheman bevaras.
-- En 3.2.3-server ignorerar de nya kolumnerna. En säker rollback av servern återställer ändå den säkerhetskopia som togs före uppgraderingen (se MIGRATION-ROLLBACK).
-- Ny obligatorisk serverkonfiguration: `PATCHPLAN_BACKEND_TRANSPORT` (`tls`, `loopback-proxy` eller `isolated-http`; i compose är standard `loopback-proxy`) och, för `isolated-http`, `PATCHPLAN_TRUSTED_PROXIES`. Om varken ett giltigt val eller ett TLS-certifikat finns startar servern inte. Det finns ingen tyst klartextfallback.
-- Restore kräver numera ett uttryckligt `--tokens=revoke|keep`. `keep` behåller bara token som fortfarande är giltiga i den nuvarande databasen och nekas om den saknas.
+- 3.3.0 schema changes are additive only: `schedule_result.late_report` and `schedule_runner.local_hold`. Created automatically on startup. Existing data, profiles and schedules retained.
+- A 3.2.3 server ignores new columns. Safe server rollback nevertheless restores the pre-upgrade backup (see MIGRATION-ROLLBACK).
+- New mandatory configuration: `PATCHPLAN_BACKEND_TRANSPORT` (`tls`, `loopback-proxy` or `isolated-http`; Compose defaults to `loopback-proxy`) and, for `isolated-http`, `PATCHPLAN_TRUSTED_PROXIES`. Without a valid choice or TLS certificate, the server refuses startup. No silent plaintext fallback.
+- Restore requires explicit `--tokens=revoke|keep`. `keep` retains only tokens still valid in the current database and is rejected if the database is unavailable.
 
-## Plattformar
+## Platforms
 
-Agentpaketen byggs för `linux-amd64`, `linux-arm64` och `windows-amd64`. Pakethanterarna apt, dnf/dnf5, zypper och apk stöds (se SECURITY-MODEL.md). Native-verifiering på respektive distribution och på Windows har inte gjorts i 3.3.0-arbetsmiljön (se TEST-MATRIX).
+Agent packages are built for `linux-amd64`, `linux-arm64` and `windows-amd64`. apt, dnf/dnf5, zypper and apk are supported (see SECURITY-MODEL.md). Native verification on individual distributions and Windows was not conducted in the 3.3.0 development environment (see TEST-MATRIX).

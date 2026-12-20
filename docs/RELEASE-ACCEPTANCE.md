@@ -1,190 +1,188 @@
-# Patchplan Home – releaseacceptans och evidens (K-01, K-03, K-06, K-12, K-13)
+# Patchplan Home – release acceptance and evidence (K-01, K-03, K-06, K-12, K-13)
 
-Gäller endast Patchplan Home Edition. Dokumentet beskriver vad `scripts/release-gate.py` kräver innan en release får godkännas och hur evidensen tas fram och verifieras. **3.3.0 är fortfarande EJ RELEASEGODKÄND.** Native-evidens, Docker-bygget, digest-pinning och signering med ägarens nyckel saknas, och gaten nekar därför.
+Applies only to Patchplan Home Edition. This document describes what `scripts/release-gate.py` requires before approving a release and how evidence is produced and verified. **3.3.0 is still NOT RELEASE-APPROVED.** Native evidence, Docker build, digest pinning and signing with the owner's key remain outstanding; the gate rejects the release.
 
-## 1. Två nivåer i gaten
+## 1. Two gate levels
 
-| Nivå | Kommando | Vad den visar |
+| Level | Command | What it demonstrates |
 |---|---|---|
-| Signeringskontroll | `release-gate.py <paket> --pubkey <releasenyckel> --scope signing` | Releaseuppsättningen är komplett och signerad (avsnitt 2). Den körs i image-bygget för förbyggda paket. **Ingen releaseacceptans.** |
-| Fullständig releaseacceptans | `release-gate.py <paket> --pubkey <releasenyckel> --dockerfile Dockerfile --evidence <katalog> --evidence-pubkey <acceptansnyckel> --git-commit <40 hex>` | Allt i signeringskontrollen, och dessutom digest-pinning (avsnitt 3), signerad native- och byggevidens för varje obligatorisk plattform (avsnitt 4) och att gaten körs från en ren checkout av exakt den commit som evidensen gäller. |
+| Signing check | `release-gate.py <packages> --pubkey <release-key> --scope signing` | Complete, signed release set (section 2). Runs in the image build for prebuilt packages. **Not release acceptance.** |
+| Full release acceptance | `release-gate.py <packages> --pubkey <release-key> --dockerfile Dockerfile --evidence <directory> --evidence-pubkey <acceptance-key> --git-commit <40 hex>` | All signing checks plus digest pinning (section 3), signed native and build evidence for every mandatory platform (section 4), and a clean checkout of the exact commit covered by evidence. |
 
-Alla argument i den fullständiga nivån är obligatoriska. Om något saknas nekar gaten, och den kan inte ge ett godkännande utan evidens.
+Every full-scope argument is mandatory. Missing items cause rejection; the gate cannot approve without evidence.
 
-## 2. Komplett releaseuppsättning (K-06)
+## 2. Complete release set (K-06)
 
-`packaging/release-contents.json` (schema `patchplan-home-release-contents-v1`) är den enda definitionen av en komplett Home-release:
+`packaging/release-contents.json` (schema `patchplan-home-release-contents-v1`) is the sole definition of a complete Home release:
 
-- tre agentpaket: `patchplan-home-<version>-linux-amd64.zip`, `-linux-arm64.zip` och `-windows-amd64.zip`;
-- två launchers: `-linux-install.py` och `-windows-install.ps1`;
-- metadatafilerna `RELEASE-INDEX.json`, `RELEASE-INDEX.sig`, `RELEASE-STATUS`, `RELEASE-TRUST.txt`, `SHA256SUMS` och `INSTALL-SHA256SUMS`;
-- en exakt fillista per plattform inne i varje paket. Där ingår Guard, agentens runtime, de lokala underhållsverktygen (`maint-linux.py`, `patchplan-home-maint` respektive `Maint-Windows.ps1`) och verifierarna.
+- Three agent packages: `patchplan-home-<version>-linux-amd64.zip`, `-linux-arm64.zip` and `-windows-amd64.zip`.
+- Two launchers: `-linux-install.py` and `-windows-install.ps1`.
+- Metadata: `RELEASE-INDEX.json`, `RELEASE-INDEX.sig`, `RELEASE-STATUS`, `RELEASE-TRUST.txt`, `SHA256SUMS` and `INSTALL-SHA256SUMS`.
+- Exact per-platform file list inside each package, including Guard, agent runtime, local maintenance tools (`maint-linux.py`, `patchplan-home-maint` and `Maint-Windows.ps1`) and verifiers.
 
-Definitionen kopieras ordagrant till Guard (`guard/release-contents.json`, inbäddad med go:embed), till Python-verifieraren och till PowerShell-verifieraren. `scripts/check-shared-sources.py` kontrollerar att kopiorna är identiska. Servern läser filen direkt.
+The definition is copied verbatim to Guard (`guard/release-contents.json`, embedded with go:embed), Python verifier and PowerShell verifier. `scripts/check-shared-sources.py` verifies identical copies. The server reads the file directly.
 
-| Kontroll | Var |
+| Check | Where |
 |---|---|
-| Ett signerat paket som saknar en obligatorisk fil nekas | Launcher (Python), `setup.sh`, maint, Guard `release-verify` (Go), `ReleaseVerify.ps1`, Windows-launchern |
-| Releaseindexet har exakta fält, giltig version och strikt sorterade, unika poster (även skiftlägesokänsligt). Storlekar och hashar är rimliga. | Python, PowerShell (maint-nedladdning), servern (kanonisk JSON, inga dubbla nycklar) |
-| Indexet listar varje obligatoriskt paket och varje launcher | Installerade verktyg: minimimängden, eftersom en senare release kan lägga till filer. Gaten: exakt mängd. |
-| Paketen innehåller exakt den definierade fillistan, har indexets version och package.json:s komponentversioner och är byggda för målet i sitt namn | Gaten |
-| Inga oväntade filer och inga namnkollisioner på skiftlägesokänsliga filsystem. `SHA256SUMS`, `INSTALL-SHA256SUMS` och `RELEASE-TRUST.txt` stämmer med indexet. | Gaten |
+| Signed package missing mandatory file rejected | Python launcher, `setup.sh`, maint, Guard `release-verify` (Go), `ReleaseVerify.ps1`, Windows launcher |
+| Release index has exact fields, valid version, strictly sorted unique entries (including case-insensitive comparison), reasonable sizes and hashes | Python, PowerShell (maint download), server (canonical JSON, no duplicate keys) |
+| Index lists every mandatory package and launcher | Installed tools: minimum set to permit additions in future releases. Gate: exact set. |
+| Packages contain exact defined file list, index version and package.json component versions and are built for the target in their names | Gate |
+| No unexpected files or case-insensitive name collisions; `SHA256SUMS`, `INSTALL-SHA256SUMS` and `RELEASE-TRUST.txt` agree with index | Gate |
 
-Installerade verifierare kräver minimimängden i stället för exakt mängd. Annars skulle en senare release som lägger till en fil inte kunna installeras av äldre verktyg. Den exakta kontrollen görs av gaten vid release.
+Installed verifiers require the minimum set instead of the exact set so that older tools can install later releases adding files. The gate enforces exact contents at release time.
 
-## 3. Digest-pinning av basbilder (K-03)
+## 3. Base-image digest pinning (K-03)
 
-Gaten tolkar Dockerfile:n som BuildKit gör (K-12): godtyckliga blanksteg och tabbar, instruktioner i valfritt skiftläge, radfortsättningar med kommentarer och tomma rader emellan, JSON-form för `COPY`/`ADD`, parserdirektiv, globala och lokala `ARG`, `FROM --platform=…`, namngivna och numrerade steg och `scratch`. Syntax som gaten inte kan tolka säkert nekas: okända flaggor, heredocs, andra escape-tecken än `\`, oläsbar JSON-form, oläsbara `--mount` och annoteringar, okända instruktioner och oavslutade radfortsättningar. Varje extern image måste vara pinnad med en fullständig digest (`namn[:tagg]@sha256:<64 små hex-tecken>`). Det gäller i:
+The gate interprets Dockerfiles as BuildKit does (K-12): arbitrary spaces and tabs, case-insensitive instructions, line continuations interspersed with comments and blank lines, JSON-form COPY/ADD, parser directives, global and local ARG, FROM --platform=…, named and numbered stages and scratch. Syntax it cannot interpret safely is rejected: unknown flags, heredocs, escape characters other than backslash, unreadable JSON form, unreadable --mount and annotations, unknown instructions and unfinished continuations. Every external image must be pinned by full digest (`name[:tag]@sha256:<64 lowercase hex characters>`). This applies to:
 
 - `FROM`;
-- `COPY --from` och `ADD --from`;
+- `COPY --from` and `ADD --from`;
 - `RUN --mount=…from=`;
-- parserdirektivet `# syntax=`.
+- parser directive `# syntax=`.
 
-Gaten nekar följande:
+The gate rejects:
 
-- en referens till ett steg som inte har definierats tidigare (också numrerade steg);
-- `RUN --network` annat än `default`/`none` och `RUN --security` annat än `sandbox`;
-- en variabel som inte kan lösas upp;
-- en build argument i en image-referens utan allowlist (`# release-gate: arg NAMN=a|b`), eller med ett tillåtet värde som leder till en opinnad image;
-- `ADD` från en URL;
+- References to stages not previously defined, including numbered stages.
+- `RUN --network` other than default/none and `RUN --security` other than sandbox.
+- Unresolvable variables.
+- Build arguments in image references without an allowlist (`# release-gate: arg NAME=a|b`) or with an allowed value resulting in an unpinned image.
+- `ADD` from a URL.
 - `ONBUILD`.
 
-`PATCHPLAN_PACKAGES` är den enda tillåtna variabeln (värdena `build` och `prebuilt`). Steget `build-args` stoppar dessutom bygget för alla andra värden.
+`PATCHPLAN_PACKAGES` is the only allowed variable (values build and prebuilt). The build-args stage additionally refuses all other values.
 
-Så uppdateras en basbild:
+To update a base image:
 
-1. Hämta digest för den granskade taggen: `docker buildx imagetools inspect <image:tag>`.
-2. Ersätt referensen med `image:tag@sha256:…` i en commit.
-3. Bygg två gånger och kontrollera reproducerbarheten (`scripts/reproducible-build.test.py`).
-4. Lägg in de upplösta digests i evidensen för `server-image` (`build.baseImages`). Gaten kräver att de stämmer exakt med Dockerfile:n och med de digests som BuildKit faktiskt löste upp enligt byggets provenance (avsnitt 4.4).
+1. Retrieve the digest of the reviewed tag: `docker buildx imagetools inspect <image:tag>`.
+2. Replace the reference with `image:tag@sha256:…` in a commit.
+3. Build twice and check reproducibility (`scripts/reproducible-build.test.py`).
+4. Include resolved digests in server-image evidence (`build.baseImages`). The gate requires exact agreement with Dockerfile and the digests actually resolved by BuildKit according to build provenance (section 4.4).
 
-Hitta aldrig på en digest. I 3.3.0-arbetsmiljön finns ingen registry-åtkomst, så basbilderna är fortfarande opinnade (BLOCKED).
+Never invent a digest. The 3.3.0 development environment lacks registry access, so base images remain unpinned (BLOCKED).
 
-## 4. Evidens (K-01)
+## 4. Evidence (K-01)
 
-### 4.1 Krav
+### 4.1 Requirements
 
-`release/acceptance-requirements.json` (schema `patchplan-home-acceptance-requirements-v2`) listar de obligatoriska plattformarna och testfallen:
+`release/acceptance-requirements.json` (schema `patchplan-home-acceptance-requirements-v2`) lists mandatory platforms and cases:
 
-- Debian 12 och 13, Ubuntu 24.04 (amd64 och arm64), Rocky Linux, Fedora, Alpine Linux och openSUSE Leap;
-- Windows 11, Windows Server 2022 och Windows Server 2025;
-- `server-image`, som omfattar Docker-bygge, CVE-skanning, reproducerbart bygge, CI för Linux och Windows, Synology-proxy, nekad direktåtkomst till backend, backup och restore under jobb samt webbläsartest.
+- Debian 12 and 13, Ubuntu 24.04 (amd64 and arm64), Rocky Linux, Fedora, Alpine Linux and openSUSE Leap.
+- Windows 11, Windows Server 2022 and 2025.
+- `server-image`, covering Docker build, CVE scan, reproducible build, Linux and Windows CI, Synology proxy, direct backend denial, backup/restore during jobs and browser testing.
 
-Linux- och Windows-plattformar måste testas i `vm` eller `physical`. Korskompilering, mockar, chroot och containrar räknas inte som native.
+Linux and Windows platforms must be tested in `vm` or `physical`. Cross-compilation, mocks, chroot and containers are not native. Arm64 is required because a linux-arm64 package is distributed.
 
-Arm64-kravet följer av att ett linux-arm64-paket distribueras.
+### 4.2 Document format
 
-### 4.2 Dokumentformat
-
-Evidenskatalogen innehåller följande:
+The evidence directory contains:
 
 ```
-<plattform>.json            kanonisk JSON (sorterade nycklar, inga mellanslag), schema patchplan-home-acceptance-evidence-v2
-<plattform>.json.sig        base64 Ed25519-signatur över exakt dessa byte, gjord med acceptansnyckeln
-logs/<plattform>/<test>.log rålogg för varje testfall
-attestations/<fil>          attestationspaket för CI-evidens
-build/<fil>.json            server-image: buildx --metadata-file med BuildKit-provenance
-image/<fil>.json            server-image: OCI-manifestet och, om ett sådant skickades, OCI-indexet (råa byte)
-scan/<fil>.json             server-image: Trivy-rapporten (JSON) för exakt den godkända imagen
+<platform>.json            canonical JSON (sorted keys, no spaces), schema patchplan-home-acceptance-evidence-v2
+<platform>.json.sig        base64 Ed25519 signature over exact bytes, made with the acceptance key
+logs/<platform>/<test>.log raw log for each test case
+attestations/<file>        attestation bundle for CI evidence
+build/<file>.json          server-image: buildx --metadata-file with BuildKit provenance
+image/<file>.json          server-image: OCI manifest and, if pushed, OCI index (raw bytes)
+scan/<file>.json           server-image: Trivy report (JSON) for exact approved image
 ```
 
-Evidens i det gamla schemat `patchplan-home-acceptance-evidence-v1` nekas uttryckligen med meddelandet att den ska spelas in på nytt. Den godtas aldrig tyst.
+Old schema `patchplan-home-acceptance-evidence-v1` is explicitly rejected with a message requiring re-recording; never silently accepted.
 
-Fälten i dokumentet:
+Document fields:
 
-| Fält | Innehåll |
+| Field | Contents |
 |---|---|
-| `synthetic` | Måste vara `false`. Syntetiska testfixtures (`scripts/acceptance_fixture.py`) har `true` och nekas alltid. |
-| `release` | `serverVersion`, `agentVersion`, `guardVersion`, `apiVersion`, fullständig `gitCommit`, `releaseIndexSha256` (SHA-256 över `RELEASE-INDEX.json`) och `dockerfileSha256` (SHA-256 över Dockerfile i `gitCommit`) |
-| `source` | `kind` (`ci`/`manual`), `id`, `url`, `operator`, `attestation` |
-| `environment` | `builder` och `tools` (verktyg och versioner) |
-| `platform` | `id`, `os`, `osVersion` (måste matcha kravet), `arch`, `kind` |
-| `build`, `image`, `scan` | Bara för `server-image` (annars `null`), se avsnitt 4.5 |
-| `startedAt`, `finishedAt` | RFC 3339 i UTC. Inte i framtiden. |
-| `artifacts` | `name` och `sha256` för de testade artefakterna. De måste finnas i indexet med samma hash och täcka plattformens paket och launcher. |
-| `tests` | Per testfall: `id`, `result`, `log`, `logSha256`, `startedAt`, `finishedAt`. Varje obligatoriskt testfall ska finnas en gång med `PASS`. FAIL, BLOCKED, SKIPPED och NOT_APPLICABLE underkänns. Okända och dubbla identifierare nekas. |
+| `synthetic` | Must be false. Synthetic fixtures (`scripts/acceptance_fixture.py`) use true and are always rejected. |
+| `release` | serverVersion, agentVersion, guardVersion, apiVersion, full gitCommit, releaseIndexSha256 (SHA-256 of RELEASE-INDEX.json), dockerfileSha256 (SHA-256 of Dockerfile in gitCommit). |
+| `source` | kind (ci/manual), id, url, operator, attestation |
+| `environment` | builder and tools (tools and versions) |
+| `platform` | id, os, osVersion (must match requirement), arch, kind |
+| `build`, `image`, `scan` | Only for server-image (otherwise null); see section 4.4 |
+| `startedAt`, `finishedAt` | RFC 3339 UTC; not in the future |
+| `artifacts` | name and sha256 of tested artifacts, matching index hashes and covering platform package and launcher |
+| `tests` | Per case: id, result, log, logSha256, startedAt, finishedAt. Each mandatory case exactly once with PASS. FAIL, BLOCKED, SKIPPED and NOT_APPLICABLE rejected; unknown and duplicate IDs rejected. |
 
-Varje logg måste innehålla raderna `COMMIT <40 hex>`, `TEST <id>` och `RESULT PASS`, och den måste stämma med `logSha256`. Loggar för `server-image` måste dessutom ha raden `IMAGE <manifest- eller indexdigest>` för exakt den image som dokumentet godkänner. Loggar från ett tidigare eller annat bygge godtas därför inte.
+Each log must contain `COMMIT <40 hex>`, `TEST <id>` and `RESULT PASS`, matching logSha256. Server-image logs must additionally contain `IMAGE <manifest or index digest>` for the exact approved image. Logs from previous or different builds are therefore rejected.
 
-### 4.3 Förtroendemodell
+### 4.3 Trust model
 
-En självdeklarerad PASS-status räcker aldrig, och en CI-identifierare är inget bevis i sig. Gaten godtar bara evidens som är signerad med **acceptansnyckeln**:
+Self-declared PASS is never sufficient and a CI identifier is not proof by itself. The gate accepts only evidence signed by the **acceptance key**:
 
-- Acceptansnyckeln är en Ed25519-nyckel som är skild från releasenyckeln. Gaten nekar om de är samma.
-- Ägaren förvarar den offline och pinnar den med `--evidence-pubkey`.
-- Ägaren publicerar dess nyckel-ID tillsammans med release trust-bladet.
+- Separate Ed25519 key from the release key. Identical keys are rejected.
+- Owner stores it offline and pins it with `--evidence-pubkey`.
+- Owner publishes the key ID with the release trust sheet.
 
-Ägaren signerar ett evidensdokument först efter att ha kontrollerat följande:
+Before signing evidence, the owner verifies:
 
-1. **CI-evidens** (`source.kind = ci`). CI-jobbet laddar upp resultatfiler och loggar som artefakter med en GitHub artifact attestation (`actions/attest-build-provenance`). Ägaren verifierar attestationen med `gh attestation verify <fil> --repo <ägare/repo>` och kontrollerar att den gäller rätt workflow, commit och artefakthash. Attestationspaketet läggs i `attestations/`, och gaten kontrollerar dess hash. Gaten kan inte själv verifiera Sigstore offline; den förlitar sig på ägarens signatur för det steget.
-2. **Manuell native-evidens** (`source.kind = manual`). Testaren kör stegen i ACCEPTANCE-TEST-PLAN.md i en VM eller på fysisk maskin och lämnar dokumentet och loggarna. `operator` anger testaren. Ägaren granskar loggarna och kontrollerar att hashar, commit och testfall stämmer innan dokumentet signeras.
+1. **CI evidence** (source.kind = ci). CI uploads results and logs as artifacts with a GitHub artifact attestation (`actions/attest-build-provenance`). Owner verifies via `gh attestation verify <file> --repo <owner/repo>` and checks correct workflow, commit and artifact hash. Bundle goes in attestations/; the gate verifies its hash. The gate cannot verify Sigstore offline and relies on the owner's signature for that step.
+2. **Manual native evidence** (source.kind = manual). Tester runs ACCEPTANCE-TEST-PLAN.md in VM or physical machine, provides document and logs. operator identifies tester. Owner reviews logs, hashes, commit and cases before signing.
 
-Själva signeringen görs med release-sign-verktyget och acceptansnyckeln:
+Sign with release-sign and acceptance key:
 
 ```bash
 ~/release-sign sign ~/keys/patchplan-home-acceptance.pem < evidence/debian-12.json > evidence/debian-12.json.sig
 ```
 
-Dokumentet måste vara kanoniskt, alltså sorterade nycklar, inga mellanslag och ingen avslutande radbrytning. Verktyget vägrar annars.
+Document must be canonical: sorted keys, no spaces, no trailing newline. Otherwise the tool refuses.
 
-Om acceptansnyckeln komprometteras skapar ägaren en ny nyckel, publicerar det nya nyckel-ID:t och signerar om all evidens. Gamla signaturer godtas inte, eftersom gaten bara litar på nyckeln som anges i `--evidence-pubkey`.
+If the acceptance key is compromised, generate a new key, publish the new key ID and re-sign all evidence. Old signatures are rejected because only the key specified by --evidence-pubkey is trusted.
 
-### 4.4 Bindning commit → Dockerfile → bygge → image → skanning (K-13)
+### 4.4 Binding commit → Dockerfile → build → image → scan (K-13)
 
-Gaten godkänner en server-image bara om hela kedjan finns i ett och samma signerade dokument och stämmer mot commit:en.
+The gate approves a server image only when the entire chain appears in one signed document and matches the commit.
 
-| Länk | Krav i gaten |
+| Link | Gate requirements |
 |---|---|
-| Commit → Dockerfile | `--dockerfile` måste vara förrådets egen `Dockerfile` (ingen annan sökväg, ingen symlänk). Dess byte måste vara exakt blobben `git show <commit>:Dockerfile`. En Dockerfile som inte finns i commit:en nekas, och det gör även en ändring som inte är committad. Gaten kontrollerar pinning på de committade byten. |
-| Dockerfile → evidens | Varje dokument har `release.dockerfileSha256`. `build.dockerfile` måste vara `Dockerfile` och `build.dockerfileSha256` måste vara commit:ens hash. `build.sourceTree` måste vara commit:ens git-träd. En ändrad Dockerfile eller ändrad källkod ger en ny commit, och evidens för den gamla nekas. |
-| Byggkonfiguration | `build.buildArgs` måste vara exakt `PATCHPLAN_PACKAGES=prebuilt` och `PATCHPLAN_RELEASE_PUBKEY=<--pubkey>`, inga andra. `build.target` är `null` (sista steget) och `build.platform` är `linux/amd64`. `build.buildContexts` måste vara tomt: externa byggkontexter tillåts inte. |
-| Byggets provenance | `build.metadata` pekar på `buildx --metadata-file`. Gaten kräver BuildKit-provenance (SLSA v0.2 eller v1) och kontrollerar att Dockerfile-namnet är `Dockerfile`, att källrevisionen är exakt commit:en (ingen `-dirty`), att build-argumenten är desamma som i evidensen, att inga `context:`/`input:`-parametrar eller extra lokala kontexter finns, att okända frontend-parametrar saknas och att de basbildsdigests som bygget löste upp är exakt de pinnade. |
-| Bygge → image | `image.manifestDigest` (OCI-manifestet), `image.indexDigest` (OCI-indexet, eller `null`) och `image.imageId` (konfigurationsdigest, lokalt image-ID) är tre skilda värden. Gaten hashar `image.manifestFile` och kräver att hashen är `manifestDigest` och att manifestets `config.digest` är `imageId`. Finns ett index hashas `image.indexFile` till `indexDigest`, och indexet måste lista exakt detta manifest för `linux/amd64`. Byggmetadatans `containerimage.digest` måste vara indexdigesten (eller manifestdigesten utan index) och `containerimage.config.digest` måste vara image-ID:t. |
-| Tagg | `image.ref` måste vara `<repo>@sha256:<digest>` med den godkända digesten. En tagg godkänns aldrig. Gatens PASS-utskrift anger den godkända manifestdigesten. |
-| Image → skanning | `scan.target` måste sluta med `@<manifestDigest>`. Trivy-rapporten måste ha `ArtifactName` = `scan.target`, `Metadata.ImageID` = image-ID:t och manifestdigesten i `Metadata.RepoDigests`. Rapportens `CreatedAt` måste ligga inom evidensperioden. Varje CRITICAL-sårbarhet kräver ett skriftligt undantag (`scan.exceptions`, minst 20 tecken), och undantag för fynd som inte finns i rapporten nekas. |
-| Bygge → tester | Varje `server-image`-logg har `IMAGE <digest>` för den godkända imagen. |
+| Commit → Dockerfile | --dockerfile must be the repository's own Dockerfile, no other path or symlink. Exact bytes of `git show <commit>:Dockerfile`. File absent from commit or uncommitted changes rejected. Pinning checked on committed bytes. |
+| Dockerfile → evidence | Every document has release.dockerfileSha256. build.dockerfile must be Dockerfile; build.dockerfileSha256 must match commit hash; build.sourceTree must be commit's Git tree. Changed Dockerfile or source means new commit; previous evidence rejected. |
+| Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt and PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt;, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts empty: external contexts forbidden. |
+| Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, no context:/input: parameters or additional local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
+| Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (config digest, local image ID) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); containerimage.config.digest must equal image ID. |
+| Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
+| Image → scan | scan.target ends with @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = image ID, manifest digest in Metadata.RepoDigests. CreatedAt within evidence period. Every CRITICAL vulnerability requires written exception (scan.exceptions, at least 20 characters); exceptions for nonexistent findings rejected. |
+| Build → tests | Every server-image log contains IMAGE &lt;digest&gt; for approved image. |
 
-Använd `mode=max` eftersom gaten kräver build-argument i provenance. Ange aldrig hemligheter som build-argument. Skanningen måste innehålla en giltig, icke-tom Results-lista med minst ett OS-paketresultat; en giltig rapport utan sårbarheter accepteras.
+Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
 
-Förfarande för ägaren (Docker med BuildKit och registry-åtkomst krävs, vilket saknas i 3.3.0-arbetsmiljön):
+Owner procedure (requires Docker with BuildKit and registry access, unavailable in the 3.3.0 development environment):
 
 ```bash
-git checkout <commit> && git status --porcelain   # tomt
+git checkout "<commit>" && git status --porcelain   # empty
 docker buildx build --platform linux/amd64 --provenance=mode=max \
   --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" \
-  --metadata-file evidence/build/server-image.metadata.json -t <registry>/patchplan-home:3.3.0 --push .
+  --metadata-file evidence/build/server-image.metadata.json -t "<registry>"/patchplan-home:3.3.0 --push .
 INDEX=$(jq -r '."containerimage.digest"' evidence/build/server-image.metadata.json)
-docker buildx imagetools inspect --raw <registry>/patchplan-home@$INDEX > evidence/image/index.json
-MANIFEST=<digest för linux/amd64 ur index.json>
-docker buildx imagetools inspect --raw <registry>/patchplan-home@$MANIFEST > evidence/image/manifest.json
-trivy image --format json -o evidence/scan/server-image.trivy.json <registry>/patchplan-home@$MANIFEST
-python3 -I scripts/acceptance-evidence.py record --dir evidence --platform server-image --test <id> \
-  --commit <commit> --image-metadata evidence/build/server-image.metadata.json -- <kommando>
+docker buildx imagetools inspect --raw "<registry>"/patchplan-home@$INDEX > evidence/image/index.json
+MANIFEST="<linux/amd64 digest from index.json>"
+docker buildx imagetools inspect --raw "<registry>"/patchplan-home@$MANIFEST > evidence/image/manifest.json
+trivy image --format json -o evidence/scan/server-image.trivy.json "<registry>"/patchplan-home@$MANIFEST
+python3 -I scripts/acceptance-evidence.py record --dir evidence --platform server-image --test "<id>" \
+  --commit "<commit>" --image-metadata evidence/build/server-image.metadata.json -- "<command>"
 python3 -I scripts/acceptance-evidence.py assemble --dir evidence --platform server-image ... \
-  --build-metadata build/server-image.metadata.json --image-ref <registry>/patchplan-home@$MANIFEST \
+  --build-metadata build/server-image.metadata.json --image-ref "<registry>"/patchplan-home@$MANIFEST \
   --image-manifest image/manifest.json --image-index image/index.json \
-  --scan-report scan/server-image.trivy.json --scan-version <trivy-version> \
+  --scan-report scan/server-image.trivy.json --scan-version "<trivy-version>" \
   --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" \
-  --base-image <ref>@sha256:<digest> ...
+  --base-image "<ref>"@sha256:"<digest>" ...
 ```
 
-Med containerd-bildlagret visar `docker image inspect` manifest- eller indexdigesten som `Id`. Använd därför alltid `config.digest` ur manifestet som `imageId`; `assemble` gör det automatiskt.
+With containerd image storage, docker image inspect may show manifest or index digest as Id. Always use manifest config.digest as imageId; assemble does this automatically.
 
-Begränsning: tolkningen av buildx-metadata och provenance är testad mot syntetiska fixtures som följer den dokumenterade strukturen (SLSA v0.2 och v1). Den har inte körts mot ett verkligt buildx-bygge, eftersom arbetsmiljön saknar Docker-daemon och registry-åtkomst. Det första riktiga release-bygget kan visa att fältplaceringen skiljer sig. Då nekar gaten (fail closed), och kontrollen måste justeras och granskas. Den får inte tas bort.
+Limitation: buildx metadata and provenance parsing was tested against synthetic fixtures matching documented SLSA v0.2 and v1 structure, not against a real buildx build; no Docker daemon or registry access in the development environment. The first real release build may reveal different field placement. The gate then fails closed and the check must be adjusted and reviewed, never removed.
 
-### 4.5 Syntetiska fixtures
+### 4.5 Synthetic fixtures
 
-`scripts/acceptance_fixture.py` skapar evidens bara för regressionstester, inklusive syntetisk byggmetadata, OCI-manifest och -index och Trivy-rapport för `server-image`. Positiva CLI-tester körs från ett engångsförråd med en committad, pinnad fixture-Dockerfile. Dokumenten skapas i en temporär katalog och signeras med en engångsnyckel. De markeras `synthetic: true` med operatören `SYNTHETIC FIXTURE`, och varje logg börjar med `SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN`. Ingenting av detta committas, och gaten nekar `synthetic: true`.
+`scripts/acceptance_fixture.py` generates evidence solely for regression tests, including synthetic build metadata, OCI manifest/index and Trivy report for server-image. Positive CLI tests use a disposable repository with committed, pinned fixture Dockerfile. Documents are created in a temporary directory and signed with a disposable key. They carry synthetic: true, operator SYNTHETIC FIXTURE, and each log begins SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN. None of this is committed; the gate rejects synthetic: true.
 
-## 5. Sammanfattning
+## 5. Summary
 
-Releaseacceptans kräver att alla punkter nedan gäller samtidigt:
+Release acceptance requires all of the following simultaneously:
 
-- en signerad och komplett releaseuppsättning;
-- pinnade basbilder;
-- en ren checkout av exakt den commit som evidensen gäller, och dess egen committade Dockerfile;
-- en server-image som är bunden till Dockerfile, byggkonfiguration, provenance, manifest, index, image-ID och skanning (avsnitt 4.4);
-- signerad evidens med PASS för varje obligatoriskt testfall på varje obligatorisk plattform.
+- Signed, complete release set.
+- Pinned base images.
+- Clean checkout of the exact commit covered by evidence, with its own committed Dockerfile.
+- Server image bound to Dockerfile, build configuration, provenance, manifest, index, image ID and scan (section 4.4).
+- Signed PASS evidence for every mandatory test case on every mandatory platform.
 
-Om någon del saknas nekar gaten. Den har ingen undantagsflagga.
+If any part is absent, the gate rejects it. There is no bypass flag.

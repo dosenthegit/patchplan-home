@@ -753,7 +753,7 @@ def main(argv):
             for f in failures:
                 print('  -', f)
             return 1
-        print('RELEASE GATE (signing scope): signatures and files verified for', version, '- NOT a release approval (EJ RELEASEGODKÄND)')
+        print('RELEASE GATE (signing scope): signatures and files verified for', version, '- NOT a release approval (NOT RELEASE-APPROVED)')
         return 0
     externals, dockerfile_sha, tree = [], None, None
     if check(args.dockerfile is not None, 'No --dockerfile: base image pinning not checked'):
@@ -775,7 +775,7 @@ def main(argv):
             if version and check(dockerfile_sha is not None, 'No committed Dockerfile: the evidence cannot be bound to the build'):
                 approved = verify_evidence(args.evidence, evidence_public, public, V, expected, entries, index_raw, externals, check)
     if failures:
-        print('RELEASE GATE: FAIL (EJ RELEASEGODKÄND)')
+        print('RELEASE GATE: FAIL (NOT RELEASE-APPROVED)')
         for f in failures:
             print('  -', f)
         return 1

@@ -1,66 +1,66 @@
 # Patchplan Home Edition 3.3.0
 
-Home är ett fristående projekt för egen drift. Server och agenter byggs ihop i en lokal Docker-image. Installera aldrig Home i en Enterprise-stack, använd aldrig Enterprise-databasen eller agentfilerna från Enterprise.
+Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 är en utvecklingskandidat – EJ RELEASEGODKÄND.** Patchplan Home 3.2.3 är fortfarande officiell baseline. Se `IMPLEMENTATION_STATUS.md` för läget och `docs/` för säkerhetsmodell och kompatibilitet.
+**3.3.0 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
-Versioner: server 3.3.0, agentpaket 3.2.0, Linux- och Windows-agent 3.2.0, Guard 3.2.0, agent-API 1 ([kompatibilitet](docs/COMPATIBILITY.md)).
+Versions: server 3.3.0, agent packages 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
 
-## Server på Ubuntu med Dockhand och Synology
+## Server on Ubuntu with Dockhand and Synology
 
-1. Lägg källkoden i exempelvis `/opt/hawser-stacks/patchplan-home`. Använd `compose.yaml` som stack i Dockhand.
-2. För en ny installation, kopiera `.env.example` till `.env` (rättighet 600) eller konfigurera motsvarande miljövariabler i Dockhand. Ange ett unikt lösenord på minst 12 tecken, helst som fil (se *Lösenord som filer*). Sätt `PATCHPLAN_ORIGIN` till din publika HTTPS-adress, exempelvis `https://home.example.se`, och välj driftform för backend enligt *Nätgräns och transport* nedan. Servern startar inte utan ett uttryckligt val.
-3. Konfigurera reverse proxy (till exempel Synology) med ett giltigt certifikat. Proxyn ska behålla Host, skicka exakt en `X-Forwarded-Proto: https`, vidarebefordra Authorization oförändrat och inte skicka en `X-Forwarded-Host` som skiljer sig från Host. Begränsa åtkomsten till den publicerade porten med en regel som verkligen gäller för Docker (se *Docker och brandvägg*). UFW ensamt räcker inte.
-4. Bygg och starta. För drift används signerade agentpaket (se *Signerade agentpaket*):
+1. Place the source code in, for example, `/opt/hawser-stacks/patchplan-home`. Use `compose.yaml` as the Dockhand stack.
+2. For a new installation, copy `.env.example` to `.env` (mode 600) or configure the equivalent environment variables in Dockhand. Set a unique password of at least 12 characters, preferably stored in a file (see *Passwords in files*). Set `PATCHPLAN_ORIGIN` to your public HTTPS address, for example `https://home.example.se`, and choose a backend deployment mode as described under *Network boundary and transport*. The server will not start without an explicit choice.
+3. Configure the reverse proxy (for example Synology) with a valid certificate. It must preserve Host, send exactly one `X-Forwarded-Proto: https`, forward Authorization unchanged and not send an `X-Forwarded-Host` different from Host. Restrict access to the published port with a rule that actually applies to Docker (see *Docker and firewalls*). UFW alone is insufficient.
+4. Build and start. Use signed agent packages for production (see *Signed agent packages*):
 
 ```bash
-docker compose build --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY=<publik nyckel> workspace
+docker compose build --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" workspace
 docker compose up -d --no-build
 docker compose ps
 docker compose logs --tail 60 workspace
 ```
 
-Image-bygget kör alla Node-, Python- och Go-testsviter. Slutbilden kan bara byggas om alla sviter passerar. Utan `PATCHPLAN_PACKAGES=prebuilt` bygger imagen egna agentpaket som är märkta `UNSIGNED-DEVELOPMENT`. Sådana paket kan inte installeras, och GUI:t visar en varning. Servern behöver ingen signeringsnyckel och ingen Docker-socket. Containern har standardgränser för minne och CPU (`PATCHPLAN_MEMORY_LIMIT`, standard 2g; `PATCHPLAN_CPU_LIMIT`, standard 2).
+The image build runs all Node, Python and Go test suites. The final image can only be built if all suites pass. Without `PATCHPLAN_PACKAGES=prebuilt`, the image builds its own agent packages labelled `UNSIGNED-DEVELOPMENT`. These cannot be installed and the GUI displays a warning. The server needs neither a signing key nor the Docker socket. The container has default memory and CPU limits (`PATCHPLAN_MEMORY_LIMIT`, default 2g; `PATCHPLAN_CPU_LIMIT`, default 2).
 
-### Nätgräns och transport (3.3.0)
+### Network boundary and transport (3.3.0)
 
-En HTTPS-adress i `PATCHPLAN_ORIGIN` bevisar inte att trafiken till servern är krypterad. Servern klassar därför varje anrop efter hur det faktiskt kom fram. Den nekar en https-adress som nås utan TLS och tror bara på vidarebefordrade headers (`Forwarded`, `X-Forwarded-*`) från uttryckligt konfigurerade proxyadresser. Det finns ingen tyst reserv till klartext: driftformen måste väljas.
+An HTTPS URL in `PATCHPLAN_ORIGIN` does not prove that traffic to the server is encrypted. The server classifies each request by how it actually arrived. It rejects HTTPS origins accessed without TLS and only trusts forwarded headers (`Forwarded`, `X-Forwarded-*`) from explicitly configured proxy addresses. There is no silent plaintext fallback: a deployment mode must be selected.
 
-| Driftform | Inställning | När |
+| Deployment mode | Configuration | When to use |
 |---|---|---|
-| TLS hela vägen (rekommenderas över LAN) | `compose.home-https.yaml`, certifikatet ska täcka origin. Proxyn ansluter med HTTPS till backend och verifierar certifikatet. `PATCHPLAN_TRUSTED_PROXIES` är valfri och anger proxyns adress för klientadress och per-källa-begränsning. | Proxy på en annan maskin, till exempel Synology, över ett delat LAN |
-| Lokal proxy på samma host (standard) | `PATCHPLAN_LISTEN_IP=127.0.0.1`, `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy`. Endast containerns gateway, som Docker vidarebefordrar hostlokal trafik genom, får ansluta. `PATCHPLAN_TRUSTED_PROXIES` ersätter gatewayen om din Docker-konfiguration skiljer sig. | Proxyn kör på Ubuntu-VM:en |
-| Isolerat HTTP-backendnät (uttryckligt val) | `PATCHPLAN_BACKEND_TRANSPORT=isolated-http`, `PATCHPLAN_TRUSTED_PROXIES=<proxyns IP>/32`, `PATCHPLAN_LISTEN_IP=<adress i backendnätet>`. Endast proxyn får ansluta. | Endast ett dedikerat segment utan andra värdar. **Risk:** lösenord, sessionskakor och agenttokens går okrypterat över segmentet. |
+| End-to-end TLS (recommended over LAN) | `compose.home-https.yaml`; the certificate must cover the origin. The proxy connects to the backend over HTTPS and verifies the certificate. `PATCHPLAN_TRUSTED_PROXIES` optionally specifies the proxy address for client address detection and per-source rate limits. | Proxy on another machine, such as Synology, across a shared LAN |
+| Local proxy on the same host (default) | `PATCHPLAN_LISTEN_IP=127.0.0.1`, `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy`. Only the container gateway, through which Docker forwards host-local traffic, can connect. `PATCHPLAN_TRUSTED_PROXIES` overrides the gateway if the Docker configuration differs. | Proxy running on the Ubuntu VM |
+| Isolated HTTP backend network (explicit opt-in) | `PATCHPLAN_BACKEND_TRANSPORT=isolated-http`, `PATCHPLAN_TRUSTED_PROXIES=<proxy IP>/32`, `PATCHPLAN_LISTEN_IP=<backend network address>`. Only the proxy may connect. | Only a dedicated segment without other hosts. **Risk:** passwords, session cookies and agent tokens traverse the segment unencrypted. |
 
-`PATCHPLAN_HOME_ALLOW_HTTP=true` är bara ett testläge och får inte användas i drift.
+`PATCHPLAN_HOME_ALLOW_HTTP=true` is a test mode only and must not be used in production.
 
-Kontrollera efter driftsättning, från en annan LAN-värd:
+After deployment, check from another LAN host:
 
 ```bash
-curl -m 5 -sS -o /dev/null -w '%{http_code}\n' http://<vm-adress>:8089/healthz                         # ska inte nås (brandvägg) eller ge 403
-curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-Proto: https' http://<vm-adress>:8089/   # förfalskad header: 403
-curl -sS -o /dev/null -w '%{http_code}\n' https://home.example.se/login                                  # via proxyn: 200
+curl -m 5 -sS -o /dev/null -w '%{http_code}\n' http://"<vm-address>":8089/healthz                         # should be unreachable (firewall) or return 403
+curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-Proto: https' http://"<vm-address>":8089/   # forged header: 403
+curl -sS -o /dev/null -w '%{http_code}\n' https://home.example.se/login                                  # via proxy: 200
 ```
 
-Agenterna verifierar alltid serverns certifikat mot systemets förtroendelager. Det finns ingen inställning som stänger av kontrollen.
+Agents always verify the server certificate against the system trust store. There is no setting to disable verification.
 
-### Lösenord som filer (N-11)
+### Passwords in files (N-11)
 
-Miljövariabler syns för alla som kan köra `docker inspect` på hosten. Lägg därför lösenord i filer:
+Environment variables are visible to anyone who can run `docker inspect` on the host. Store passwords in files instead:
 
 ```bash
 install -d -m 700 secrets
-printf '%s' 'ett långt unikt lösenord' > secrets/home-password && chmod 600 secrets/home-password
+printf '%s' 'a long unique password' > secrets/home-password && chmod 600 secrets/home-password
 docker compose -f compose.yaml -f compose.secrets.yaml up -d
 ```
 
-`PATCHPLAN_HOME_PASSWORD` och `PATCHPLAN_SMTP_PASSWORD` fungerar fortfarande för befintliga installationer. Servern varnar då vid start. För SMTP används `PATCHPLAN_SMTP_PASSWORD_FILE` på samma sätt.
+`PATCHPLAN_HOME_PASSWORD` and `PATCHPLAN_SMTP_PASSWORD` remain supported for existing installations; the server warns on startup. Use `PATCHPLAN_SMTP_PASSWORD_FILE` for SMTP in the same way.
 
-### Docker och brandvägg
+### Docker and firewalls
 
-Docker publicerar portar med egna regler (NAT och FORWARD) som utvärderas innan UFW:s regler. En UFW-regel på hosten begränsar därför normalt inte åtkomsten till en publicerad containerport. Använd en av följande:
+Docker publishes ports using its own NAT and FORWARD rules, evaluated before UFW rules. A host UFW rule therefore does not normally restrict access to a published container port. Use one of these approaches:
 
-- **iptables (Docker standard):** lägg regeln i kedjan `DOCKER-USER`, som Docker utvärderar före sina egna regler. Exempel, där endast proxyn 192.168.10.5 får nå port 8089:
+- **iptables (Docker default):** add the rule to the `DOCKER-USER` chain, evaluated before Docker's own rules. Example allowing only proxy 192.168.10.5 to reach port 8089:
 
   ```bash
   sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8089 --ctdir ORIGINAL ! -s 192.168.10.5 -j DROP
@@ -68,170 +68,170 @@ Docker publicerar portar med egna regler (NAT och FORWARD) som utvärderas innan
   sudo netfilter-persistent save
   ```
 
-  `--ctorigdstport` matchar den publicerade porten även efter att Docker skrivit om destinationen till containerns port 3000.
-- **nftables-backend i Docker:** lägg en motsvarande regel i en egen tabell med hook `forward` och en prioritet före Dockers regler, och verifiera den med kontrollen ovan.
-- **Nätbrandvägg** (router eller Synology) som bara släpper fram proxyn till VM:ens port.
+  `--ctorigdstport` matches the published port even after Docker rewrites the destination to container port 3000.
+- **Docker nftables backend:** add an equivalent rule in a dedicated table with the `forward` hook and priority before Docker's rules, and verify it using the check above.
+- **Network firewall** (router or Synology) permitting only the proxy to reach the VM port.
 
-TLS ersätter inte åtkomstbegränsning. Servern nekar dessutom i driftformerna `loopback-proxy` och `isolated-http` alla anslutningar som inte kommer från en konfigurerad proxy.
+TLS does not replace access restrictions. In `loopback-proxy` and `isolated-http` modes the server additionally rejects all connections not originating from a configured proxy.
 
-### Uppdatera servern från 3.2.3 (eller 3.0.x–3.2.x)
+### Upgrade the server from 3.2.3 (or 3.0.x–3.2.x)
 
-1. Säkerhetskopiera Home-datavolymen, `.env` och eventuella hemlighetsfiler. Använd aldrig `docker compose down -v`.
-2. Ersätt källfilerna med 3.3.0 och behåll `.env`, Compose-projektnamnet och volymen.
-3. Välj driftform: `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy` (standard i `compose.yaml`), `compose.home-https.yaml` för TLS hela vägen, eller `isolated-http` med `PATCHPLAN_TRUSTED_PROXIES`. En 3.2.3-konfiguration utan val startar inte. Det är avsiktligt.
-4. Bygg med signerade paket och starta som ovan. Databasen uppgraderas automatiskt med två nya kolumner. Inget tas bort.
-5. Befintliga agenter (3.1.x) fortsätter rapportera inventering, men servern ger dem inga underhållsjobb förrän värden har uppgraderats lokalt till agent 3.2.0 (se *Befintlig agent*). Planerade jobb väntar så länge och kan missa sitt startfönster. Uppgradera därför värdarna snart efter servern.
+1. Back up the Home data volume, `.env` and any secret files. Never use `docker compose down -v`.
+2. Replace the source files with 3.3.0 and preserve `.env`, the Compose project name and the volume.
+3. Select a deployment mode: `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy` (default in `compose.yaml`), `compose.home-https.yaml` for end-to-end TLS, or `isolated-http` with `PATCHPLAN_TRUSTED_PROXIES`. A 3.2.3 configuration without a selection will intentionally fail to start.
+4. Build with signed packages and start as above. The database is automatically upgraded with two new columns. Nothing is removed.
+5. Existing agents (3.1.x) continue reporting inventory, but the server does not assign maintenance jobs until the host is locally upgraded to agent 3.2.0 (see *Existing agents*). Scheduled jobs wait during this period and may miss their start window. Upgrade hosts promptly after upgrading the server.
 
-Återställning och rollback beskrivs i `MIGRATION-ROLLBACK.md` i leveransen.
+Restore and rollback are described in the supplied `MIGRATION-ROLLBACK.md`.
 
-### Återställa en säkerhetskopia
+### Restore a backup
 
-Ögonblicksbilder ligger i `/data/backups` (`patchplan-<tid>-<uuid>.sqlite`). Restore skriver alltid till en ny fil, `/data/restored.sqlite`, och kräver ett uttryckligt val för agenttoken:
+Snapshots are stored in `/data/backups` (`patchplan-<timestamp>-<uuid>.sqlite`). Restore always writes to a new file, `/data/restored.sqlite`, and requires an explicit agent-token choice:
 
 ```bash
-docker compose exec workspace node backup.mjs <snapshot> --tokens=revoke   # alla agenter registreras om (rekommenderas efter intrång eller återkallade token)
-# eller: --tokens=keep                                                    # token som fortfarande är giltiga i nuvarande databas behålls; återkallade eller bytta ersätts
+docker compose exec workspace node backup.mjs "<snapshot>" --tokens=revoke   # all agents must re-enroll (recommended after compromise or token revocation)
+# or: --tokens=keep                                                    # tokens still valid in current database retained; revoked or changed tokens replaced
 docker compose stop workspace
 docker compose run --rm --no-deps --entrypoint sh workspace -c \
   'set -e; cd /data; d=pre-restore-$(date +%s); mkdir "$d"; mv patchplan-home.sqlite* "$d"/; mv restored.sqlite patchplan-home.sqlite'
 docker compose start workspace
 ```
 
-`keep` jämför med den nuvarande databasen (`/data/patchplan-home.sqlite`) så att en token som återkallats efter ögonblicksbilden aldrig blir giltig igen. Finns ingen läsbar nuvarande databas, till exempel efter ett diskhaveri, nekas `keep` och bara `revoke` återstår. Planer och rapportutskick pausas i den återställda databasen, väntande jobb avbryts och pågående jobb markeras som okända. Den tidigare databasen ligger kvar i `pre-restore-<tid>/`. Sessioner avslutas när servern startas om. Återställningen loggas i säkerhetsloggen i den återställda databasen.
+`keep` compares against the current database (`/data/patchplan-home.sqlite`) to ensure that a token revoked after the snapshot never becomes valid again. If there is no readable current database, for example after disk failure, `keep` is rejected and only `revoke` is available. Plans and report delivery are paused in the restored database, queued jobs are cancelled and active jobs are marked unknown. The previous database remains in `pre-restore-<timestamp>/`. Sessions end when the server restarts. The restore is recorded in the restored database's security audit log.
 
-## Signerade agentpaket
+## Signed agent packages
 
-Varje agentpaket innehåller `release.json` (kanoniskt manifest) och `release.sig` (Ed25519). Den privata nyckeln finns bara hos releasebyggaren, aldrig i repot, serverimagen eller agentpaketet. Servern distribuerar paket men etablerar inget förtroende. Det finns ingen osignerad reserv.
+Each agent package contains `release.json` (canonical manifest) and `release.sig` (Ed25519). The private key exists only with the release builder, never in the repository, server image or agent package. The server distributes packages but does not establish trust. There is no unsigned fallback.
 
-Releasebyggaren arbetar på en separat maskin med två nycklar: en releasenyckel för paket och index och en acceptansnyckel för granskad testevidens. Fullständiga kommandon finns i `MIGRATION-ROLLBACK.md`, avsnitt 2.
+The release builder works on a separate machine with two keys: a release key for packages and index, and an acceptance key for reviewed test evidence. Full commands are in section 2 of `MIGRATION-ROLLBACK.md`.
 
 ```bash
-python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --scope signing      # signeringskontroll
+python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --scope signing      # signing check
 python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --dockerfile Dockerfile \
-  --evidence evidence --evidence-pubkey "$ACCEPTANCE_PUBKEY" --git-commit "$RELEASE_COMMIT"         # releaseacceptans
+  --evidence evidence --evidence-pubkey "$ACCEPTANCE_PUBKEY" --git-commit "$RELEASE_COMMIT"         # release acceptance
 ```
 
-**Signeringskontrollen** visar att releaseuppsättningen är komplett och signerad. Den kontrollerar att varje obligatoriskt paket, launcher och underhållsverktyg finns enligt `packaging/release-contents.json`, att det inte finns dubbletter eller oväntade filer och att hashar, storlekar och versioner stämmer. Den är **ingen releaseacceptans**.
+**The signing check** proves that the release set is complete and signed. It checks all required packages, launchers and maintenance tools against `packaging/release-contents.json`, rejects duplicates and unexpected files, and checks hashes, sizes and versions. It is **not release acceptance**.
 
-**Releaseacceptansen** kräver dessutom fyra saker:
+**Release acceptance** additionally requires:
 
-- digest-pinnade basbilder i förrådets egen, committade `Dockerfile` (en annan Dockerfile eller en ocommittad ändring godtas inte);
-- signerad native- och byggevidens med PASS för varje obligatoriskt testfall på varje obligatorisk plattform (`release/acceptance-requirements.json`, evidensschema v2);
-- att server-imagen är bunden till commit, Dockerfile, byggkonfiguration, provenance, OCI-manifest och -index, image-ID och CVE-skanning (K-13). Gaten godkänner bara den manifestdigest den skriver ut, aldrig en tagg;
-- en ren checkout av exakt den commit som evidensen gäller.
+- Digest-pinned base images in the repository's own committed `Dockerfile` (another Dockerfile or an uncommitted change is not accepted).
+- Signed native and build evidence with PASS for every mandatory test case on every mandatory platform (`release/acceptance-requirements.json`, evidence schema v2).
+- Binding the server image to the commit, Dockerfile, build configuration, provenance, OCI manifest and index, image ID and CVE scan (K-13). The gate approves only the manifest digest it prints, never a tag.
+- A clean checkout of the exact commit covered by the evidence.
 
-Förtroendemodellen och evidensformatet beskrivs i [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), och testerna i `ACCEPTANCE-TEST-PLAN.md`. 3.3.0 nekas av gaten i dag (EJ RELEASEGODKÄND).
+The trust model and evidence format are described in [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), and the tests in `ACCEPTANCE-TEST-PLAN.md`. The gate currently rejects 3.3.0 (NOT RELEASE-APPROVED).
 
-`release-packages/` innehåller paketen, `RELEASE-INDEX.json` med `.sig`, `RELEASE-STATUS` (`SIGNED`), `RELEASE-TRUST.txt`, `SHA256SUMS` och `INSTALL-SHA256SUMS`. **Publicera `RELEASE-TRUST.txt` genom en kanal som Home-servern inte styr**, till exempel en annan webbplats eller ett signerat meddelande. Bladet innehåller nyckel-ID, publik nyckel och SHA-256 för varje launcher och varje paket.
+`release-packages/` contains the packages, `RELEASE-INDEX.json` with `.sig`, `RELEASE-STATUS` (`SIGNED`), `RELEASE-TRUST.txt`, `SHA256SUMS` and `INSTALL-SHA256SUMS`. **Publish `RELEASE-TRUST.txt` through a channel not controlled by the Home server**, such as another website or a signed message. It contains the key ID, public key and SHA-256 of every launcher and package.
 
-## Installera en agent (normalt flöde)
+## Install an agent (normal workflow)
 
-1. Logga in i Home över HTTPS. Lägg till hosten i Host inventory.
-2. Under Agent status, välj host och Manage token. Skapa en engångskod för rätt kanal (Linux, Windows Update eller WinGet). Koden gäller i fem minuter och kan bara registrera en agent en gång.
-3. Klicka på **Copy command** och **jämför launcherns SHA-256 i kommandot med det oberoende publicerade release trust-bladet**. Launchern bär den publika releasenyckeln och verifieraren, så den jämförelsen är det enda förtroendebeslutet. Kör sedan kommandot på hosten:
-   - Linux: terminal med sudo eller root (ta bort det inledande sudo om du redan är root). AMD64 och ARM64 väljs automatiskt. Bash, Python 3, curl, coreutils, flock, getent och användarhanteringsverktyg behövs, samt systemd eller Alpine OpenRC.
-   - Windows: förhöjd 64-bitars PowerShell på x64 Windows. Lokal exekveringspolicy måste tillåta det verifierade installationsprogrammet. Sänk inte säkerhetskraven. WinGet är en separat valfri systemkanal och behöver en egen kod, WinGet för SYSTEM och lokalt accepterade villkor.
-4. Launchern verifierar signaturen och alla filer innan någon paketkod körs. På en ny host visar den nyckel-ID och ber dig skriva det för att etablera den lokala trust store (`/etc/patchplan-home-release-trust`, `C:\Program Files\Patchplan Home Release Trust`). En befintlig trust store ersätts aldrig. Installationsskriptet i paketet verifierar paketet en gång till, oberoende av launchern.
-5. Välj lokala rättigheter. Bekräfta utökade rättigheter och skriv engångskoden när installeraren frågar.
-6. Kontrollera senaste kontakt, agentversion, Guard-version och rapporterade behörigheter under Agent status.
+1. Sign in to Home over HTTPS. Add the host in Host inventory.
+2. Under Agent status, select the host and Manage token. Create a one-time code for the correct channel (Linux, Windows Update or WinGet). The code is valid for five minutes and can enroll only one agent once.
+3. Click **Copy command** and **compare the launcher SHA-256 in the command against the independently published release trust sheet**. The launcher carries the public release key and verifier, making this comparison the trust decision. Then run the command on the host:
+   - Linux: terminal with sudo or root (omit the initial sudo if already root). AMD64 and ARM64 are selected automatically. Bash, Python 3, curl, coreutils, flock, getent and user-management tooling, plus systemd or Alpine OpenRC, are required.
+   - Windows: elevated 64-bit PowerShell on x64 Windows. Local execution policy must permit the verified installer. Do not weaken security requirements. WinGet is a separate optional system channel requiring its own code, WinGet for SYSTEM and locally accepted agreements.
+4. The launcher verifies the signature and all files before running any package code. On a new host it displays the key ID and asks you to type it to establish the local trust store (`/etc/patchplan-home-release-trust`, `C:\Program Files\Patchplan Home Release Trust`). An existing trust store is never replaced. The package installer independently verifies the package again.
+5. Choose local permissions. Confirm expanded permissions and enter the one-time code when prompted.
+6. Check last contact, agent version, Guard version and reported permissions under Agent status.
 
-| Lokalt val | Behörighet |
+| Local choice | Permission |
 |---|---|
-| Inventory (standard) | Endast inventering |
-| Managed | Valda patchar inom lokalt fastställda villkor |
-| Full | Managed + massuppdatering + omstart där kanalen stöder detta |
+| Inventory (default) | Inventory only |
+| Managed | Selected patches within locally defined conditions |
+| Full | Managed + bulk updates + reboot where supported by the channel |
 
-Servern kan inte ändra valet, använda Guard för en åtgärd som lokal policy förbjuder, eller initiera en agentuppgradering. Den visar rapporterade rättigheter; de är inte ett redigerbart serverpolicyfält. Vad Guard garanterar, och inte garanterar, beskrivs i [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+The server cannot change this choice, use Guard for an action prohibited by local policy or initiate agent upgrades. It displays reported rights; these are not an editable server policy field. Guard's guarantees and limitations are described in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
-## Befintlig agent
+## Existing agents
 
-### Värdar med 3.2.3-agent (före 3.3.0)
+### Hosts with the 3.2.3 agent (before 3.3.0)
 
-Kör installationskommandot (efter att ha jämfört launcherns SHA-256). Launchern känner igen den äldre installationen och erbjuder **Migrate** (verifierad uppgradering till 3.2.0, installerar offline-underhållsverktyget och trust store) eller **Uninstall** med det verifierade paketet. Agenten måste vara ledig, och sparade journaler bevaras.
+Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified upgrade to 3.2.0, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
 
-### Värdar med 3.3.0-verktygen
+### Hosts with the 3.3.0 tools
 
-Underhåll sker lokalt och fungerar utan server och utan giltig token. Inget av kommandona hämtar kod som körs utan verifiering mot den lokala trust store.
+Maintenance is local and works without the server or a valid token. None of the commands downloads code to execute without verification against the local trust store.
 
 Linux:
 
 ```bash
 sudo patchplan-home-maint status
-sudo patchplan-home-maint repair                 # återupptar en avbruten installation; återställer först en avbruten uppgradering
-sudo patchplan-home-maint upgrade --download     # eller --zip <fil>; bara en nyare, signerad release
-sudo patchplan-home-maint rollback               # till den föregående, lokalt verifierade releasen
-sudo patchplan-home-maint verify --zip <fil>
+sudo patchplan-home-maint repair                 # resumes interrupted installation; recovers interrupted upgrade first
+sudo patchplan-home-maint upgrade --download     # or --zip "<file>"; newer signed release only
+sudo patchplan-home-maint rollback               # to the previous locally verified release
+sudo patchplan-home-maint verify --zip "<file>"
 sudo patchplan-home-maint uninstall [--full]
 sudo patchplan-home-maint hold-status
-sudo patchplan-home-maint release-hold <KOD> [--package-state-repaired]
-sudo patchplan-home-maint trust show|rotate <rotation.json> <rotation.sig>|add-local --key <base64>
+sudo patchplan-home-maint release-hold "<CODE>" [--package-state-repaired]
+sudo patchplan-home-maint trust show|rotate "<rotation.json>" "<rotation.sig>"|add-local --key "<base64>"
 ```
 
-Windows (förhöjd 64-bitars PowerShell):
+Windows (elevated 64-bit PowerShell):
 
 ```powershell
 $m='C:\Program Files\Patchplan Home Guard\Maint-Windows.ps1'
 & $m -Operation Status
 & $m -Operation Repair -Channel windows-update
-& $m -Operation Upgrade -Download -Channel windows-update        # eller -Zip <fil>
-& $m -Operation RecoverUpgrade                                   # efter krasch under uppgradering eller rollback
-& $m -Operation Rollback                                         # ett steg tillbaka till den sparade, lokalt verifierade releasen
-& $m -Operation Verify -Zip <fil>
+& $m -Operation Upgrade -Download -Channel windows-update        # or -Zip <file>
+& $m -Operation RecoverUpgrade                                   # after crash during upgrade or rollback
+& $m -Operation Rollback                                         # one step back to saved locally verified release
+& $m -Operation Verify -Zip <file>
 & $m -Operation Uninstall -Channel winget [-Full]
 & $m -Operation HoldStatus -Channel windows-update
-& $m -Operation ReleaseHold -Channel windows-update -HoldCode <KOD> [-PackageStateRepaired]
+& $m -Operation ReleaseHold -Channel windows-update -HoldCode <CODE> [-PackageStateRepaired]
 & $m -Operation TrustRotate -Statement rotation.json -Signature rotation.sig
 & $m -Operation TrustAddLocal -Key <base64>
 ```
 
-En uppgradering är transaktionell: säkerhetskopia, markör, filbyte och verifiering. Avbryts den, till exempel av strömavbrott, blir markören en lokal spärr (`UPGRADE_INCOMPLETE`) tills `repair` (Linux) eller `RecoverUpgrade` (Windows) har återställt eller slutfört den. En kopia av den föregående releasen sparas för `rollback` (Linux) och `-Operation Rollback` (Windows). Rollback går bara ett steg tillbaka, ändrar aldrig lokala rättigheter och går aldrig tillbaka till en release från före 3.3.0.
+Upgrades are transactional: backup, marker, file replacement and verification. If interrupted, for example by power failure, the marker becomes a local hold (`UPGRADE_INCOMPLETE`) until `repair` (Linux) or `RecoverUpgrade` (Windows) restores or completes the upgrade. A copy of the preceding release is saved for `rollback` (Linux) and `-Operation Rollback` (Windows). Rollback goes back only one step, never changes local permissions and never returns to a pre-3.3.0 release.
 
-### Lokala spärrar
+### Local holds
 
-Agenten stoppar nya jobb och håller kvar evidensen när utfallet av ett jobb är okänt. Det gäller när journalen är oläsbar, när ett jobb avbröts efter att en paketoperation kan ha startat och när en uppgradering är oavslutad. Spärrkoderna är `OUTCOME_UNKNOWN`, `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` och `UPGRADE_INCOMPLETE`. Servern visar spärren men kan inte häva den. Kontrollera värden, eventuellt `dpkg --audit` eller motsvarande, och häv spärren lokalt med `release-hold` / `ReleaseHold`. Agenten dödar aldrig en pågående paketoperation och reparerar aldrig dpkg automatiskt. En rapport som kommer in efter att servern stängt jobbet sparas bara som evidens.
+The agent stops accepting new jobs and retains evidence when the outcome of a job is unknown: unreadable journal, interruption after a package operation may have started, or incomplete upgrade. Hold codes are `OUTCOME_UNKNOWN`, `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` and `UPGRADE_INCOMPLETE`. The server displays the hold but cannot release it. Inspect the host, using `dpkg --audit` or equivalent if appropriate, then release the hold locally with `release-hold` / `ReleaseHold`. The agent never kills an active package operation or repairs dpkg automatically. Reports arriving after the server closed a job are retained only as evidence.
 
-## Återinstallation efter avinstallation
+## Reinstallation after uninstall
 
-Använd det nya installationskommandot och en ny engångskod för rätt kanal. Radera inte Guard eller versionslås manuellt.
+Use the new installation command and a new one-time code for the correct channel. Do not delete Guard or version pins manually.
 
-- På Windows väljer du först lokala rättigheter för en eventuell ny installation. Efter pakethämtningen visas **RECOVER** eller **CLEAN** om Guard finns kvar utan agent. RECOVER behåller tidigare lokala Guard-rättigheter och tidsfönster. Bekräfta den visade behörigheten. CLEAN använder ditt nya lokala val och ett nytt heldygnsfönster för underhåll. Båda behåller replay-markörer och tidigare Guard-identitet där sådan finns. Om en annan kanal använder äldre Guard måste du först godkänna UPGRADE. Båda kanalerna måste vara lediga. En godkänd uppgradering av gemensam Guard kan kvarstå även om den nya registreringen nekas.
-- På Linux väljer du RECOVER eller CLEAN innan du anger behörigheter. Vid RECOVER ska du välja samma profil som tidigare. Manuella alternativ är `bash setup.sh --recover https://home.example.se full` och `bash setup.sh --clean https://home.example.se inventory`. Välj rätt profil och följ bekräftelsen.
-- Vid avinstallation betyder REMOVE vanlig avinstallation. FULL flyttar aktiva versionslås till skyddad historik efter sista kanalen. Manuell motsvarighet är `bash setup.sh --full-remove` eller parametern `-FullRemoval` till Uninstall-Runner.ps1. Arkiverad Guard används för integritetskontroll och skydd mot återanvändning vid nästa installation.
-- Vid motstridiga rester, skadade filer, oavslutade jobb eller en skyddad Restricted-profil kan lokal granskning krävas. Återställning efter strömavbrott under filbyte är inte garanterad. Kontrollera alltid senaste kontakt och rapporterade rättigheter efteråt.
-- På Linux kan `bash setup.sh --recover|--clean <server> <profil>`, `--resume`, `--upgrade`, `--uninstall` och `--full-remove` fortfarande köras från ett uppackat, verifierat paket. `setup.sh` verifierar paketet först och avbryter om signaturen inte stämmer.
+- Windows: first choose local permissions for any new installation. After package download, **RECOVER** or **CLEAN** is offered if Guard remains without an agent. RECOVER retains previous local Guard permissions and windows; confirm the displayed permission. CLEAN uses the new local choice and a new all-day maintenance window. Both retain replay markers and previous Guard identity where present. If another channel uses an older Guard, approve UPGRADE first. Both channels must be idle. An approved shared Guard upgrade may remain even if new enrollment fails.
+- Linux: choose RECOVER or CLEAN before entering permissions. With RECOVER choose the same profile as before. Manual alternatives are `bash setup.sh --recover https://home.example.se full` and `bash setup.sh --clean https://home.example.se inventory`. Choose the correct profile and follow the confirmation.
+- For uninstall, REMOVE means regular removal. FULL moves active version pins into protected history after the last channel. The manual equivalent is `bash setup.sh --full-remove` or `-FullRemoval` with Uninstall-Runner.ps1. Archived Guard data is used for integrity checking and replay protection during the next installation.
+- Conflicting remnants, damaged files, unfinished jobs or a protected Restricted profile may require local investigation. Recovery following power failure during file replacement is not guaranteed. Always check last contact and reported permissions afterwards.
+- On Linux, `bash setup.sh --recover|--clean <server> <profile>`, `--resume`, `--upgrade`, `--uninstall` and `--full-remove` remain available from an extracted, verified package. `setup.sh` verifies the package first and aborts if its signature is invalid.
 
-## Manuell installation och felsökning
+## Manual installation and troubleshooting
 
-Agent status → Install agent → Manual verified ZIP downloads. Verifiera paketet innan uppackning, antingen med `patchplan-home-maint verify --zip <fil>` på en värd som redan har trust store, eller med launchern (`--verify-zip`). Jämför också med paketets SHA-256 i release trust-bladet.
+Agent status → Install agent → Manual verified ZIP downloads. Verify before extraction, either with `patchplan-home-maint verify --zip <file>` on a host with a trust store, or using the launcher (`--verify-zip`). Also compare the package SHA-256 with the release trust sheet.
 
-Linux, som root (byt filnamn till rätt arkitektur):
+Linux, as root (use the filename for the correct architecture):
 
 ```bash
 install -d -m 700 /root/patchplan-home-3.2.0
 unzip /root/patchplan-home-3.2.0-linux-amd64.zip -d /root/patchplan-home-3.2.0
 cd /root/patchplan-home-3.2.0
-PATCHPLAN_HOME_TRUST_KEY=<publik nyckel från trust-bladet> bash setup.sh https://home.example.se inventory
+PATCHPLAN_HOME_TRUST_KEY="$RELEASE_PUBKEY" bash setup.sh https://home.example.se inventory
 systemctl status patchplan-home-agent-go.timer --no-pager
 ```
 
-`PATCHPLAN_HOME_TRUST_KEY` behövs bara på en värd utan trust store. På OpenRC kontrolleras tjänsten med `rc-service patchplan-home-agent-go status`.
+`PATCHPLAN_HOME_TRUST_KEY` is needed only on a host without a trust store. On OpenRC, check service status using `rc-service patchplan-home-agent-go status`.
 
-Windows (privat administratörskatalog, förhöjd 64-bitars PowerShell):
+Windows (private administrator directory, elevated 64-bit PowerShell):
 
 ```powershell
-.\Setup.ps1 -Server https://home.example.se -Channel windows-update -Access Inventory -TrustKey <publik nyckel>
+.\Setup.ps1 -Server https://home.example.se -Channel windows-update -Access Inventory -TrustKey <public-key>
 .\Setup.ps1 -Server https://home.example.se -Channel winget -Access Inventory -AcceptWinGetAgreements
 ```
 
-## Säkerhetsmodell
+## Security model
 
-En komprometterad server, adminsession eller agenttoken kan inte höja lokal policy, byta betrodd releasenyckel, köra godtycklig kod eller avinstallera agenten på distans. Lokal root/SYSTEM ligger utanför skyddsgränsen. Detaljer, Guards garantier och exakta kommandon per pakethanterare finns i [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
+A compromised server, admin session or agent token cannot elevate local policy, change the trusted release key, run arbitrary code or remotely uninstall the agent. Local root/SYSTEM is outside the protection boundary. See [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) for details, Guard guarantees and exact commands per package manager.
 
-Webbgränssnittet har en CSP utan inline-skript (`default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`). All agentrapporterad text escapas innan den visas.
+The web UI uses a CSP without inline scripts (`default-src 'self'`, `object-src 'none'`, `base-uri 'none'`, `form-action 'self'`). All agent-reported text is escaped before display.
 
-## Verifiering
+## Verification
 
-Kör från källträdet (se `IMPLEMENTATION_STATUS.md` för senaste resultat och `TEST-MATRIX.md` i leveransen):
+Run from the source tree (see `IMPLEMENTATION_STATUS.md` for the latest results and the supplied `TEST-MATRIX.md`):
 
 ```bash
 npm ci --ignore-scripts
@@ -241,67 +241,69 @@ for t in release-verify release-gate home-build home-online home-enrollment loca
 python3 -I scripts/check-shared-sources.py
 python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
 unshare -Ur python3 -I scripts/home-setup-isolated.test.py
-unshare -Ur python3 -I scripts/ci-migration-test.py --baseline patchplan-home-3.2.3.zip --result migration-result.json   # 3.2.3-migreringen; PASS bara med den pinnade baseline
+unshare -Ur python3 -I scripts/ci-migration-test.py --baseline patchplan-home-3.2.3.zip --result migration-result.json   # 3.2.3 migration; PASS only with pinned baseline
 ```
 
-Native-tester på Windows och riktiga Linux-distributioner, PowerShell, Docker-bygget, CI och registry-uppslag av basbildsdigests har inte körts i 3.3.0-arbetsmiljön. De är markerade BLOCKED. Chroot, mockar, statisk analys och korskompilering räknas inte som native-tester.
+Native tests on Windows and real Linux distributions, PowerShell, Docker builds, CI and registry lookups of base-image digests have not been performed in the 3.3.0 development environment. They are marked BLOCKED. Chroot, mocks, static analysis and cross-compilation do not count as native tests.
 
-AGPL-3.0 och medföljande tredjepartslicenser gäller.
+## License
 
-## Äldre versionsanteckningar (3.1.x–3.2.x)
+Copyright (C) 2026 Dick Stenqvist (dosenthegit) and Patchplan contributors. Patchplan code and documentation are licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://github.com/dosenthegit/patchplan/blob/main/LICENSE). This applies to Patchplan itself, not to third-party components. Components included with the Docker image keep their own licenses and notices; for example, Trivy is under Apache License 2.0, documented in `licenses/trivy/`. Review each component’s terms before redistributing the image. Source availability requirements apply when you distribute Patchplan or make a modified version available for network use.
 
-Avsnitten nedan beskriver beteende hos äldre agenter som fortfarande kan vara installerade före migrering.
+## Older release notes (3.1.x–3.2.x)
 
-### Windows TLS i 3.1.7
+The following sections describe older agents that may still be installed before migration.
 
-Kopiera ett nytt kommando efter serverbygget. De två GET-anropen för installationen stänger av KeepAlive och tillåter även nya försök vid ReceiveFailure, ConnectionClosed och KeepAliveFailure utan HTTP-svar i Windows PowerShell. Detta gäller inte POST-anrop. Testa i ett nytt förhöjt PowerShell-fönster utan manuellt TLS-val. En redan registrerad Windows-agent behöver Upgrade för att få den nya transportkoden. Välj inte nyregistrering för en fungerande host.
+### Windows TLS in 3.1.7
 
-Vid nyregistrering används .NET med KeepAlive avstängt. Nedladdningen börjar med SystemDefault. Den TLS-inställning som lyckades vid verifierad pakethämtning används direkt vid registrering. Lyckad registrering sparar inställningen lokalt för poll och rapportering. Ett uttryckligt val som Tls13 kräver fortsatt stöd från proxyn. Upgrade ändrar inte befintlig lokal TLS-konfiguration. Repair erbjuder uttryckligt lokalt val av den TLS-policy som fungerade vid nedladdningen; manuellt kan du välja `-Resume -TlsPolicy Tls13`. För manuell nyinstallation kan du ange `-TlsPolicy Tls13` till Setup.ps1.
+Copy a new command after the server build. The two installation GET requests disable KeepAlive and also allow retries on ReceiveFailure, ConnectionClosed and KeepAliveFailure without an HTTP response in Windows PowerShell. This does not apply to POST requests. Test in a new elevated PowerShell window without manually selecting TLS. An already enrolled Windows agent needs Upgrade to receive the new transport code. Do not re-enroll a working host.
 
-Vid PPH_ENROLL_UNCONFIRMED kan servern ha tagit emot koden. Kontrollera registreringen och skapa en ny kod för rätt kanal innan du försöker igen. Behåll Guard.
+Enrollment uses .NET with KeepAlive disabled. Download begins with SystemDefault. The TLS setting successful during verified package download is used for enrollment. Successful enrollment saves the setting locally for polling and reporting. An explicit choice such as Tls13 still requires proxy support. Upgrade does not change existing local TLS configuration. Repair offers an explicit local choice of the TLS policy that worked during download; manually use `-Resume -TlsPolicy Tls13`. For manual installation, pass `-TlsPolicy Tls13` to Setup.ps1.
 
-Vid identifierade förhandlingsfel prövas TLS 1.3 och sedan TLS 1.2 där de stöds. Uttryckliga lokala val av Tls12 eller Tls13 respekteras. Certifikatkontroll är aktiv under varje försök. HTTP-fel, nekad registrering, timeout och identifierade förtroendefel leder inte till nya TLS-försök. Windows PowerShell återställer processens tidigare inställning i finally. PowerShell 7 använder anropsspecifika inställningar.
+On PPH_ENROLL_UNCONFIRMED, the server may have accepted the code. Check enrollment and create a new code for the correct channel before retrying. Retain Guard.
 
-Konsolen visar lyckad TLS-inställning för nedladdning och registrering. Kontrollera fältet tlsPolicy i api-success i agentens runner.log. SystemDefault beskriver inställningen och avslöjar inte den förhandlade protokollversionen. PPH_TLS_001 betyder att inget tillgängligt försök lyckades. Granska då Schannel, certifikatkedja och proxy.
+On identified negotiation failures, TLS 1.3 and then TLS 1.2 are tried where supported. Explicit local Tls12 or Tls13 choices are respected. Certificate verification remains active on every attempt. HTTP errors, denied enrollment, timeouts and identified trust errors do not trigger TLS retries. Windows PowerShell restores the previous process setting in finally. PowerShell 7 uses per-request settings.
 
-Det lokala testet `./scripts/home-tls.test.ps1` simulerar fel utan nätanslutning och testar ordningsföljd, återställning och explicita val. PowerShell-testet har inte körts i utvecklingsmiljön.
+The console displays the successful TLS setting for download and enrollment. Check the tlsPolicy field of api-success in runner.log. SystemDefault describes the setting, not the negotiated protocol version. PPH_TLS_001 means no available attempt succeeded. Inspect Schannel, the certificate chain and proxy.
 
-### Guard på Windows i 3.1.7
+The local test `./scripts/home-tls.test.ps1` simulates failures without network access and checks order, restoration and explicit choices. The PowerShell test was not run in the development environment.
 
-Efter serverbygget, kopiera det nya kommandot för en redan installerad kanal. Kör i förhöjd 64-bitars PowerShell och välj Upgrade när båda kanalerna är lediga. Båda använder samma Guard och uppgraderas tillsammans. Kontrollera agentversion 3.1.10 i Agent status före nästa jobb.
+### Guard on Windows in 3.1.7
 
-Agenten skickar enbart jobb-ID, åtgärd, tidsgräns, paket, undantag och den lokala profilen som UTF-8 utan BOM. Ett saknat undantagsfält ger en tom lista. Ett saknat paketfält för ett patchjobb nekas. Agenten upprepar inte Guard-anropet vid fel.
+After the server build, copy the new command for an already installed channel. Run in elevated 64-bit PowerShell and choose Upgrade when both channels are idle. Both use the same Guard and are upgraded together. Check agent version 3.1.10 under Agent status before the next job.
 
-I runner.log visar guard-decision vilken kontroll som kördes och dess exitCode. Kod 20 avser ogiltig JSON eller datatyp, 21 ogiltiga jobbfält, 22 otillåtet paketnamn och 23 fel vid läsning av indata. Lokala skrivfel och timeout ger guard-transport-failed. Behåll lokal policy och replay-skydd vid felsökning.
+The agent sends only job ID, action, deadline, packages, exclusions and the local profile as UTF-8 without BOM. Missing exclusions become an empty list. A missing package field for a patch job is rejected. The agent does not repeat Guard calls on failure.
 
-Från uppackad källkod på en testhost med Managed eller Full för Windows Update kan du köra `./scripts/home-guard.test.ps1 -InstalledGuard`. Testet använder en utgången tidsgräns och förväntar sig kod 13. Utan växeln testas enbart serialiseringen. Windows- och Go-testerna är förberedda men inte körda här. Den tidigare nekade KB-installationen behöver verifieras i Windows.
+In runner.log, guard-decision records the check and its exitCode. Code 20 means invalid JSON or data type, 21 invalid job fields, 22 invalid package name and 23 input read error. Local write errors and timeouts produce guard-transport-failed. Preserve local policy and replay protection when troubleshooting.
 
-### Lokal Windows-avinstallation utan serverkontakt (3.1.7 eller senare)
+From extracted source on a test host with Managed or Full for Windows Update, run `./scripts/home-guard.test.ps1 -InstalledGuard`. It uses an expired deadline and expects code 13. Without the switch, only serialization is tested. Windows and Go tests were prepared but not run here. The previously denied KB installation needs validation on Windows.
 
-Kör i förhöjd 64-bitars PowerShell. Vänta tills agenten är ledig. Installerarens lokalt pinnade avinstallerare verifierar sina filer mot buildens manifest och behöver ingen token eller HTTPS-anslutning:
+### Local Windows uninstall without server contact (3.1.7 or later)
+
+Run in elevated 64-bit PowerShell. Wait until the agent is idle. The installer's locally pinned uninstaller verifies its files against the build manifest, and requires neither a token nor HTTPS access:
 
 ```powershell
 & 'C:\Program Files\Patchplan Home Guard\Uninstall-Runner.ps1' -Channel windows-update
 & 'C:\Program Files\Patchplan Home Guard\Uninstall-Runner.ps1' -Channel winget -WinGetSystem
 ```
 
-Lägg till `-FullRemoval` på den sista kanalen för att flytta Guard till skyddad historik. Oavslutade jobb blockerar avinstallation: radera inte journaler. Återkalla den gamla token eller bekräfta borttagningen i GUI efteråt. Hämta en ny kod vid återinstallation. Den lokala avinstalleraren tillkommer vid nyinstallation eller lyckad uppgradering till 3.1.7. För äldre versioner används den verifierade manuella ZIP-filen.
+Add `-FullRemoval` on the last channel to move Guard into protected history. Unfinished jobs block uninstall: do not delete journals. Revoke the old token or confirm removal in the GUI afterwards. Obtain a new code on reinstallation. The local uninstaller is installed by a new installation or successful upgrade to 3.1.7. For older versions, use the verified manual ZIP.
 
-Windows Home stöder x64, Windows Update och valfri WinGet under SYSTEM. Windows med annan Program Files-sökväg än `C:\Program Files` nekas uttryckligt. Validering, felsökning och kvarvarande Windows-testfall beskrivs i [WINDOWS-VALIDATION.md](WINDOWS-VALIDATION.md).
+Windows Home supports x64, Windows Update and optional WinGet under SYSTEM. Windows with a Program Files path other than `C:\Program Files` is explicitly rejected. See [WINDOWS-VALIDATION.md](WINDOWS-VALIDATION.md) for validation, troubleshooting and remaining Windows tests.
 
-### Windows 3.1.10 – uppgradering med sparat jobb
+### Windows 3.1.10 – upgrade with a saved job
 
-Välj Upgrade när båda kanalerna är lediga. Låt journalfilerna ligga kvar. Uppgraderingen kontrollerar uppgifter, lås och journaler per kanal. Efter verifierat filbyte försöker den skicka ett redan sparat resultat över HTTPS. PPH_RESULT_CONFIRMED betyder att servern kvitterat resultatet. PPH_RESULT_STALE betyder att servern redan avslutat jobbet med ett annat resultat. Båda bevarar journalen som reported-<jobb-id>.json i den skyddade agentkatalogen tills kanalen avinstalleras. PPH_REPORT_DEFERRED lämnar journalen för återförsök vid nästa schemalagda körning. Kontrollera serverkontakt och runner.log om detta fortsätter.
+Choose Upgrade when both channels are idle. Leave journals in place. Upgrade checks tasks, locks and journals per channel. Following verified file replacement it attempts to send any saved result over HTTPS. PPH_RESULT_CONFIRMED means the server acknowledged the result. PPH_RESULT_STALE means the server already ended the job with a different result. Both retain the journal as reported-&lt;job-id&gt;.json in the protected agent directory until the channel is uninstalled. PPH_REPORT_DEFERRED leaves the journal for retry on the next scheduled run. Check server connectivity and runner.log if this persists.
 
-Avbruten executing återrapporteras som okänd vid nästa agentkörning. Kontrollera inventeringen innan du beställer ett nytt jobb. Vid reboot kontrolleras tidigare omstart. Ingen ny omstart begärs vid återställning. En pågående körning, låst kanal, oklar reservation (claiming), motstridiga journaler eller underkänd journalvalidering blockerar fortfarande uppgraderingen. En tidigare inaktiverad uppgift behöver lokal Repair för att återupptas. Avinstallation kräver fortsatt att aktiva journaler hanterats.
+Interrupted executing is reported as unknown on the next run. Check inventory before requesting a new job. For reboot, the previous reboot is checked; recovery does not request another reboot. An active run, locked channel, unresolved reservation (claiming), conflicting journals or failed journal validation still block upgrading. A previously disabled task requires local Repair to resume. Active journals must still be resolved before uninstall.
 
-### Linux 3.1.9 – uppgradering med sparat jobb
+### Linux 3.1.9 – upgrade with a saved job
 
-Kör installationskommandot på hosten och välj Upgrade. Uppgraderingen kontrollerar att agenten är ledig och tar agentens exklusiva lås. Både Upgrade och Resume kontrollerar journalens ägare, rättigheter, jobb-ID, kanal och fas. Uppgraderingen bevarar pending.json utan att utföra jobbet. När den uppgraderade agenten startar hanterar den journalen före nya jobb.
+Run the installation command on the host and select Upgrade. Upgrade checks that the agent is idle and takes its exclusive lock. Upgrade and Resume both verify journal owner, permissions, job ID, channel and phase. Upgrade preserves pending.json without executing the job. The upgraded agent handles the journal before new jobs on startup.
 
-- result skickas igen tills servern kvitterar. Därefter ersätter journalen last-result.json i den privata tillståndskatalogen. Endast senaste resultatet sparas där.
-- executing rapporteras som okänt. Kontrollera ny inventering innan du beställer fler åtgärder.
-- reboot kontrolleras mot boot-ID utan att begära en ny omstart. Efter tio minuter utan bekräftelse rapporteras okänt resultat.
-- En aktiv körning, olöst reservation (claiming), väntande migrering eller underkänd journal stoppar uppgraderingen. Kontrollera agentloggen och bevara journalen. Avinstallation blockeras fortfarande av väntande jobb.
+- result is resent until acknowledged by the server, after which the journal replaces last-result.json in the private state directory. Only the latest result is kept there.
+- executing is reported as unknown. Check fresh inventory before requesting further actions.
+- reboot is checked against boot ID without requesting another reboot. After ten minutes without confirmation, the outcome is reported unknown.
+- An active run, unresolved reservation (claiming), pending migration or invalid journal blocks upgrade. Check the agent log and preserve the journal. Pending jobs still block uninstall.
 
-Linux-återrapportering sker vid nästa agentkörning. Vid utebliven serverkontakt ligger resultatet kvar. Kontrollera senast rapporterade version och jobbstatus i Agent status efter återanslutning.
+Linux results are reported on the next agent run. If the server is unreachable, the result remains saved. Check the last reported version and job status under Agent status after reconnecting.

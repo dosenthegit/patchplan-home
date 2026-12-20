@@ -1,71 +1,71 @@
-# Patchplan Home 3.3.0 – säkerhetsmodell
+# Patchplan Home 3.3.0 – security model
 
-Gäller endast Patchplan Home Edition. Dokumentet beskriver vad Home skyddar mot, vad lokala Guard faktiskt garanterar (N-07) och vilka kommandon agenterna kör per pakethanterare (H-12).
+Applies only to Patchplan Home Edition. This document describes what Home protects against, what local Guard actually guarantees (N-07) and commands agents execute per package manager (H-12).
 
-## Hotmodell och skyddsgräns
+## Threat model and protection boundary
 
-| Komponent | Antagande | Följd |
+| Component | Assumption | Consequence |
 |---|---|---|
-| Servern (container, databas, admin-session) | Kan vara komprometterad | Servern kan bara *erbjuda* jobb inom det som värdens lokala policy redan tillåter. Den kan inte höja policyn, byta betrodd releasenyckel, köra godtycklig kod eller avinstallera agenten på distans. |
-| Agenttoken för en värd | Kan vara komprometterad | En token kan förfalska rapporter för sin egen värd och kanal, men den kan inte påverka andra värdar. Rapporter som kommer in efter att ett jobb är stängt sparas bara som evidens (`lateReport`) och släpper aldrig en spärr. |
-| Lokal root / SYSTEM | Utanför skyddsgränsen | Den som har lokal root kan ändra eller ta bort Guard, policy och trust store. Home skyddar inte mot den lokala administratören. |
-| Releasebyggarens privata nyckel | Finns bara hos releasebyggaren | Nyckeln får aldrig ligga i repot, serverimagen eller agentpaketet. Servern distribuerar releaser men etablerar inget förtroende. |
+| Server (container, database, admin session) | May be compromised | Server can only *offer* jobs within the host's existing local policy. It cannot elevate policy, change trusted release key, execute arbitrary code or remotely uninstall the agent. |
+| Host agent token | May be compromised | Token can forge reports for its own host and channel but cannot affect other hosts. Reports arriving after a closed job are retained only as evidence (`lateReport`) and never release a hold. |
+| Local root / SYSTEM | Outside protection boundary | Local root can modify or remove Guard, policy and trust store. Home does not protect against local administrators. |
+| Release builder private key | Exists only with release builder | Must never reside in repository, server image or agent package. Server distributes releases but does not establish trust. |
 
-## Lokal Guard: vad den garanterar (N-07)
+## Local Guard: guarantees (N-07)
 
-Guard (`patchplan-guard`) är ett lokalt installerat program. Det har ingen nätverksåtkomst, kör inga kommandon och använder inga sökvägar eller nycklar som servern väljer. Agenten frågar Guard före varje jobb, och ett jobb körs bara om Guard svarar `admitted` (0).
+Guard (`patchplan-guard`) is a locally installed program. It has no network access, runs no commands and uses no paths or keys selected by the server. The agent consults Guard before each job; only `admitted` (0) allows execution.
 
-Guard prövar följande, i den här ordningen:
+Guard checks the following in order:
 
-1. **Policyfilens integritet.** Policyfilen (`<kanal>.json`), manifestet och replay-katalogen måste ägas av och bara vara skrivbara för root/SYSTEM eller Administrators, utan reparse points eller symlänkar i sökvägen. Manifestets SHA-256 måste stämma med policyns `manifestSHA256`, och de installerade filerna måste stämma med manifestet. Om något av detta inte stämmer svarar Guard med kod 10 eller 11.
-2. **Giltighetstid.** Jobbets deadline ska ligga i framtiden och högst 24 timmar framåt.
-3. **Lokalt UTC-fönster.** Fönstret `startUTC`–`endUTC` anges i minuter (0–1440) och sätts bara lokalt. Servern kan inte flytta det.
-4. **Behörigheter.** `allowPatch`, `allowPatchAll` och `allowReboot` sätts bara lokalt, när Guard konfigureras första gången. En uppdatering (`Configure-Guard -Refresh` på Windows, `configure-guard-linux.py --refresh`, som maint-verktyget anropar vid uppgradering på Linux) behåller den befintliga policyns flaggor, fönster och godkännandenyckel. Den avbryts om agentens lokala inställningar har lägre behörighet än policyn. Att höja en behörighet kräver en ny lokal konfiguration av administratören.
-5. **Jobbets form.** Jobbets action måste vara kanalen eller `reboot`. Ett jobb får ange högst 50 paket och 2 500 undantag, och varje paketnamn måste följa den gemensamma grammatiken (`shared_strict.go`, samma regler i agenterna och i Runner.ps1).
-6. **Restricted-profilen.** Varje jobb måste ha en Ed25519-signatur gjord med en godkännandenyckel som administratören har lagt in lokalt. Signaturen täcker enhet, kanal, jobb-id, action, deadline, paket och undantag.
-7. **Replay- och frekvensskydd.** Varje jobb-id kan användas en gång, och deadline måste ligga efter en beständig, monoton gräns. Guard godkänner högst ett jobb per UTC-minut och högst en omstart per UTC-dygn. Om Guard kraschar efter att en markör skapats förbrukas tillståndet, alltså stängt läge.
-8. **Releaseverifiering.** `release-verify`, `rotation-verify` och `trust-show` arbetar mot den lokala trust store och följer samma regler som launcher och maint-verktyg.
+1. **Policy file integrity.** Policy file (`<channel>.json`), manifest and replay directory must be owned by and writable only by root/SYSTEM or Administrators, without reparse points or symlinks in paths. Manifest SHA-256 must match policy `manifestSHA256`; installed files must match the manifest. Any mismatch returns code 10 or 11.
+2. **Validity period.** Job deadline must be in the future and at most 24 hours ahead.
+3. **Local UTC window.** `startUTC`–`endUTC` is specified in minutes (0–1440) and set only locally. The server cannot move it.
+4. **Permissions.** `allowPatch`, `allowPatchAll` and `allowReboot` are set only locally on initial Guard configuration. Refresh (`Configure-Guard -Refresh` on Windows, `configure-guard-linux.py --refresh` invoked by Linux maint during upgrade) preserves flags, window and approval key. It aborts if local agent settings have lower permissions than policy. Elevation requires fresh local administrator configuration.
+5. **Job shape.** Action must be the channel or `reboot`. At most 50 packages and 2,500 exclusions; names must obey shared grammar (`shared_strict.go`, same rules in agents and Runner.ps1).
+6. **Restricted profile.** Each job requires an Ed25519 signature from an approval key installed locally by the administrator. Signature covers device, channel, job ID, action, deadline, packages and exclusions.
+7. **Replay and rate protection.** Each job ID may be used once; deadline must exceed a persistent monotonic boundary. Guard approves at most one job per UTC minute and one reboot per UTC day. A crash after marker creation consumes permission, failing closed.
+8. **Release verification.** `release-verify`, `rotation-verify` and `trust-show` operate against the local trust store and follow the same rules as launcher and maintenance tools.
 
-### Vad Guard inte garanterar
+### What Guard does not guarantee
 
-- **Paketens innehåll.** Guard begränsar *vilka* operationer som får köras och *när*, men inte vad ett legitimt paket gör. Paket från konfigurerade repositories kör sina egna installationsskript med root/SYSTEM-behörighet (dpkg maintainer scripts, RPM-scriptlets, apk-triggers, MSI custom actions, WinGet-installers). Repositories och signeringsnycklar för paketen hanteras av operativsystemet, inte av Patchplan.
-- **Urvalet inom tillåtna jobb.** När `allowPatchAll` är satt kan servern begära att alla erbjudna uppdateringar installeras inom fönstret.
-- **Serverstyrda undantag.** Undantag (excluded) som servern skickar är en bekvämlighet. De är ingen lokal säkerhetsgräns: en komprometterad server kan utelämna dem. Behöver ett paket aldrig uppdateras ska det låsas lokalt (`apt-mark hold`, `dnf versionlock`, `zypper addlock`, `/etc/apk/world`, WSUS/GPO eller WinGet pin).
-- **Lokal root.** Den som har lokal root/SYSTEM kan ändra Guard. Det ligger utanför modellen.
-- **Inventering.** Den inventering och de rapporter som agenten skickar bygger på agenttoken och är ingen oberoende bevisning. Därför kräver en serverside-release av ett oklart jobb en uttrycklig administratörsattest om att värden kontrollerats lokalt.
+- **Package contents.** Guard controls *which* operations run and *when*, not what legitimate packages do. Packages from configured repositories execute their own installation scripts with root/SYSTEM permissions (dpkg maintainer scripts, RPM scriptlets, apk triggers, MSI custom actions, WinGet installers). OS manages repositories and their signing keys, not Patchplan.
+- **Selection within allowed jobs.** With `allowPatchAll`, the server may request all offered updates within the window.
+- **Server-controlled exclusions.** Server-supplied exclusions (excluded) are a convenience, not a local security boundary; a compromised server can omit them. Packages that must never update must be locked locally (`apt-mark hold`, `dnf versionlock`, `zypper addlock`, `/etc/apk/world`, WSUS/GPO or WinGet pin).
+- **Local root.** Local root/SYSTEM can change Guard, outside the model.
+- **Inventory.** Agent inventory and reports rely on agent token and are not independent proof. Server-side release of an ambiguous job therefore requires explicit administrator attestation of local host inspection.
 
-## Kommandon per pakethanterare (H-12)
+## Commands per package manager (H-12)
 
-Agenterna kör bara de kommandon som listas här. Linux-agenten kontrollerar varje kommando mot en allowlist (`authorizedCommand` i `agents/go/main.go`) innan det startas, och Runner.ps1 gör samma sak för WinGet (`Invoke-WinGet`). Kommandona körs utan skal och med `LC_ALL=C`. Paketoperationer körs i en egen transient systemd-enhet (`systemd-run`), och Linux sätter `DEBIAN_FRONTEND=noninteractive`. När en transaktion väl har startat avbryts den inte av någon tidsgräns.
+Agents only execute the listed commands. Linux checks each command against an allowlist (`authorizedCommand` in `agents/go/main.go`) before startup; Runner.ps1 does the same for WinGet (`Invoke-WinGet`). Commands run without a shell and with `LC_ALL=C`. Package operations run in a separate transient systemd unit (`systemd-run`); Linux sets `DEBIAN_FRONTEND=noninteractive`. Once a transaction starts it is not interrupted by a time limit.
 
 ### Linux
 
-| Hanterare | Uppdatera index | Uppgradera allt | Uppgradera valda paket | Undantag | Före jobb |
+| Manager | Update index | Upgrade all | Upgrade selected | Exclusions | Pre-job |
 |---|---|---|---|---|---|
-| apt (Debian, Ubuntu) | `apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove upgrade` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove --only-upgrade install -- <paket>` | Tillfällig preferences-fil med `Pin-Priority: -1` per paket, plus befintlig `/etc/apt/preferences` (`-o Dir::Etc::preferences=`) | `dpkg --audit` måste vara tom, annars stoppas jobbet (ingen automatisk dpkg-reparation) |
-| dnf / dnf5 (RHEL, Rocky, Alma) | `dnf -q --setopt=timeout=15 --setopt=retries=1 --refresh makecache` | `dnf -y --refresh upgrade` | `dnf -y --refresh upgrade <paket>` | `--exclude=<paket>` per undantag, högst 2 500 | `rpm -qa --quiet` |
-| zypper (openSUSE Leap) | `zypper --non-interactive refresh` | `zypper --non-interactive --no-refresh update` | `zypper --non-interactive --no-refresh update <paket>` | Isolerad kopia av `zypp.conf` och lockfil i `/tmp/patchplan-zypper-locks-*` via `ZYPP_CONF`. Systemets lås behålls. | `rpm -qa --quiet` |
-| apk (Alpine) | `apk update` | `apk upgrade` | `apk upgrade -- <paket>` | `apk upgrade --no-self-upgrade --ignore -- <paket…>`. Vid valda paket ignoreras alla andra installerade paket. | `apk info -e apk-tools` |
+| apt (Debian, Ubuntu) | `apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove upgrade` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove --only-upgrade install -- <package>` | Temporary preferences file with `Pin-Priority: -1` per package, plus existing `/etc/apt/preferences` (`-o Dir::Etc::preferences=`) | `dpkg --audit` must be empty or job stops (no automatic dpkg repair) |
+| dnf / dnf5 (RHEL, Rocky, Alma) | `dnf -q --setopt=timeout=15 --setopt=retries=1 --refresh makecache` | `dnf -y --refresh upgrade` | `dnf -y --refresh upgrade <package>` | `--exclude=<package>` per exclusion, max 2,500 | `rpm -qa --quiet` |
+| zypper (openSUSE Leap) | `zypper --non-interactive refresh` | `zypper --non-interactive --no-refresh update` | `zypper --non-interactive --no-refresh update <package>` | Isolated copy of `zypp.conf` and lock file in `/tmp/patchplan-zypper-locks-*` via `ZYPP_CONF`. System locks retained. | `rpm -qa --quiet` |
+| apk (Alpine) | `apk update` | `apk upgrade` | `apk upgrade -- <package>` | `apk upgrade --no-self-upgrade --ignore -- <package…>`. For selected packages, ignore all other installed packages. | `apk info -e apk-tools` |
 
-Egenskaper som gäller för alla hanterare:
+Properties applying to all managers:
 
-- `--no-remove` (apt) och `update`/`upgrade` i stället för `dist-upgrade` innebär att agenten aldrig tar bort paket för att lösa beroenden.
-- `--force-confold` behåller lokalt ändrade konfigurationsfiler.
-- Paketnamn valideras mot `^[A-Za-z0-9][A-Za-z0-9.+_-]{0,119}$`, med valfri Debian-arkitektur efter `:`. Ett namn kan därför aldrig börja med `-` och tolkas som flagga, inte heller för dnf och zypper, som saknar `--`.
-- Om en paketprocess redan kör (apt, dpkg, unattended-upgrades, dnf, yum, rpm, zypper eller apk) startar agenten inget jobb. Den rapporterar `PACKAGE_MANAGER_BUSY` (action) och dödar aldrig en annan process.
+- `--no-remove` (apt) and `update`/`upgrade` instead of `dist-upgrade` mean the agent never removes packages to resolve dependencies.
+- `--force-confold` preserves locally modified configuration files.
+- Names validated against `^[A-Za-z0-9][A-Za-z0-9.+_-]{0,119}$`, with optional Debian architecture after `:`. A name cannot start with `-` and be interpreted as a flag, including dnf and zypper which lack `--`.
+- If a package process is active (apt, dpkg, unattended-upgrades, dnf, yum, rpm, zypper or apk), agent starts no job, reports `PACKAGE_MANAGER_BUSY` (action), and never kills another process.
 
 ### Windows
 
-| Kanal | Mekanism | Argument |
+| Channel | Mechanism | Arguments |
 |---|---|---|
-| Windows Update | Windows Update Agent (COM: `Microsoft.Update.Session`) i SYSTEM-kontext. Inga kommandoradsargument. | Sökning efter ej installerade programuppdateringar. KB-undantag jämförs i versaler. Omstart bara via ett separat `reboot`-jobb när `allowReboot` är satt. |
-| WinGet (användare) | `winget.exe` i användarens session | `upgrade --silent --disable-interactivity --id <id> --exact` per paket, eller `--all` när inga undantag finns. Med undantag expanderas `--all` till de installerade ID:n som inte är undantagna. Inventering sker med `export --output <fil> --include-versions --disable-interactivity`. |
-| WinGet (system) | Kräver att administratören lokalt har godkänt avtalen (`acceptWinget`) | Samma argument som användarvarianten |
+| Windows Update | Windows Update Agent (COM: `Microsoft.Update.Session`) in SYSTEM context, no command-line arguments | Search for uninstalled software updates. KB exclusions compared uppercase. Reboot only via separate `reboot` job with `allowReboot`. |
+| WinGet (user) | `winget.exe` in user's session | `upgrade --silent --disable-interactivity --id <id> --exact` per package, or `--all` without exclusions. With exclusions, expand `--all` into installed IDs not excluded. Inventory uses `export --output <file> --include-versions --disable-interactivity`. |
+| WinGet (system) | Administrator must locally accept agreements (`acceptWinget`) | Same arguments as user variant |
 
-Den schemalagda uppgiften för en Windows-kanal har ingen exekveringsgräns (K-04). Inställningen är `ExecutionTimeLimit` PT0S och `MultipleInstances IgnoreNew`, så en andra instans startar aldrig medan en körning pågår. Uppgifter från äldre releaser, som hade 12 timmar, normaliseras vid installation, uppgradering, resume och repair. Det sker utan att uppgiftens aktiverade läge ändras och aldrig medan den körs. Ingenting i Home stoppar eller dödar en körande uppgift. Uppgradering, repair, rollback och avinstallation vägrar så länge `executor.lock` hålls eller MSI-aktivitet pågår. En deadline kan bara hindra att en mutation startar.
+A Windows channel scheduled task has no execution limit (K-04): `ExecutionTimeLimit` PT0S and `MultipleInstances IgnoreNew`, so a second instance never starts while one runs. Older 12-hour tasks are normalized during install, upgrade, resume and repair without changing enabled state and never while running. Nothing in Home stops or kills a running task. Upgrade, repair, rollback and uninstall are refused while `executor.lock` is held or MSI activity persists. Deadlines can only prevent mutation startup.
 
-## Releaseförtroende
+## Release trust
 
-- Varje release har en kanonisk `release.json` och en Ed25519-signatur `release.sig`. Förtroendet etableras lokalt, aldrig av servern. Det sker antingen genom att launcherns SHA-256 kontrolleras mot releasebladet, eftersom launchern bär den publika nyckeln, eller genom `trust add-local`.
-- Det finns ingen osignerad fallback. Ett osignerat utvecklingsbygge (`RELEASE-STATUS: UNSIGNED-DEVELOPMENT`) kan inte installeras.
-- En nyckelrotation kräver en rotationspost som är signerad med den nuvarande betrodda nyckeln, och den verifieras lokalt av Guard (`rotation-verify`).
+- Each release has canonical `release.json` and Ed25519 `release.sig`. Trust is established locally, never by the server: either compare launcher SHA-256 with the independent release sheet (the launcher carries the public key), or use `trust add-local`.
+- No unsigned fallback exists. An unsigned development build (`RELEASE-STATUS: UNSIGNED-DEVELOPMENT`) cannot be installed.
+- Key rotation requires a rotation record signed by the currently trusted key and verified locally by Guard (`rotation-verify`).
