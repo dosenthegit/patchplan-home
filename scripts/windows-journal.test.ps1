@@ -3,7 +3,7 @@ Set-StrictMode -Version 2
 
 $root = Split-Path -Parent $PSScriptRoot
 $windows = Join-Path $root 'agents\windows'
-foreach ($name in 'Get-PatchplanHomeAgent.ps1','Install-Runner.ps1','Transport.ps1') {
+foreach ($name in 'Runner.ps1','Install-Runner.ps1','Transport.ps1','Inventory.ps1') {
     $fileTokens = $null
     $fileErrors = $null
     $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $windows $name),
@@ -139,7 +139,8 @@ $hiddenProcess = $ast.Find({
 . ([scriptblock]::Create($hiddenProcess.Extent.Text))
 $command = '[Console]::Write("inventory"); [Console]::Error.Write("diagnostic"); exit 7'
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-$result = Invoke-HiddenProcess (Join-Path $PSHOME 'powershell.exe') @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) 15000
+$shellName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+$result = Invoke-HiddenProcess (Join-Path $PSHOME $shellName) @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) 15000
 if ($result.code -ne 7 -or $result.out -ne 'inventory' -or $result.err -ne 'diagnostic') {
     throw 'Hidden agent process did not capture the expected output and exit status.'
 }

@@ -64,6 +64,37 @@ def main():
         assert required in helper, 'synthetic SecureString fixture missing ' + required
     assert '$secret.Dispose()' in acceptance and '^home-[a-f0-9]{64}$' in token_test
     assert 'ZeroFreeBSTR' in token_test
+    # K-25: check the real function fixtures, launcher expansion and native bridge wiring.
+    runner = (ROOT / 'agents/windows/Runner.ps1').read_text()
+    defined = set(re.findall(r'^function ([\w-]+)', runner, re.M))
+    for filename in ('home-guard.test.ps1', 'windows-command-policy.test.ps1'):
+        test = (ROOT / 'scripts' / filename).read_text()
+        names = re.search(r"foreach \(\$name in ([^\n]+)\) \{", test)
+        assert names, filename
+        imported = set(re.findall(r"'([\w-]+)'", names.group(1)))
+        assert imported <= defined, (filename, imported - defined)
+        assert {'Test-JobPackages', 'Test-PackageName'} <= imported, filename
+        assert 'Missing runner function' in test
+    lifecycle = (ROOT / 'scripts/home-windows-lifecycle.test.ps1').read_text()
+    launcher = (ROOT / 'packaging/install-online-windows.ps1').read_text()
+    for marker in set(re.findall(r'@@[A-Z_]+@@', launcher)):
+        assert "Replace('" + marker + "'," in lifecycle, 'Unexpanded launcher fixture marker ' + marker
+    assert '.agentVersion' in lifecycle and 'ReleaseVerify.ps1' in lifecycle
+    journal = (ROOT / 'scripts/windows-journal.test.ps1').read_text()
+    names = re.search(r"foreach \(\$name in ([^\n]+)\) \{", journal)
+    assert names
+    for name in re.findall(r"'([^']+)'", names.group(1)):
+        assert (ROOT / 'agents/windows' / name).is_file(), 'Missing journal fixture source ' + name
+    assert "$PSVersionTable.PSEdition -eq 'Core'" in journal and "'pwsh.exe'" in journal
+    bridge = (ROOT / 'scripts/windows-go-bridge.test.ps1').read_text()
+    assert 'httpStatus":401' in bridge and '$first.code -ne 12' in bridge
+    assert 'last-result-go.json' in bridge and 'claim,execute,report,report' in bridge
+    windows = jobs['windows']
+    assert 'go build -trimpath -o $bridge .' in windows
+    assert "@('-Executable',$bridge)" in windows
+    assert "foreach ($shell in 'powershell.exe','pwsh.exe')" in windows
+    assert '& $shell @testArgs' in windows and 'if ($LASTEXITCODE -ne 0)' in windows
+    assert '$failures.Add(' in windows and 'if ($failures.Count) { throw' in windows
     for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
         assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):

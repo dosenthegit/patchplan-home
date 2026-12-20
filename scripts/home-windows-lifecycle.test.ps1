@@ -6,7 +6,12 @@ foreach ($file in Get-ChildItem -LiteralPath "$root\packaging","$root\agents\win
  $source=Get-Content -LiteralPath $file.FullName -Raw
  if ($file.Name -eq 'install-online-windows.ps1') {
   $transport=(Get-Content -LiteralPath "$root\agents\windows\Transport.ps1" -Raw).Split([string[]]@('# END HOME TLS'),[StringSplitOptions]::None)[0]
-  $source=$source.Replace('@@HOME_TLS@@',$transport).Replace('@@VERSION@@','3.1.8').Replace('@@WINDOWS_PIN@@',('a'*64))
+  $verifier=Get-Content -LiteralPath "$root\packaging\ReleaseVerify.ps1" -Raw
+  $version=(Get-Content -LiteralPath "$root\package.json" -Raw | ConvertFrom-Json).agentVersion
+  if (!$version) {throw 'Missing package version in fixture'}
+  # Expand the exact launcher template, including the release verifier and a synthetic public key.
+  $source=$source.Replace('@@HOME_TLS@@',$transport).Replace('@@VERSION@@',$version).Replace('@@WINDOWS_PIN@@',('a'*64)).Replace('@@RELEASE_PUBLIC_KEY@@',[Convert]::ToBase64String([byte[]]::new(32))).Replace('@@RELEASE_VERIFY_PS@@',$verifier)
+  if ($source -match '@@[A-Z_]+@@') {throw 'Unexpanded launcher template marker'}
  }
  $tokens=$null;$errors=$null
  $null=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)

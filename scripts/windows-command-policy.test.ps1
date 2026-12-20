@@ -5,8 +5,9 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'Test-LocalJob','Test-JobPackages','Test-LocalAction','Invoke-WinGet') {
+foreach ($name in 'Test-LocalJob','Test-PackageName','Test-JobPackages','Test-LocalAction','Invoke-WinGet') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    if (-not $fn) { throw "Missing runner function: $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 $settings = [pscustomobject]@{channel='winget';allowReboot=$false}

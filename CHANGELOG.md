@@ -2,6 +2,8 @@
 
 Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- CI follow-up K-25: fix missing runner functions in Windows test fixtures, fully render the launcher parser fixture, fix obsolete file and PowerShell executable references, and wire the native Go bridge integration test into both PowerShell editions. CI collects all test failures before failing the Windows job. Production code and mandatory checks remain unchanged.
+
 - CI follow-up K-24: generate the synthetic Windows acceptance enrollment code directly as a read-only SecureString, with a non-destructive regression test under both PowerShell versions. No analyzer rule is suppressed.
 
 - CI follow-up K-22–K-23: provide Python and the bootstrap verifier in the Go build stage, and analyze each PowerShell directory separately with fail-closed error handling. Add regression checks for the Go stage layout and the analyzer invocation. Full GitHub CI remains pending.

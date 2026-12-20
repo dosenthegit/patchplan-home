@@ -90,12 +90,36 @@ jobs:
       - name: PowerShell tests (Windows PowerShell 5.1 and PowerShell 7)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          # Build the real native bridge helper from this checkout; the integration test uses
+          # a synthetic offline adapter, never the installed runner.
+          $bridge = Join-Path $env:RUNNER_TEMP 'patchplan-windows-inventory-ci.exe'
+          Push-Location agents/windows/go
+          try {
+            go build -trimpath -o $bridge .
+            if ($LASTEXITCODE -ne 0) { throw 'Native Windows bridge build failed' }
+          } finally { Pop-Location }
+          if (!(Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'Native Windows bridge missing' }
+          $tests = @(Get-ChildItem scripts -Filter '*.test.ps1' -File | Sort-Object Name)
+          if (!$tests.Count) { throw 'No Windows tests found' }
+          if ('windows-go-bridge.test.ps1' -notin $tests.Name) { throw 'Mandatory bridge test missing' }
+          $failures = [Collections.Generic.List[string]]::new()
           foreach ($shell in 'powershell.exe','pwsh.exe') {
-            foreach ($t in Get-ChildItem scripts -Filter '*.test.ps1') {
-              & $shell -NoProfile -ExecutionPolicy Bypass -File $t.FullName
-              if ($LASTEXITCODE) { throw "$($t.Name) failed under $shell" }
+            foreach ($t in $tests) {
+              Write-Host "RUN $shell $($t.Name)"
+              $testArgs = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$t.FullName)
+              if ($t.Name -eq 'windows-go-bridge.test.ps1') { $testArgs += @('-Executable',$bridge) }
+              try {
+                & $shell @testArgs
+                if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
+                Write-Host "PASS $shell $($t.Name)"
+              } catch {
+                $failures.Add("$shell $($t.Name): $($_.Exception.Message)")
+                Write-Host "FAIL $shell $($t.Name)"
+              }
             }
           }
+          if ($failures.Count) { throw ("Windows tests failed:" + [Environment]::NewLine + ($failures -join [Environment]::NewLine)) }
   release-readiness:
     # Runs only if every test job passed. It produces CI-generated evidence input (job results bound
     # to the commit) with a verifiable GitHub artifact attestation. It is not release approval: the

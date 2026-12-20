@@ -7,8 +7,9 @@ $tokens=$null
 $errors=$null
 $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..\agents\windows\Runner.ps1'),[ref]$tokens,[ref]$errors)
 if ($errors.Count) {throw ($errors | Out-String)}
-foreach ($name in 'Test-JobPackages','ConvertTo-HomeGuardBytes','Invoke-HomeGuardAdmission') {
+foreach ($name in 'Test-PackageName','Test-JobPackages','ConvertTo-HomeGuardBytes','Invoke-HomeGuardAdmission') {
  $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+ if (-not $fn) { throw "Missing runner function: $name" }
  . ([scriptblock]::Create($fn.Extent.Text))
 }
 $settings=[pscustomobject]@{channel='windows-update';profile='managed'}
