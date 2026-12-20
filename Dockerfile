@@ -44,12 +44,15 @@ RUN printf '%s\n' \
 # Go: every module is vetted and tested separately (nested modules are not part of ./...).
 FROM golang:1.27.5-bookworm AS go-agent
 WORKDIR /src
+# The Guard cross-language test executes the bootstrap verifier with Python.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 COPY package.json ./package.json
 COPY agents/go/ ./agents/go/
 COPY agents/windows/go/ ./agents/windows/go/
 COPY guard/ ./guard/
 COPY tools/release-sign/ ./tools/release-sign/
-RUN set -e; mkdir -p /out /tests; \
+COPY packaging/release_verify.py ./packaging/release_verify.py
+RUN set -e; command -v python3; test -r packaging/release_verify.py; mkdir -p /out /tests; \
     patchplan_version="$(sed -n 's/.*"linux"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json)"; test -n "$patchplan_version"; \
     for module in agents/go agents/windows/go guard tools/release-sign; do \
       (cd "$module" && go vet ./... && go test -count=1 ./...); \

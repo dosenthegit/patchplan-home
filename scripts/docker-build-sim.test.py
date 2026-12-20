@@ -33,9 +33,31 @@ def prebuilt(work, packages, pubkey, dockerfile=None):
                '--add-context', f'{packages}=release-packages', dockerfile=dockerfile)
 
 
+def check_go_stage_layout(work):
+    # K-22: the simulator substitutes fixture Go binaries, so check the real
+    # cross-language test dependency in the reconstructed stage explicitly.
+    stage_work = work / 'go-layout'
+    r = subprocess.run(SIM + ['--target', 'go-agent', '--work', str(stage_work)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    source = stage_work / 'stage-go-agent/src'
+    verifier = source / 'packaging/release_verify.py'
+    assert verifier.is_file(), 'Go stage lacks the bootstrap verifier'
+    assert verifier.read_bytes() == (ROOT / 'packaging/release_verify.py').read_bytes()
+    # Resolve the fixture path exactly as guard/crosscheck_test.go does.
+    r = subprocess.run([sys.executable, '-I', '-c',
+                        "import runpy; v=runpy.run_path('../packaging/release_verify.py'); "
+                        "assert v['required_package_files']('linux-amd64'); "
+                        "assert v['canonical']({'x': 1}) == b'{\"x\":1}'"],
+                       cwd=source / 'guard', capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    print('PASS (simulation): Go stage contains the actual Python verifier, loadable from the Guard test directory')
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix='docker-sim-test-', dir=os.path.expanduser('~')))
     try:
+        check_go_stage_layout(work)
         rel = T['Release'](work)
         good = rel.signed(work / 'good')
         owner, attacker = rel.keys['owner'], rel.keys['attacker']

@@ -36,6 +36,19 @@ def main():
     for package in ('openssl', 'curl', 'python3', 'ca-certificates', 'bash', 'coreutils'):
         assert re.search(r'apt-get install[^\n]*\b' + package + r'\b', node_stage), 'Node test stage needs ' + package
     assert 'command -v "$tool" || exit 1' in node_stage
+    # K-22: the cross-language Guard test needs Python and the actual bootstrap verifier.
+    go_stage = dockerfile.split(' AS go-agent\n', 1)[1].split('\nFROM ', 1)[0]
+    assert re.search(r'apt-get install[^\n]*\bpython3\b', go_stage)
+    assert 'COPY packaging/release_verify.py ./packaging/release_verify.py' in go_stage
+    assert 'command -v python3; test -r packaging/release_verify.py;' in go_stage
+    # K-23: the analyzer accepts one directory at a time; errors and findings must fail CI.
+    analyzer = jobs['windows'].split('- name: PSScriptAnalyzer\n', 1)[1].split('- name:', 1)[0]
+    assert "$ErrorActionPreference = 'Stop'" in analyzer
+    assert "foreach ($path in 'agents/windows','packaging','scripts')" in analyzer
+    assert 'Test-Path -LiteralPath $path -PathType Container' in analyzer
+    assert 'Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop' in analyzer
+    assert '$issues = foreach' in analyzer and 'if ($issues) { exit 1 }' in analyzer
+    assert '-Path agents/windows,packaging,scripts' not in analyzer
     for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
         assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):

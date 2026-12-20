@@ -2,6 +2,8 @@
 
 Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- CI follow-up K-22–K-23: provide Python and the bootstrap verifier in the Go build stage, and analyze each PowerShell directory separately with fail-closed error handling. Add regression checks for the Go stage layout and the analyzer invocation. Full GitHub CI remains pending.
+
 - CI follow-up K-19–K-21: add HTTPS launcher test dependencies and executable preflight, configure the Windows ACL fixture through native Win32 APIs, and update CI action major versions. Native CI verification remains pending.
 
 - CI follow-up K-16–K-18: install OpenSSL in the Node test stage, use an exact protected Windows ACL test fixture without changing production Guard policy, and disable Go dependency caching for modules without go.sum. Native verification remains pending.

@@ -78,8 +78,13 @@ jobs:
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
-          $issues = Invoke-ScriptAnalyzer -Path agents/windows,packaging,scripts -Recurse -Severity Error
+          # Invoke-ScriptAnalyzer accepts a single path, not an array of paths.
+          $issues = foreach ($path in 'agents/windows','packaging','scripts') {
+            if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Missing analysis directory: $path" }
+            Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop
+          }
           $issues | Format-Table -AutoSize
           if ($issues) { exit 1 }
       - name: PowerShell tests (Windows PowerShell 5.1 and PowerShell 7)
