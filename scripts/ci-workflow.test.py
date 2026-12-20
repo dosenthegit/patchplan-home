@@ -95,6 +95,31 @@ def main():
     assert "foreach ($shell in 'powershell.exe','pwsh.exe')" in windows
     assert '& $shell @testArgs' in windows and 'if ($LASTEXITCODE -ne 0)' in windows
     assert '$failures.Add(' in windows and 'if ($failures.Count) { throw' in windows
+    # K-26: both installed transport callers and the bridge fixture use the same
+    # encoding-aware process startup and exact-byte writer. Preserve Guard's prior encoding fix.
+    transport = (ROOT / 'agents/windows/Transport.ps1').read_text()
+    start_helper = transport.split('function Start-HomeUtf8InputProcess',1)[1].split('function Send-HomeUtf8ProcessInput',1)[0]
+    send_helper = transport.split('function Send-HomeUtf8ProcessInput',1)[1].split('function Get-PatchplanCurl',1)[0]
+    assert '[Text.UTF8Encoding]::new($false,$true)' in start_helper
+    assert "$StartInfo.PSObject.Properties['StandardInputEncoding']" in start_helper
+    assert '$StartInfo.StandardInputEncoding = $utf8' in start_helper
+    assert '[Console]::InputEncoding = $utf8' in start_helper and 'finally { [Console]::InputEncoding = $previousInput }' in start_helper
+    assert 'GetPreamble().Length -ne 0' in send_helper
+    assert '[Text.UTF8Encoding]::new($false,$true).GetBytes($Text)' in send_helper
+    assert '$stream.Write($bytes,0,$bytes.Length)' in send_helper and 'finally { $stream.Dispose() }' in send_helper
+    go_job = runner.split('function Invoke-GoJob',1)[1].split('function Invoke-GoWorker',1)[0]
+    curl_request = transport.split('function Invoke-PatchplanRequest',1)[1]
+    for name, body in (('Go job',go_job), ('curl',curl_request), ('bridge fixture',bridge)):
+        assert 'Start-HomeUtf8InputProcess $start' in body and 'Send-HomeUtf8ProcessInput $process' in body, name
+        assert '[Diagnostics.Process]::Start($start)' not in body and '$process.StandardInput.Close()' not in body, name
+    assert '$process.WaitForExit()' in go_job and '$process.Kill()' not in go_job
+    guard_admit = runner.split('function Invoke-HomeGuardAdmission',1)[1].split('function Get-GuardDenial',1)[0]
+    assert '$start.StandardInputEncoding = $utf8' in guard_admit and 'GetPreamble().Length -ne 0' in guard_admit
+    raw_test = (ROOT / 'scripts/windows-stdin-encoding.test.ps1').read_text()
+    assert '[Console]::OpenStandardInput().CopyTo($buffer)' in raw_test
+    assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
+    assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
+    assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
     for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
         assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):

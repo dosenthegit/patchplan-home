@@ -38,6 +38,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"tlsPolicy=$TlsPolicy;tlsTransport='dotnet'" in installer
     assert b"$settings.tlsTransport -ceq 'dotnet'" in z.read('Runner.ps1')
     assert b'DisableKeepAlive=$true' in z.read('Transport.ps1')
+    # K-26: the signed Windows package contains the shared strict stdin helper and both callers.
+    transport=z.read('Transport.ps1')
+    assert b'function Start-HomeUtf8InputProcess' in transport and b'function Send-HomeUtf8ProcessInput' in transport
+    assert b'Start-HomeUtf8InputProcess $start' in runner and b'Send-HomeUtf8ProcessInput $process $json' in runner
+    assert b'Start-HomeUtf8InputProcess $start' in transport and b'Send-HomeUtf8ProcessInput $process' in transport
    print('Verified fixture',name)
 
  assert len((d/'a/INSTALL-SHA256SUMS').read_text().splitlines())==2

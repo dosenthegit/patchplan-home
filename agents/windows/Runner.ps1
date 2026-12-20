@@ -687,13 +687,11 @@ function Invoke-GoJob($Offer) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardError = $true
     $start.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-HomeUtf8InputProcess $start
     try {
         $stderr = $process.StandardError.ReadToEndAsync()
         $json = if ($null -eq $Offer) { 'null' } else { ConvertTo-Json -InputObject $Offer -Depth 10 -Compress }
-        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
-        $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length)
-        $process.StandardInput.Close()
+        Send-HomeUtf8ProcessInput $process $json
         $process.WaitForExit()
         # 10 hold active, 11 previous job still executing, 12 result kept for later delivery:
         # expected states, not failures. Inventory continues in this run (N-08).

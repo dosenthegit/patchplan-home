@@ -43,6 +43,36 @@ function Invoke-HomeTls {
  }
 }
 # END HOME TLS
+
+# K-26: .NET creates a StreamWriter for redirected stdin even when the caller uses
+# its BaseStream. On Windows PowerShell 5.1 the default console input encoding can
+# emit a UTF-8 preamble. Select the encoding before starting the process.
+function Start-HomeUtf8InputProcess([Diagnostics.ProcessStartInfo]$StartInfo) {
+    if (-not $StartInfo.RedirectStandardInput -or $StartInfo.UseShellExecute) { throw 'Redirected subprocess input required.' }
+    $utf8 = [Text.UTF8Encoding]::new($false,$true)
+    if ($StartInfo.PSObject.Properties['StandardInputEncoding']) {
+        $StartInfo.StandardInputEncoding = $utf8
+        return [Diagnostics.Process]::Start($StartInfo)
+    }
+    # .NET Framework lacks StandardInputEncoding; use the existing Guard pattern.
+    $previousInput = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = $utf8
+        return [Diagnostics.Process]::Start($StartInfo)
+    } finally { [Console]::InputEncoding = $previousInput }
+}
+
+# Send exact UTF-8 bytes and EOF, not a StreamWriter flush with an implicit BOM.
+# No retry or subprocess termination: a package operation may already be active.
+function Send-HomeUtf8ProcessInput([Diagnostics.Process]$Process,[string]$Text) {
+    $stream = $Process.StandardInput.BaseStream
+    try {
+        if ($Process.StandardInput.Encoding.GetPreamble().Length -ne 0) { throw 'Unexpected subprocess input preamble.' }
+        $bytes = [Text.UTF8Encoding]::new($false,$true).GetBytes($Text)
+        $stream.Write($bytes,0,$bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
 function Get-PatchplanCurl {
     $system = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
     $path = Join-Path $env:SystemRoot "$system\curl.exe"
@@ -135,13 +165,11 @@ function Invoke-PatchplanRequest {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-HomeUtf8InputProcess $start
     try {
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
-        $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`n") + "`n")
-        try { $process.StandardInput.BaseStream.Write($bytes,0,$bytes.Length) }
-        finally { $process.StandardInput.BaseStream.Dispose() }
+        Send-HomeUtf8ProcessInput $process (($lines -join "`n") + "`n")
         if (-not $process.WaitForExit(35000)) {
             $process.Kill()
             throw "Patchplan ${Operation}: curl timed out."

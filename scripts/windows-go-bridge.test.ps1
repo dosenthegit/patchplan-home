@@ -1,6 +1,7 @@
 param([Parameter(Mandatory)][string]$Executable)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../agents/windows/Transport.ps1')
 if (!(Test-Path -LiteralPath $Executable -PathType Leaf)) { throw 'Required native Go bridge executable missing.' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 # Execute only the synthetic adapter, never the installed runner. Capture expected native
@@ -14,13 +15,11 @@ function Invoke-BridgeFixture([string]$InputJson) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::Start($start)
+    $process = Start-HomeUtf8InputProcess $start
     try {
         $output = $process.StandardOutput.ReadToEndAsync()
         $diagnostic = $process.StandardError.ReadToEndAsync()
-        $inputBytes = [Text.UTF8Encoding]::new($false).GetBytes($InputJson)
-        $process.StandardInput.BaseStream.Write($inputBytes,0,$inputBytes.Length)
-        $process.StandardInput.BaseStream.Dispose()
+        Send-HomeUtf8ProcessInput $process $InputJson
         $process.WaitForExit()
         return @{code=$process.ExitCode;out=$output.GetAwaiter().GetResult();err=$diagnostic.GetAwaiter().GetResult()}
     } finally { $process.Dispose() }
@@ -32,6 +31,7 @@ try {
     $config = Join-Path $root 'runner.json'
     Set-Content -LiteralPath $adapter -Encoding UTF8 -Value @'
 param($Config,$GoWorker)
+[Console]::InputEncoding = [Text.UTF8Encoding]::new($false,$true)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 Add-Content -LiteralPath "$Config.events" -Value $GoWorker -Encoding UTF8
