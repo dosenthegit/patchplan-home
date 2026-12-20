@@ -1,0 +1,48 @@
+# Allowlist of the build context (3.3.0). Tests run inside the build, so test sources are
+# included; secrets, keys, databases, local toolchain files and dependencies are never sent.
+*
+!Dockerfile
+!LICENSE
+!licenses/
+!licenses/**
+!package.json
+!package-lock.json
+!compose.yaml
+!/*.mjs
+!public/
+!public/**
+!worker/
+!worker/**
+!drizzle/
+!drizzle/*.sql
+!scripts/
+!scripts/**
+!integrations/
+!integrations/**
+!agents/
+!agents/**
+!guard/
+!guard/**
+!tools/
+!tools/**
+!packaging/
+!packaging/**
+!release/
+!release/**
+!release-packages/
+# K-11: the static workflow check (scripts/ci-workflow.test.py) runs in the build; this is the only
+# file under .github that enters the context.
+!.github/workflows/ci.yml
+!release-packages/**
+agents/go/alt.mod
+**/__pycache__
+**/node_modules
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.sqlite*
+**/runner.json
+**/secrets

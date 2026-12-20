@@ -1,0 +1,488 @@
+{
+ "edition": "home",
+ "evidenceSchema": "patchplan-home-acceptance-evidence-v2",
+ "familyKinds": {
+  "linux": [
+   "vm",
+   "physical"
+  ],
+  "server": [
+   "container",
+   "vm",
+   "physical",
+   "ci-runner"
+  ],
+  "windows": [
+   "vm",
+   "physical"
+  ]
+ },
+ "obsoleteEvidenceSchemas": [
+  "patchplan-home-acceptance-evidence-v1"
+ ],
+ "platformKinds": [
+  "vm",
+  "physical",
+  "container",
+  "ci-runner"
+ ],
+ "platforms": [
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "debian-12",
+   "os": "Debian",
+   "osVersion": "^12(\\.[0-9]+)*$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "debian-13",
+   "os": "Debian",
+   "osVersion": "^13(\\.[0-9]+)*$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "ubuntu-24.04",
+   "os": "Ubuntu",
+   "osVersion": "^24\\.04(\\.[0-9]+)?$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "arm64",
+   "artifacts": [
+    "package:linux-arm64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "ubuntu-24.04-arm64",
+   "os": "Ubuntu",
+   "osVersion": "^24\\.04(\\.[0-9]+)?$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "rocky",
+   "os": "Rocky Linux",
+   "osVersion": "^(9|10)(\\.[0-9]+)*$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "fedora",
+   "os": "Fedora",
+   "osVersion": "^[4-9][0-9]$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "alpine",
+   "os": "Alpine Linux",
+   "osVersion": "^3\\.[0-9]+(\\.[0-9]+)?$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:linux-amd64",
+    "launcher:linux"
+   ],
+   "family": "linux",
+   "id": "opensuse-leap",
+   "os": "openSUSE Leap",
+   "osVersion": "^(15\\.[0-9]+|16\\.[0-9]+)$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "patch-selected",
+    "patch-bulk",
+    "kernel-update",
+    "reboot",
+    "long-running-install",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:windows-amd64",
+    "launcher:windows"
+   ],
+   "family": "windows",
+   "id": "windows-11",
+   "os": "Windows 11",
+   "osVersion": "^(23H2|24H2|25H2)$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "windows-update-install",
+    "reboot",
+    "long-running-install",
+    "concurrent-task-start",
+    "upgrade-during-mutation",
+    "uninstall-during-mutation",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323",
+    "powershell-5.1",
+    "powershell-7",
+    "winget-upgrade"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:windows-amd64",
+    "launcher:windows"
+   ],
+   "family": "windows",
+   "id": "windows-server-2022",
+   "os": "Windows Server 2022",
+   "osVersion": "^(21H2|2022)$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "windows-update-install",
+    "reboot",
+    "long-running-install",
+    "concurrent-task-start",
+    "upgrade-during-mutation",
+    "uninstall-during-mutation",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323",
+    "powershell-5.1",
+    "powershell-7"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [
+    "package:windows-amd64",
+    "launcher:windows"
+   ],
+   "family": "windows",
+   "id": "windows-server-2025",
+   "os": "Windows Server 2025",
+   "osVersion": "^(24H2|2025)$",
+   "tests": [
+    "install-clean",
+    "inventory",
+    "local-policy",
+    "windows-update-install",
+    "reboot",
+    "long-running-install",
+    "concurrent-task-start",
+    "upgrade-during-mutation",
+    "uninstall-during-mutation",
+    "interrupted-job",
+    "agent-crash",
+    "power-loss",
+    "claim-abandoned",
+    "outcome-unknown",
+    "offline-repair",
+    "offline-uninstall",
+    "signed-upgrade",
+    "rollback",
+    "revoked-token",
+    "tampered-package",
+    "compromised-server",
+    "full-disk",
+    "migration-323",
+    "powershell-5.1",
+    "powershell-7",
+    "winget-upgrade"
+   ]
+  },
+  {
+   "arch": "amd64",
+   "artifacts": [],
+   "family": "server",
+   "id": "server-image",
+   "os": "Docker",
+   "osVersion": "^[0-9]+(\\.[0-9]+)*$",
+   "tests": [
+    "docker-build",
+    "image-scan",
+    "reproducible-build",
+    "ci-linux",
+    "ci-windows",
+    "synology-proxy",
+    "direct-backend-denied",
+    "backup-restore-during-job",
+    "browser"
+   ]
+  }
+ ],
+ "product": "patchplan-home",
+ "results": [
+  "PASS",
+  "FAIL",
+  "BLOCKED",
+  "SKIPPED",
+  "NOT_APPLICABLE"
+ ],
+ "schema": "patchplan-home-acceptance-requirements-v2",
+ "serverImage": {
+  "allowedFrontendParameters": [
+   "filename",
+   "target",
+   "platform",
+   "source",
+   "cmdline",
+   "attest:provenance",
+   "attest:sbom",
+   "no-cache"
+  ],
+  "allowedLocals": [
+   "context",
+   "dockerfile"
+  ],
+  "blockingSeverities": [
+   "CRITICAL"
+  ],
+  "buildArgs": {
+   "PATCHPLAN_PACKAGES": "prebuilt",
+   "PATCHPLAN_RELEASE_PUBKEY": "$release-pubkey"
+  },
+  "buildContexts": {},
+  "dockerfile": "Dockerfile",
+  "logBinding": "IMAGE <manifestDigest or indexDigest>",
+  "platform": "linux/amd64",
+  "scanner": "trivy",
+  "target": null
+ },
+ "sourceKinds": [
+  "ci",
+  "manual"
+ ]
+}

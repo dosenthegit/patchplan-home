@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Patch management · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=3.3.0">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/inventering.js?v=3.3.0"></script>
+</head>
+<body data-page="patches">
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+        <div class="page-head"><div><h1>Patch management</h1><p>Select reported patches and apply them to one or more hosts.</p></div><div class="actions">
+          <button type="button" class="button" id="refresh-inventory">Refresh</button>
+        </div></div>
+        <div class="demo-banner" id="demo-inventory-banner" hidden>
+          <span><strong>Demo mode</strong> · Sample hosts and patches for exploring the inventory.</span>
+          <button type="button" class="button" id="open-live-inventory">Open live workspace</button>
+        </div>
+        <div hidden class="actions patch-views" aria-label="Patch management views">
+          <a class="button" id="patch-view" href="/patches">Patches</a>
+          <a class="button" id="package-host-view" href="/patches?view=hosts">Hosts and installed packages</a>
+        </div>
+        <p id="inventory-alert" class="scheduler-message" role="status"></p>
+        <div id="inventory-content"></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="install-dialog" aria-label="Install host updates"></dialog>
+  <dialog id="patch-dialog" aria-labelledby="patch-dialog-heading"></dialog>
+</body>
+</html>

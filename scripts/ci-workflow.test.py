@@ -1,0 +1,45 @@
+"""K-02/K-11 (static): the CI workflow masks no failure and release readiness needs every job.
+
+Reads .github/workflows/ci.yml, which .dockerignore admits into the build context as the only
+file under .github, so this check runs both in docker build and in CI.
+"""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def job_blocks(text):
+    jobs = text[text.index('\njobs:\n') + 7:]
+    return {m.group(1): m.group(2) for m in re.finditer(r'^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)', jobs, re.M | re.S)}
+
+
+def main():
+    wf = (ROOT / '.github/workflows/ci.yml').read_text()
+    for bad in ('|| true', '|| echo', 'continue-on-error', '|| :', 'set +e', '|| exit 0'):
+        assert bad not in wf, 'failure masking in the workflow: ' + bad
+    jobs = job_blocks(wf)
+    assert {'linux', 'migration-323', 'windows', 'release-readiness'} <= set(jobs), sorted(jobs)
+    m = re.search(r'needs: \[([^\]]*)\]', jobs['release-readiness'])
+    needs = {x.strip() for x in m.group(1).split(',')} if m else set()
+    assert needs == set(jobs) - {'release-readiness'}, f'release-readiness must depend on every other job: {needs}'
+    for m in re.finditer(r'if: always\(\)\n(.*)\n', wf):
+        assert 'uses: actions/upload-artifact' in m.group(1), 'if: always() is only allowed for keeping results: ' + m.group(1)
+    migration = jobs['migration-323']
+    assert 'sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json' in migration
+    assert 'PATCHPLAN_HOME_323_ZIP_SHA256' not in wf, 'the baseline digest must come from the repository, not a CI variable'
+    readiness = jobs['release-readiness']
+    assert "migration['result'] == 'PASS'" in readiness and "migration['commit'] == os.environ['GITHUB_SHA']" in readiness
+    linux = jobs['linux']
+    for suite in ('ci-migration', 'ci-workflow', 'docker-build-sim', 'windows-task-policy', 'release-gate'):
+        assert suite in linux, 'Linux job does not run ' + suite
+    assert re.search(r"Get-ChildItem scripts -Filter '\*\.test\.ps1'", jobs['windows']), 'Windows job must run every PowerShell test'
+    # K-13: the CI image is a development build; its metadata is kept, and CI never builds or pushes a release image.
+    assert 'docker buildx build --load --metadata-file dev-image-metadata.json' in linux and 'name: dev-image-metadata' in linux, 'CI image metadata is not kept'
+    for forbidden in ('PATCHPLAN_PACKAGES=prebuilt', '--push', 'docker push', 'docker login'):
+        assert forbidden not in wf, 'CI must not build or publish a release image: ' + forbidden
+    print('PASS (static): no failure masking; release-readiness needs ' + ', '.join(sorted(needs)) + '; migration and simulation suites are mandatory; CI image is a development build with kept metadata')
+
+
+if __name__ == '__main__':
+    main()

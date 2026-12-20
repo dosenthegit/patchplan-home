@@ -1,0 +1,3 @@
+#!/bin/sh
+# Patchplan Home local maintenance. Local code only; see patchplan-home-maint --help.
+exec /usr/bin/python3 -I /usr/local/lib/patchplan-home-maint/maint-linux.py "$@"

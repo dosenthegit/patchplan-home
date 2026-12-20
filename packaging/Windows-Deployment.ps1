@@ -1,0 +1,155 @@
+# Shared local Windows deployment checks. No network or changes to local permissions.
+function Enter-HomeDeployment {
+    $mutex=[Threading.Mutex]::new($false,'Global\PatchplanHomeDeployment')
+    try {
+        try {$acquired=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$acquired=$true}
+        if (!$acquired) {throw 'PPH_DEPLOY_BUSY: Another local Home installation, upgrade or removal is running.'}
+        return $mutex
+    } catch {$mutex.Dispose();throw}
+}
+function Exit-HomeDeployment($Mutex) {if ($Mutex) {$Mutex.ReleaseMutex();$Mutex.Dispose()}}
+function Assert-HomeProtected([string]$Path) {
+    $current=$Path
+    while ($current) {
+        if ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw "PPH_UNSAFE_PATH: $current"}
+        $current=Split-Path -Parent $current
+    }
+    $acl=Get-Acl -LiteralPath $Path
+    $trusted=@('S-1-5-18','S-1-5-32-544')
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {throw "PPH_UNSAFE_OWNER: $Path"}
+    foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {throw "PPH_UNSAFE_ACL: $Path"}
+    }
+}
+function Assert-HomeSettings($Settings,[uri]$Server,[string]$Channel) {
+    if ($Settings.channel -cne $Channel -or $Settings.url.TrimEnd('/') -cne $Server.GetLeftPart([UriPartial]::Authority) -or $Settings.token -cnotmatch '^[a-f0-9]{64}$' -or $Settings.profile -cnotin 'inventory','managed','restricted') {throw 'PPH_CONFIG_INVALID: Local channel, server or credentials differ.'}
+    foreach ($flag in 'allowPatch','allowPatchAll','allowReboot') {if ($Settings.$flag -isnot [bool]) {throw 'PPH_CONFIG_INVALID: Invalid local permissions.'}}
+    if (($Settings.profile -ceq 'inventory' -and ($Settings.allowPatch -or $Settings.allowPatchAll -or $Settings.allowReboot)) -or ($Settings.allowPatchAll -and !$Settings.allowPatch) -or ($Channel -eq 'winget' -and ($Settings.allowReboot -or $Settings.wingetSystem -ne $true))) {throw 'PPH_CONFIG_INVALID: Inconsistent local permissions.'}
+}
+function Assert-HomeGuardPolicy($Settings,$Policy,[string]$Channel,[string]$Pin) {
+    if ($Policy.channel -cne $Channel -or $Policy.profile -cne $Settings.profile -or $Policy.manifestSHA256 -ne $Pin) {throw 'PPH_POLICY_MISMATCH: Guard profile or release differs.'}
+    foreach ($flag in 'allowPatch','allowPatchAll','allowReboot') {
+        if ($Policy.$flag -isnot [bool] -or ($Policy.$flag -and !$Settings.$flag)) {throw 'PPH_POLICY_MISMATCH: Guard permissions exceed local configuration.'}
+    }
+}
+function Get-HomeCleanPolicy($Policy,[string]$Access,[string]$Channel) {
+    if ($Policy.profile -cne 'managed' -or $Policy.channel -cne $Channel) {throw 'Restricted or mismatched policy must be managed independently.'}
+    # Keep device, manifest, and replay state. Only locally confirmed flags change.
+    $Policy.allowPatch=($Access -ne 'Inventory')
+    $Policy.allowPatchAll=($Access -eq 'Full')
+    $Policy.allowReboot=($Access -eq 'Full' -and $Channel -eq 'windows-update')
+    $Policy.startUTC=0;$Policy.endUTC=1440
+    return $Policy
+}
+function Get-HomeTaskArguments([string]$Runtime,[string]$Channel) {
+    $policy=''
+    if ($Channel -eq 'windows-update' -and (Get-ExecutionPolicy -Scope MachinePolicy) -eq 'Undefined' -and (Get-ExecutionPolicy -Scope UserPolicy) -eq 'Undefined' -and (Get-ExecutionPolicy -Scope LocalMachine) -in 'Undefined','RemoteSigned' -and (Get-ExecutionPolicy -Scope CurrentUser) -notin 'AllSigned','Restricted') {$policy=' -ExecutionPolicy RemoteSigned'}
+    return ('-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden{0} -File "{1}" -Config "{2}"' -f $policy,(Join-Path $Runtime 'Runner.ps1'),(Join-Path $Runtime 'runner.json'))
+}
+function Get-HomeTaskExecutable([string]$Channel) {
+    if ($Channel -eq 'winget') {return (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe')}
+    return (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
+}
+# K-04: a Home task can run a package installation that must never be interrupted, so it has no
+# execution time limit (PT0S = no limit). IgnoreNew prevents a second instance while one runs;
+# runner.lock and executor.lock add the agent's own mutual exclusion. A stuck run stays visible
+# (no contact, local hold), never "successful", and never runs in parallel.
+function New-HomeTaskSettings {
+    return (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -DontStopOnIdleEnd)
+}
+function Test-HomeTaskSettings($Task) {
+    return ([string]$Task.Settings.ExecutionTimeLimit -in 'PT0S','' -and [string]$Task.Settings.MultipleInstances -eq 'IgnoreNew' -and
+            -not $Task.Settings.StopIfGoingOnBatteries)
+}
+# Normalizes an existing task (created before 3.3.0 with a 12-hour limit) without changing whether
+# it is enabled, its action, triggers or principal. Callers have already checked it is not running.
+function Set-HomeTaskSettings([string]$Name) {
+    $current=Get-ScheduledTask -TaskName $Name -TaskPath '' -ErrorAction Stop
+    if (Test-HomeTaskSettings $current) {return}
+    if ($current.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle.'}
+    $settings=New-HomeTaskSettings
+    $settings.Enabled=$current.Settings.Enabled
+    Set-ScheduledTask -TaskName $Name -TaskPath '' -Settings $settings | Out-Null
+    if (!(Test-HomeTaskSettings (Get-ScheduledTask -TaskName $Name -TaskPath '' -ErrorAction Stop))) {throw 'PPH_TASK_SETTINGS: Could not remove the task time limit.'}
+}
+function New-HomeDisabledTask([string]$Name,[string]$Runtime,[string]$Channel) {
+    $exe=Get-HomeTaskExecutable $Channel
+    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {throw 'Required PowerShell executable is missing.'}
+    $action=New-ScheduledTaskAction -Execute $exe -WorkingDirectory $Runtime -Argument (Get-HomeTaskArguments $Runtime $Channel)
+    $principal=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $triggers=@((New-ScheduledTaskTrigger -AtStartup),(New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)))
+    $settings=New-HomeTaskSettings
+    $settings.Enabled=$false
+    Register-ScheduledTask -TaskName $Name -TaskPath '\' -Action $action -Trigger $triggers -Settings $settings -Principal $principal -Force | Out-Null
+}
+function Assert-HomeTask($Task,[string]$Runtime,[string]$Channel) {
+    if (!$Task -or @($Task.Actions).Count -ne 1 -or $Task.Principal.UserId -notin 'SYSTEM','NT AUTHORITY\SYSTEM','S-1-5-18' -or [string]$Task.Principal.LogonType -ne 'ServiceAccount' -or [string]$Task.Principal.RunLevel -ne 'Highest') {throw 'PPH_TASK_INVALID: Unexpected task principal or actions.'}
+    $action=$Task.Actions[0]
+    $expected=Get-HomeTaskArguments $Runtime $Channel
+    # An administrator may have selected the stricter system execution policy.
+    if ($action.Execute -ne (Get-HomeTaskExecutable $Channel) -or $action.WorkingDirectory -ne $Runtime -or $action.Arguments -notin @($expected,$expected.Replace(' -ExecutionPolicy RemoteSigned',''))) {throw 'PPH_TASK_INVALID: Unexpected scheduled task command.'}
+}
+function Write-HomePolicy([string]$Path,$Policy) {
+    Assert-HomeProtected $Path
+    $temp=$Path+'.new-'+[guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::WriteAllBytes($temp,[Text.Encoding]::UTF8.GetBytes(($Policy|ConvertTo-Json -Compress)))
+        Set-Acl -LiteralPath $temp -AclObject (Get-Acl -LiteralPath $Path)
+        Assert-HomeProtected $temp
+        [IO.File]::Replace($temp,$Path,($temp+'.bak'))
+        Remove-Item -LiteralPath ($temp+'.bak') -Force
+    } finally {Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
+}
+
+# Called with both worker locks held and the scheduled task paused.
+function Get-HomeRecoveryPlan([string]$Directory,[string]$Channel) {
+    $paths=@('pending.json','pending-go.json' | ForEach-Object {Join-Path $Directory $_} | Where-Object {Test-Path -LiteralPath $_})
+    if (!$paths.Count) {return}
+    if ($paths.Count -ne 1) {throw "PPH_JOURNAL_CONFLICT ($Channel): preserve both journals for local review."}
+    $path=$paths[0]
+    Assert-HomeProtected $path
+    $item=Get-Item -LiteralPath $path -Force
+    if ($item.PSIsContainer -or $item.Length -gt 2097152) {throw "PPH_JOURNAL_INVALID ($Channel)"}
+    try {$entry=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}
+    catch {throw "PPH_JOURNAL_INVALID ($Channel): unreadable journal."}
+    $go=$item.Name -eq 'pending-go.json'
+    $id=if ($go) {$entry.offer.id} else {$entry.id}
+    if ($entry -is [array] -or $id -isnot [string] -or $id -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {throw "PPH_JOURNAL_INVALID ($Channel): invalid job ID."}
+    if ($go -and ($entry.offer.action -cne $Channel -and !($Channel -eq 'windows-update' -and $entry.offer.action -ceq 'reboot'))) {throw "PPH_JOURNAL_INVALID ($Channel): channel mismatch."}
+    # 3.3.0 (H-04): a stale reservation, an interrupted job or a saved result never blocks local
+    # repair or upgrade; the agent abandons or reports it itself. Only an installation step that
+    # may still run stops the operation, and nothing is killed. The journal is preserved.
+    if ($entry.phase -cnotin 'claiming','result','executing','reboot') {throw "PPH_JOURNAL_BLOCKED ($Channel, $id): unknown phase. Preserve the journal."}
+    $executorLock=Join-Path $Directory 'executor.lock'
+    if (Test-Path -LiteralPath $executorLock) {
+        try {[IO.File]::Open($executorLock,'Open','Read','None').Dispose()}
+        catch [IO.IOException] {throw "PPH_JOURNAL_ACTIVE ($Channel, $id): an installation step may still be running. Wait until it finishes; never kill it."}
+    }
+    if ($entry.phase -ceq 'reboot' -and (!$entry.boot -or [long]$entry.started -le 0 -or $Channel -ne 'windows-update')) {throw "PPH_JOURNAL_INVALID ($Channel): missing restart evidence."}
+    if ($entry.phase -ceq 'result') {
+        $r=$entry.result
+        if (($go -and $r.id -cne $id) -or ($r.id -and $r.id -cne $id) -or $r.state -cnotin 'action','failed','installed','unknown','noop','verified' -or $r.message -isnot [string] -or !$r.message) {throw "PPH_JOURNAL_INVALID ($Channel): inconsistent result."}
+    }
+    Write-Host "PPH_RECOVERY: $Channel job $id phase $($entry.phase). No job execution during upgrade."
+    return @{path=$path;id=$id;phase=$entry.phase;hash=(Get-FileHash -LiteralPath $path).Hash;result=$entry.result}
+}
+
+function Send-HomeSavedResult($Plan,$Settings,[uri]$Server) {
+    if (!$Plan -or $Plan.phase -cne 'result') {return}
+    $r=$Plan.result
+    $payload=@{id=$Plan.id;state=$r.state;message=('Local result: '+$r.state+' (see protected host logs for details)');packageOutput=''}
+    if ($r.code -is [string] -and $r.code -cmatch '^[A-Z_]{1,80}\z') {$payload.code=$r.code}
+    if ($r.state -ceq 'failed' -and !$payload.code) {$payload.code='LOCAL_OPERATION_FAILED'}
+    if ($r.installed -is [string]) {$payload.installed=$r.installed}
+    if ($r.reboot -is [bool]) {$payload.reboot=$r.reboot}
+    $tls=if ($Settings.tlsPolicy) {$Settings.tlsPolicy} else {'SystemDefault'}
+    try {
+        $reply=Invoke-PatchplanRequest -Server $Server -Operation report -Payload $payload -Token $Settings.token -TlsPolicy $tls -CertPath $Settings.certPath -UseDotNet
+        if ($reply.ok -isnot [bool] -or !$reply.ok) {throw 'No acknowledgement'}
+        if ((Get-FileHash -LiteralPath $Plan.path).Hash -ne $Plan.hash) {throw 'Journal changed'}
+        $archive=Join-Path (Split-Path -Parent $Plan.path) ('reported-'+$Plan.id+'.json')
+        [IO.File]::Move($Plan.path,$archive)
+        if ($reply.stale) {Write-Warning "PPH_RESULT_STALE: Server already closed $($Plan.id). Local result archived."}
+        else {Write-Host "PPH_RESULT_CONFIRMED: $($Plan.id) archived."}
+    } catch {Write-Warning "PPH_REPORT_DEFERRED: $($Plan.id) retained for the scheduled agent. No installation retry."}
+}

@@ -1,0 +1,119 @@
+# Patchplan Home 3.3.0 CI (E: H-03, N-04; cross-review K-02). No job publishes anything or holds a
+# private key. No step masks a failure (no or-true/or-echo fallbacks, no error continuation), and
+# the release-readiness job runs only when every test job, including the 3.2.3 migration, passed.
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '26'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Go modules (vet + test, Windows cross-vet)
+        run: |
+          for m in agents/go agents/windows/go guard tools/release-sign; do (cd "$m" && go vet ./... && go test -count=1 ./...); done
+          (cd agents/windows/go && GOOS=windows go vet ./...)
+          (cd guard && GOOS=windows go vet ./...)
+      - name: Node suite
+        run: npm ci --ignore-scripts --no-audit --no-fund && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs
+      - name: Python suites
+        run: |
+          set -e
+          for t in release-verify release-gate home-build home-online home-enrollment local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy docker-build-sim; do python3 -I scripts/$t.test.py; done
+          python3 -I scripts/check-shared-sources.py
+          python3 -I scripts/check-git-files.py
+          python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
+      - name: Installation flows in a chroot (Linux, fixture Guard/runtime)
+        run: sudo python3 -I scripts/home-setup-isolated.test.py
+      - name: Image (all suites run inside the build)
+        # Development image (PATCHPLAN_PACKAGES=build, unsigned packages): never a release image.
+        # The metadata file records the image ID and the BuildKit parameters of this build so the
+        # result can be traced to the commit (K-13); release images are built and bound to their
+        # evidence by the release owner (docs/RELEASE-ACCEPTANCE.md).
+        run: docker buildx build --load --metadata-file dev-image-metadata.json -t patchplan-home:ci .
+      - name: Keep the development image metadata
+        uses: actions/upload-artifact@v4
+        with: {name: dev-image-metadata, path: dev-image-metadata.json, if-no-files-found: error}
+  migration-323:
+    # K-02: PASS only for the baseline whose SHA-256 is pinned in release/baseline-3.2.3.json and a
+    # passing migration test. A missing baseline is BLOCKED and fails this job; so does a tampered
+    # baseline, a failed test and an interrupted test. Configure the repository variable
+    # PATCHPLAN_HOME_323_ZIP_URL (owner-controlled HTTPS location of the 3.2.3 source archive).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '26'}
+      - name: Migration from the pinned 3.2.3 baseline (chroot, fixture Guard/runtime)
+        run: sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json
+      - name: Keep the migration result and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: migration-323, path: 'migration-result.json*', if-no-files-found: error}
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.27.5'}
+      - name: Go on Windows (native)
+        shell: pwsh
+        run: |
+          foreach ($m in 'agents/windows/go','guard') { Push-Location $m; go vet ./...; if ($LASTEXITCODE) {exit 1}; go test -count=1 ./...; if ($LASTEXITCODE) {exit 1}; Pop-Location }
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          $issues = Invoke-ScriptAnalyzer -Path agents/windows,packaging,scripts -Recurse -Severity Error
+          $issues | Format-Table -AutoSize
+          if ($issues) { exit 1 }
+      - name: PowerShell tests (Windows PowerShell 5.1 and PowerShell 7)
+        shell: pwsh
+        run: |
+          foreach ($shell in 'powershell.exe','pwsh.exe') {
+            foreach ($t in Get-ChildItem scripts -Filter '*.test.ps1') {
+              & $shell -NoProfile -ExecutionPolicy Bypass -File $t.FullName
+              if ($LASTEXITCODE) { throw "$($t.Name) failed under $shell" }
+            }
+          }
+  release-readiness:
+    # Runs only if every test job passed. It produces CI-generated evidence input (job results bound
+    # to the commit) with a verifiable GitHub artifact attestation. It is not release approval: the
+    # release owner verifies the attestation and signs evidence with the acceptance key
+    # (docs/RELEASE-ACCEPTANCE.md), and scripts/release-gate.py decides.
+    needs: [linux, migration-323, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: migration-323}
+      - name: CI results for this commit
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, os
+          migration = json.load(open('migration-result.json'))
+          assert migration['result'] == 'PASS' and migration['commit'] == os.environ['GITHUB_SHA'], migration
+          doc = {'commit': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID'],
+                 'jobs': {'linux': 'PASS', 'windows': 'PASS', 'migration-323': migration['result']}, 'migration': migration}
+          json.dump(doc, open('ci-results.json', 'w'), sort_keys=True, indent=1)
+          PY
+      - uses: actions/attest-build-provenance@v2
+        with: {subject-path: ci-results.json}
+      - uses: actions/upload-artifact@v4
+        with: {name: ci-results, path: ci-results.json, if-no-files-found: error}

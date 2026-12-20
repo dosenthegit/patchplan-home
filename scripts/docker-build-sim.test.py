@@ -1,0 +1,112 @@
+"""K-10/K-11: the Docker build's stage layouts, reconstructed by scripts/docker-build-sim.py.
+
+SIMULATION, not a Docker build: it proves that each stage receives the files its commands need
+and that the signed-package stage verifies and refuses packages as intended.
+"""
+import json
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+T = runpy.run_path(str(ROOT / 'scripts/release-gate.test.py'))
+SIM = [sys.executable, '-I', str(ROOT / 'scripts/docker-build-sim.py')]
+
+
+def sim(*args, dockerfile=None, dockerignore=None):
+    cmd = SIM + list(map(str, args))
+    if dockerfile:
+        cmd += ['--dockerfile', str(dockerfile)]
+    if dockerignore:
+        cmd += ['--dockerignore', str(dockerignore)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def prebuilt(work, packages, pubkey, dockerfile=None):
+    return sim('--target', 'packages-prebuilt', '--build-arg', 'PATCHPLAN_PACKAGES=prebuilt', '--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + pubkey,
+               '--add-context', f'{packages}=release-packages', dockerfile=dockerfile)
+
+
+def main():
+    work = Path(tempfile.mkdtemp(prefix='docker-sim-test-', dir=os.path.expanduser('~')))
+    try:
+        rel = T['Release'](work)
+        good = rel.signed(work / 'good')
+        owner, attacker = rel.keys['owner'], rel.keys['attacker']
+
+        # K-10: the signed-package stage has every file the gate needs and verifies the packages.
+        code, out = prebuilt(work, good, owner)
+        assert code == 0 and 'NOT a release approval' in out and 'SIMULATION: PASS' in out, out
+        # The same stage without package.json (the 3.3.0 cross-review state) fails, as a real build would.
+        broken = work / 'Dockerfile.no-package-json'
+        text = (ROOT / 'Dockerfile').read_text()
+        stage = text[text.index('AS packages-prebuilt'):text.index('FROM packages-${PATCHPLAN_PACKAGES}')]
+        assert 'COPY package.json package.json' in stage, 'packages-prebuilt must copy package.json'
+        broken.write_text(text.replace(stage, stage.replace('COPY package.json package.json\n', '')))
+        code, out = prebuilt(work, good, owner, dockerfile=broken)
+        assert code == 1 and "No such file or directory: '" in out and 'package.json' in out, out
+        # Component verification stays: refused packages.
+        evil = rel.signed(work / 'evil', 'attacker')
+        code, out = prebuilt(work, evil, owner)
+        assert code == 1 and 'RELEASE GATE (signing scope): FAIL' in out, out
+        code, out = prebuilt(work, good, attacker)
+        assert code == 1 and 'RELEASE GATE (signing scope): FAIL' in out and 'Release index: Not a Patchplan Home release index' in out, out  # index keyId is not the pinned key
+
+        def variant(name, change):
+            d = work / name
+            shutil.copytree(good, d)
+            change(d)
+            return d
+        tampered = variant('tampered', lambda d: zipfile.ZipFile(next(d.glob('*-linux-amd64.zip')), 'a').writestr('x.sh', 'x'))
+        assert prebuilt(work, tampered, owner)[0] == 1
+
+        def wrong_component(d):
+            z = next(d.glob('*-linux-arm64.zip'))
+            files = {n: b'fixture ' + n.encode() for n in T['V']['required_package_files']('linux-arm64')}
+            platform, arch = 'linux', 'arm64'
+            import base64, hashlib
+            pub = base64.b64decode(owner)
+            doc = dict(schema='patchplan-home-release-v2', product='patchplan-home', edition='home', platform=platform, arch=arch, target='linux-arm64',
+                       version='3.2.0', components=dict(agent='3.1.9', guard='3.2.0', api=1),
+                       files=[dict(name=n, size=len(b), sha256=hashlib.sha256(b).hexdigest()) for n, b in sorted(files.items())], keyId=T['V']['key_id'](pub))
+            raw = T['V']['canonical'](doc)
+            with zipfile.ZipFile(z, 'w') as f:
+                for n, b in sorted({**files, 'release.json': raw, 'release.sig': rel.sign(raw)}.items()):
+                    info = zipfile.ZipInfo(n); info.external_attr = 0o100600 << 16
+                    f.writestr(info, b)
+            rel.resign(d)
+        code, out = prebuilt(work, variant('component', wrong_component), owner)
+        assert code == 1 and 'Package component versions differ' in out, out
+        code, out = prebuilt(work, variant('incomplete', lambda d: (next(d.glob('*-windows-amd64.zip')).unlink(), rel.resign(d))), owner)
+        assert code == 1 and 'does not list exactly the files of a complete release' in out, out
+        print('PASS (simulation): packages-prebuilt has package.json and the gate verifies signed packages; without package.json the stage '
+              'fails; foreign key, tampered, wrong component version and incomplete releases are refused; signing scope is not approval')
+
+        # K-11: the build context carries exactly the workflow file the static workflow check needs.
+        ctx = work / 'ctx'
+        files = runpy.run_path(str(ROOT / 'scripts/docker-build-sim.py'))['build_context'](ROOT, ROOT / '.dockerignore', [], ctx)
+        assert '.github/workflows/ci.yml' in files and not [f for f in files if f.startswith('.github/') and f != '.github/workflows/ci.yml'], files
+        assert 'compose.yaml' in files, 'test-node needs compose.yaml (frontend-safety version check)'
+        assert not [f for f in files if f.endswith(('.pem', '.key', '.sqlite', '.env')) or f.startswith('release-packages/') or f == 'agents/go/alt.mod'], files
+        mini = work / 'Dockerfile.workflow'
+        mini.write_text('FROM python:3.12-slim AS t\nWORKDIR /repo\nCOPY . .\nRUN python3 -I scripts/ci-workflow.test.py && python3 -I scripts/ci-migration.test.py\nFROM scratch AS final\n')
+        code, out = sim('--target', 't', dockerfile=mini)
+        assert code == 0, out
+        without = work / 'dockerignore.without-workflow'
+        without.write_text('\n'.join(l for l in (ROOT / '.dockerignore').read_text().splitlines() if '.github' not in l) + '\n')
+        code, out = sim('--target', 't', dockerfile=mini, dockerignore=without)
+        assert code == 1 and 'ci.yml' in out, out
+        print('PASS (simulation): only .github/workflows/ci.yml enters the build context; the workflow and migration suites run in that '
+              'layout and fail without it')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,34 @@
+services:
+  workspace:
+    environment:
+      PATCHPLAN_INTEGRATIONS: "true"
+    volumes:
+      - integration-export:/exports
+      - integration-feedback:/feedback:ro
+      - ./integration-config/policy.json:/policy.json:ro
+  integrations:
+    build: ./integrations
+    init: true
+    restart: unless-stopped
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 48
+    networks: [delivery]
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - integration-export:/exports:ro
+      - integration-feedback:/feedback
+      - integration-state:/state
+      - ./integration-config/policy.json:/policy.json:ro
+      - ./integration-config/keys:/keys:ro
+networks:
+  delivery: {}
+volumes:
+  integration-export:
+  integration-feedback:
+  integration-state:

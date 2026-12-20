@@ -1,0 +1,12 @@
+{
+  "hosts": ["replace-with-host-id"],
+  "team": "Platform",
+  "names": false,
+  "inventory": false,
+  "findings": false,
+  "push": {
+    "type": "webhook",
+    "url": "https://events.example.org/patchplan",
+    "ip": "192.0.2.10"
+  }
+}

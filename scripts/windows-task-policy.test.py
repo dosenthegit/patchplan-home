@@ -1,0 +1,55 @@
+"""K-04 (static): no automatic limit, stop or kill can end a Windows package mutation.
+
+This is static analysis of the PowerShell and Go sources (the build environment has no Windows).
+The behaviour is exercised by scripts/windows-task-policy.test.ps1 in the CI Windows job and by
+the native acceptance plan; neither counts as run here.
+"""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ps = {p.relative_to(ROOT).as_posix(): p.read_text() for p in sorted((ROOT / 'agents/windows').glob('*.ps1')) + sorted((ROOT / 'packaging').glob('*.ps1'))}
+deploy = ps['packaging/Windows-Deployment.ps1']
+
+
+def body(source, name):
+    m = re.search(r'function ' + re.escape(name) + r'\b.*?\n}\n', source, re.S)
+    assert m, name
+    return m.group(0)
+
+
+def main():
+    settings = body(deploy, 'New-HomeTaskSettings')
+    assert '-ExecutionTimeLimit ([TimeSpan]::Zero)' in settings and '-MultipleInstances IgnoreNew' in settings and '-DontStopIfGoingOnBatteries' in settings
+    for name, source in ps.items():
+        for m in re.finditer(r'ExecutionTimeLimit[^\n]*', source):
+            assert '[TimeSpan]::Zero' in m.group(0) or "'PT0S'" in m.group(0), (name, m.group(0))      # no finite task limit anywhere
+        if name != 'packaging/Windows-Deployment.ps1':
+            assert 'New-ScheduledTaskSettingsSet' not in source, name                                  # settings only from one place
+        if 'Register-ScheduledTask' in source:
+            assert 'New-HomeTaskSettings' in source or 'New-HomeDisabledTask' in source, name
+        for forbidden in ('Stop-ScheduledTask', 'taskkill', 'Stop-Process', 'TerminateProcess'):
+            assert forbidden not in source, (name, forbidden)                                         # nothing stops a running task
+    # Existing tasks (created with a 12-hour limit before 3.3.0) are normalized on every path that touches them.
+    assert re.search(r"Set-ScheduledTask -TaskName \$taskName -TaskPath '\\' -Action \$action \| Out-Null\n\s+Set-HomeTaskSettings \$taskName", ps['agents/windows/Install-Runner.ps1'])
+    assert 'Set-HomeTaskSettings $task' in ps['packaging/Setup.ps1']
+    assert 'Set-HomeTaskSettings $task' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Repair')
+    assert "Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)" in ps['packaging/Upgrade-Windows.ps1']
+    normalize = body(deploy, 'Set-HomeTaskSettings')
+    assert "$settings.Enabled=$current.Settings.Enabled" in normalize and "State -eq 'Running'" in normalize   # never enables, never touches a running task
+    # Upgrade, repair, rollback and uninstall refuse while a mutation may run; nothing waits with a kill.
+    assert "'executor.lock'" in ps['packaging/Uninstall-Runner.ps1'] and 'An installation step may still be running' in ps['packaging/Uninstall-Runner.ps1']
+    assert 'executor.lock' in body(deploy, 'Get-HomeRecoveryPlan')
+    assert 'Assert-NoActiveMutation' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Repair')
+    assert '--maintenance-check' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Rollback')
+    # The agent: WinGet upgrades and the executor wait without a timeout; only read-only helpers have one.
+    runner = ps['agents/windows/Runner.ps1']
+    assert "$timeout = if ($FullOutput -or $Arguments[0] -eq 'export') { 35000 } else { -1 }" in runner
+    go = (ROOT / 'agents/windows/go/runner_windows.go').read_text()
+    assert re.search(r'if operation != "execute" \{\s*var cancel context.CancelFunc\s*ctx, cancel = context.WithTimeout', go)
+    print('PASS (static): Windows tasks have no execution limit and IgnoreNew; old tasks are normalized on install, upgrade, '
+          'resume and repair; nothing stops or kills a running task; execute and WinGet upgrades have no timeout')
+
+
+if __name__ == '__main__':
+    main()

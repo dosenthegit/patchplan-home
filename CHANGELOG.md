@@ -1,0 +1,120 @@
+# 3.3.0 – Security & Reliability (development candidate, not release-approved)
+
+Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
+
+- Signed releases (P0-A): Ed25519-signed `release.json` in every package, a signed release index and a trust sheet published outside the server. Launchers embed the public key and verifier; the package re-verifies itself. Local trust store, key rotation verified by Guard, no unsigned fallback. Unsigned development builds cannot be installed.
+- Local maintenance (P0-A): `patchplan-home-maint` (Linux) and `Maint-Windows.ps1` for status, repair, transactional upgrade, rollback, verify, uninstall, holds and trust work offline. The server can no longer trigger agent changes.
+- Job integrity (P0-B/C): package operations are never killed by a deadline; journal schema 2 records whether a mutation may have started. Unknown outcomes, unreadable journals and interrupted upgrades place a local hold that only a local administrator can release. Late reports are kept as evidence only. Delivery errors are classified (4xx archived with diagnostics, 401/403 kept, 408/429/5xx retried). New boot identity on Windows.
+- Network boundary (P0-D): explicit backend transport (`tls`, `loopback-proxy`, `isolated-http`), forwarded headers only from trusted proxies, HTTPS origins reached without TLS are refused, DOCKER-USER guidance.
+- Release chain (P0-E): every Node, Python and Go suite runs in the image build and in CI (Linux and Windows); release gate; images from prebuilt signed packages.
+- Agents older than 3.2.0 keep reporting inventory but receive no maintenance jobs until upgraded locally (H-09); Agent status shows "Update required · Inventory only".
+- Cross-review fixes K-01..K-09 (still a development candidate, not release-approved):
+  - Release gate requires signed acceptance evidence per mandatory platform (separate acceptance key, commit- and index-bound, logs hashed, synthetic evidence always refused) and a clean checkout of the release commit (K-01).
+  - CI migration test can no longer turn a failure into a warning. The 3.2.3 baseline digest is pinned in the repository, and the release-readiness job depends on the migration, Linux and Windows jobs (K-02).
+  - Dockerfile digest check parses stages, ARG, --platform, scratch, COPY --from, RUN --mount and # syntax, with a build-argument allowlist (K-03).
+  - Windows Home tasks have no execution time limit (PT0S, IgnoreNew), and existing tasks are normalized (K-04).
+  - Documentation is aligned with the gate CLI; new ACCEPTANCE-TEST-PLAN.md and docs/RELEASE-ACCEPTANCE.md (K-05).
+  - A shared release contents definition rejects incomplete or semantically wrong releases even when correctly signed (K-06).
+  - The Trivy report is limited while written (K-07).
+  - Sign-in logs no longer contain raw user names (K-08).
+  - Server rollback restores into a new volume after verification (K-09).
+- Cross-review fixes K-10..K-13 and build-chain review (still a development candidate, not release-approved):
+  - The `packages-prebuilt` image stage now copies `package.json`, so the signing-scope gate verifies component versions of prebuilt packages instead of failing (K-10).
+  - The functional CI-migration suite and the static workflow check are separate; only `.github/workflows/ci.yml` enters the build context, and both suites are mandatory in the image build and CI (K-11).
+  - The release gate parses Dockerfiles like BuildKit (whitespace, case, continuations with comments, JSON forms, flags, directives, local ARG) and refuses syntax it cannot read (K-12).
+  - The release gate binds the server image to commit, committed Dockerfile, build configuration, BuildKit provenance, OCI index/manifest, image ID and Trivy scan; logs must name the image; evidence schema v2 (v1 refused by name); only the printed manifest digest is approved (K-13).
+  - Build chain: the `test-node` stage lacked `compose.yaml` for the frontend version check (found by a stage simulation, `scripts/docker-build-sim.py`, which is a simulation and not a Docker build). CI keeps the development image's build metadata.
+- P1: login limits per source and account; transactional agent upgrade with crash recovery; restore requires `--tokens=revoke|keep`; shared strict package grammar; Guard reports its version; compatibility matrix and security model documentation (`docs/`).
+- P2: daylight-saving policy for schedules; password files by default (`compose.secrets.yaml`); container memory and CPU limits; reproducible packages (stored ZIP entries); unreachable legacy and Enterprise code removed (Python runner, download stubs, TUF remnants, Enterprise enrollment UI, `signing_agent` export query); stricter CSP.
+- Not verified in the build environment: native Windows and Linux distributions, Docker build, CI, production signing. See TEST-MATRIX.
+
+# 3.2.3
+
+- Linux 3.1.9 supports validated journal recovery across idle upgrades and Resume. Keep pending results until confirmed and atomically retain the last acknowledged result. Windows 3.1.10, Guard 3.1.7 and API 1 unchanged.
+
+# 3.2.2
+
+- Windows 3.1.10 preserves recoverable journals during idle upgrades. Retry saved reports without execution, archive acknowledged results and isolate diagnostic file errors. Windows end-to-end testing pending.
+
+# 3.2.1
+
+- Windows agent 3.1.9 explicitly selects BOM-free input for Guard subprocesses. No relaxation of Guard parsing. Windows host validation pending. Linux agent remains 3.1.8.
+
+# 3.2.0
+
+- Separate server, package, Linux, Windows, Guard and agent API versions. Preserve API 1 for legacy agents and compare versions numerically in Agent status. Agent upgrades remain local.
+
+# 3.1.7
+
+- Fix CLEAN reinstall of retained Managed/Full Guard policy; preserve local policy identity and replay state, and restore the old policy if registration fails before credentials are saved.
+- Prepare private Guard, runtime, task and credential staging before redeeming enrollment. Leave the task disabled until local checks succeed. Repair can reconstruct a missing task and recover a protected enrollment response.
+- Serialize local installation, Guard provisioning, upgrade and removal; validate task command and SYSTEM identity; restore task enablement on pre-removal failures.
+- Preserve dormant Guard history during shared upgrades, and install a locally pinned offline uninstaller. Add an explicit local TLS repair option.
+- Enforce private Windows ACLs in the runner and native Guard, including runtime/manifest integrity checks. No change to server-controlled permissions or certificate validation.
+- Add Windows parser, policy and disposable-VM acceptance tests; Windows execution and complete Docker build remain pending. See WINDOWS-VALIDATION.md.
+
+# 3.1.6
+
+- Pass the TLS setting from the verified Windows package download into enrollment, then store the successful setting for .NET polling and reporting on new registrations.
+- Disable HTTP connection reuse on .NET API requests and report uncertain enrollment without retrying a receive failure.
+- Preserve existing TLS choices during upgrade. Windows runtime verification pending.
+
+# 3.1.5
+
+- Recover retained Home Guard after channel removal, or explicitly select new permissions with CLEAN. Preserve replay state.
+- Check both Windows channels before shared upgrades and retire active pins only after confirmed final removal. Reject unsafe paths, conflicting pins and pending jobs.
+- Exercise Linux removal and re-enrollment with simulated binaries and services. Windows execution pending.
+
+# 3.1.4
+
+- Retry Windows PowerShell installer GET requests on receive/connection closure errors without an HTTP response. Disable connection reuse for these two downloads. Preserve certificate checks, hash checks and POST retry restrictions.
+- Windows host verification pending.
+
+# 3.1.3
+
+- Send typed Windows Update and WinGet jobs directly to Guard as UTF-8 bytes without a BOM. Preserve explicit arrays and local profile.
+- Add protected Guard decision logs and fixed diagnostic codes for invalid JSON, job fields, package identifiers and input failures.
+- Add server redaction tests, Windows serialization checks and Go admission tests. Windows and Go execution pending.
+- Retain 3.1.2 TLS handling.
+
+# 3.1.2
+
+- Use the same TLS negotiation helper for both Windows HTTPS downloads, enrollment and agent API calls.
+- Start with SystemDefault and handle recognized handshake failures with supported TLS 1.3 and TLS 1.2 modes. Respect explicit local protocol settings.
+- Restore Windows PowerShell process settings, preserve certificate checks and record the successful policy without credentials.
+- Add Windows simulation tests and check the generated commands and packaged helper. Windows runtime verification is pending.
+
+# 3.1.1
+
+- Add Copy command with manual selection fallback in Home installation dialogs.
+- Verify installed Windows Guard configuration script and metadata against the package before use. Verify the upgraded Guard before invoking it.
+- Fail the package build when the Linux launcher source is missing.
+- Exercise the generated Linux download and checksum steps over local HTTPS, plus upgrade, rollback and removal in an isolated Linux test.
+
+# 3.1.0
+
+- Version-bound HTTPS one-command install for Linux and Windows; build-pinned launchers verify the exact package before extraction.
+- Local permissions, enrollment prompts, architecture selection and private staging.
+- Channel-scoped authenticated package downloads and immutable image snapshot.
+- Local Repair, Upgrade and Uninstall; upgrades preserve credentials, local permissions, identity and replay state, and attempt rollback on verification failure.
+- Suppress remote release checks and show mismatched installed releases in Agent status.
+- Extend regression tests and operator documentation. Windows and live deployment remain unverified.
+
+# 3.0.2
+
+- Verify Linux package ownership, paths and SHA-256 before registration.
+- Provision Guard from the installed protected Home manifest.
+- Defer service activation until installed agent, Guard and service files pass verification.
+- Resume a registered 3.0.1 or 3.0.2 installation without re-enrollment or permission expansion.
+- Preserve existing Guard replay state, roll back initial Guard provisioning on handled failure.
+- Reject legacy in-place binary update which would invalidate the local release pin.
+
+# 3.0.1
+
+- Defer Linux and Windows deployment state until enrollment succeeds.
+- Explain Linux HTTP 401 without exposing credentials or arbitrary proxy response bodies.
+- Preserve HTTPS, one-time codes, local permissions and package integrity checks.
+
+# Patchplan Home Edition 3.0.0
+
+Independent development baseline with local Docker build, offline package checksums, authenticated ZIP downloads, Home-specific data paths and local agent permissions. Runtime testing pending.

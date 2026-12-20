@@ -1,0 +1,22 @@
+{
+  "name": "patchplan-home",
+  "version": "3.3.0",
+  "agentVersion": "3.2.0",
+  "components": {
+    "linux": "3.2.0",
+    "windows": "3.2.0",
+    "guard": "3.2.0",
+    "api": 1
+  },
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node scripts/image-integrity.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.6",
+    "pdf-lib": "^1.17.1"
+  }
+}

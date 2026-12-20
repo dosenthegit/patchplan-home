@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Package inventory · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/package-inventory.js?v=3.3.0"></script>
+  <script type="module" src="/vulnerabilities.js?v=3.3.0"></script>
+</head>
+<body data-page="package-inventory">
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+        <div class="page-head"><div><h1>Package inventory</h1><p>Browse reported Linux packages and Windows applications by host and installed version.</p></div><div class="actions">
+          <button type="button" class="button" id="sbom-export" hidden>Export SBOM</button>
+          <button type="button" class="button" id="refresh">Refresh</button>
+        </div></div>
+        <section class="panel space-top">
+          <div class="panel-head"><h2>Reported packages</h2></div>
+          <div class="filter-bar schedule-filters" id="inventory-filters">
+            <input id="inventory-query" type="search" aria-label="Search inventory" placeholder="Package, version, publisher or host…">
+          </div>
+          <div id="inventory-request" class="filter-bar schedule-filters"></div>
+          <p id="inventory-status" class="inventory-notes" role="status"></p><div id="inventory-list"></div>
+        </section>
+        <p id="message" class="scheduler-message" role="status"></p>
+      </main>
+    </div>
+  </div>
+  <dialog id="patch-dialog" aria-labelledby="package-hosts-title">
+    <div class="dialog-body">
+      <h2 id="package-hosts-title"></h2>
+      <div id="package-hosts-results" aria-live="polite"></div>
+      <form method="dialog" class="actions"><button class="button">Close</button></form>
+    </div>
+  </dialog>
+</body>
+</html>

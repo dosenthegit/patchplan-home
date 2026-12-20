@@ -1,0 +1,15 @@
+# Optional direct TLS, only for Home deployments without a reverse proxy.
+services:
+  workspace:
+    environment:
+      PATCHPLAN_HOME_ALLOW_HTTP: "false"
+      PATCHPLAN_BACKEND_TRANSPORT: "tls"
+      PATCHPLAN_TLS_CERT_FILE: /run/patchplan-tls/fullchain.pem
+      PATCHPLAN_TLS_KEY_FILE: /run/patchplan-tls/privkey.pem
+    volumes:
+      - type: bind
+        source: ${PATCHPLAN_TLS_DIR:?Set the host certificate directory}
+        target: /run/patchplan-tls
+        read_only: true
+        bind:
+          create_host_path: false

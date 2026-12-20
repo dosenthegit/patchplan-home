@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reports · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=3.3.0">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/reports.js?v=3.3.0"></script>
+</head>
+<body data-page="reports">
+  <a class="skip" href="#content">Skip to content</a>
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+        <div class="page-head"><div><h1>Reports</h1><p id="reports-intro">Download patch compliance, WinGet and vulnerability PDFs or deliver them to your team on a schedule.</p></div><div class="actions">
+          <button type="button" class="button" id="reload">Refresh</button>
+          <button type="button" class="button primary" id="new-report" hidden>New report</button>
+        </div></div>
+        <div class="demo-banner" id="demo-reports-banner" hidden>
+          <span><strong>Demo mode</strong> · Reports use sample hosts and patch results.</span>
+          <button type="button" class="button" id="open-live-reports">Open live workspace</button>
+        </div>
+        <p id="report-message" class="scheduler-message" role="status"></p>
+        <div id="report-content"><p>Loading reports…</p></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="report-dialog" aria-labelledby="report-dialog-title"></dialog>
+</body>
+</html>

@@ -1,0 +1,643 @@
+"""Release gate regression tests (3.3.0 E, cross-review K-01, K-03, K-06, K-12, K-13).
+
+All evidence used here is SYNTHETIC (scripts/acceptance_fixture.py), generated in a temporary
+directory and signed with throwaway keys; none of it can serve as release acceptance.
+"""
+import base64
+import copy
+import datetime
+import hashlib
+import json
+import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+G = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
+V = G['load_verifier']()
+AF = runpy.run_path(str(ROOT / 'scripts/acceptance_fixture.py'))
+RF = AF['F']
+
+
+def gate(*args):
+    r = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/release-gate.py'), *map(str, args)], capture_output=True, text=True)
+    return r.returncode, r.stdout
+
+
+def expect_fail(code_out, needle):
+    code, out = code_out
+    assert code == 1 and needle in out, (needle, out)
+
+
+class Release:
+    """A signed fixture release built by packaging/build.py with a throwaway key."""
+
+    def __init__(self, work):
+        node = shutil.which('node')
+        if not node:
+            raise SystemExit('BLOCKED: node is required for the fixture signer')
+        self.work = work
+        bins = work / 'bins'; bins.mkdir()
+        for name in ['patchplan-agent-linux-amd64', 'patchplan-agent-linux-arm64', 'patchplan-windows-inventory.exe',
+                     'guard-linux-amd64', 'guard-linux-arm64', 'guard-windows-amd64']:
+            (bins / name).write_bytes(b'fixture ' + name.encode())
+        self.tool = work / 'release-sign'
+        self.tool.write_text('#!/bin/sh\nexec "%s" "%s" "$@"\n' % (node, ROOT / 'scripts/test-release-signer.mjs')); self.tool.chmod(0o700)
+        self.keys = {}
+        for who in ('owner', 'attacker'):
+            self.keys[who] = subprocess.run([str(self.tool), 'keygen', str(work / (who + '.pem'))], capture_output=True, text=True, check=True).stdout.split()[1]
+        self.build = runpy.run_path(str(ROOT / 'packaging/build.py'))['package']
+        self.bins = bins
+
+    def signed(self, dest, who='owner'):
+        saved = dict(os.environ)
+        os.environ.update(PATCHPLAN_RELEASE_KEY=str(self.work / (who + '.pem')), PATCHPLAN_RELEASE_PUBKEY=self.keys[who], PATCHPLAN_RELEASE_SIGN_TOOL=str(self.tool))
+        try:
+            self.build(ROOT, self.bins, dest)
+        finally:
+            os.environ.clear(); os.environ.update(saved)
+        return dest
+
+    def sign(self, raw, who='owner'):
+        return subprocess.run([str(self.tool), 'sign', str(self.work / (who + '.pem'))], input=raw, capture_output=True, check=True).stdout
+
+    def resign(self, d, files=None):
+        """Owner re-signs an index for whatever is in d (or the given names): a CORRECTLY SIGNED index."""
+        names = files if files is not None else sorted(p.name for p in d.iterdir() if p.suffix in ('.zip', '.py', '.ps1'))
+        listing = [dict(name=n, size=(d / n).stat().st_size, sha256=hashlib.sha256((d / n).read_bytes()).hexdigest()) for n in sorted(names)]
+        index = json.loads((d / 'RELEASE-INDEX.json').read_bytes())
+        index['files'] = listing
+        raw = V['canonical'](index)
+        (d / 'RELEASE-INDEX.json').write_bytes(raw)
+        (d / 'RELEASE-INDEX.sig').write_bytes(self.sign(raw))
+        zips = [f for f in listing if f['name'].endswith('.zip')]
+        launchers = [f for f in listing if not f['name'].endswith('.zip')]
+        (d / 'SHA256SUMS').write_text(''.join(f"{f['sha256']}  {f['name']}\n" for f in zips))
+        (d / 'INSTALL-SHA256SUMS').write_text(''.join(f"{f['sha256']}  {f['name']}\n" for f in launchers))
+        sheet = [l for l in (d / 'RELEASE-TRUST.txt').read_text().splitlines() if 'SHA256' not in l]
+        sheet += [f"Launcher SHA256 {f['sha256']}  {f['name']}" for f in launchers] + [f"Package SHA256  {f['sha256']}  {f['name']}" for f in zips]
+        (d / 'RELEASE-TRUST.txt').write_text('\n'.join(sheet) + '\n')
+
+    def signed_zip(self, path, files, target, version='3.2.0'):
+        """A package signed by the owner key with an arbitrary file list."""
+        platform, arch = target.split('-')
+        pub = base64.b64decode(self.keys['owner'])
+        doc = dict(schema='patchplan-home-release-v2', product='patchplan-home', edition='home', platform=platform, arch=arch, target=target,
+                   version=version, components=dict(agent='3.2.0', guard='3.2.0', api=1),
+                   files=[dict(name=n, size=len(b), sha256=hashlib.sha256(b).hexdigest()) for n, b in sorted(files.items())], keyId=V['key_id'](pub))
+        raw = V['canonical'](doc)
+        with zipfile.ZipFile(path, 'w') as z:
+            for n, b in sorted({**files, 'release.json': raw, 'release.sig': self.sign(raw)}.items()):
+                info = zipfile.ZipInfo(n); info.external_attr = 0o100600 << 16
+                z.writestr(info, b)
+
+
+def release_set_tests(rel):
+    work, owner = rel.work, rel.keys['owner']
+    good = rel.signed(work / 'good'); rel.signed(work / 'evil', 'attacker'); rel.build(ROOT, rel.bins, work / 'unsigned')
+    code, out = gate(good, '--pubkey', owner, '--scope', 'signing')
+    assert code == 0 and 'NOT a release approval' in out, out
+    expect_fail(gate(work / 'evil', '--pubkey', owner, '--scope', 'signing'), 'Release index')
+    expect_fail(gate(work / 'unsigned', '--pubkey', owner, '--scope', 'signing'), 'not SIGNED')
+
+    def variant(name, change, needle):
+        d = work / name
+        shutil.copytree(good, d)
+        change(d)
+        expect_fail(gate(d, '--pubkey', owner, '--scope', 'signing'), needle)
+
+    def drop_windows(d):
+        (d / next(d.glob('*-windows-amd64.zip')).name).unlink(); rel.resign(d)
+    variant('incomplete', drop_windows, 'does not list exactly the files of a complete release')
+    variant('no-launcher', lambda d: (next(d.glob('*-windows-install.ps1')).unlink(), rel.resign(d)), 'does not list exactly the files')
+    variant('unexpected', lambda d: (d / 'notes.txt').write_text('x'), 'Unexpected files in the release directory: notes.txt')
+    variant('case-collision', lambda d: (d / 'sha256sums').write_text('x'), 'collide on a case-insensitive')
+    variant('missing-meta', lambda d: (d / 'RELEASE-TRUST.txt').unlink(), 'Missing release files: RELEASE-TRUST.txt')
+    variant('sums', lambda d: (d / 'SHA256SUMS').write_text('0' * 64 + '  x.zip\n'), 'SHA256SUMS does not match')
+    variant('sheet', lambda d: (d / 'RELEASE-TRUST.txt').write_text('nothing\n'), 'RELEASE-TRUST.txt does not name the pinned release key')
+
+    def wrong_size(d):
+        z = next(d.glob('*-linux-amd64.zip'))
+        with zipfile.ZipFile(z, 'a') as f:
+            f.writestr('extra.sh', 'x')
+    variant('tampered', wrong_size, 'differs from the index')
+
+    def swap_arch(d):  # correctly signed index, but its arm64 entry is really the amd64 package
+        amd, arm = next(d.glob('*-linux-amd64.zip')), next(d.glob('*-linux-arm64.zip'))
+        shutil.copy(amd, arm); rel.resign(d)
+    variant('swap-arch', swap_arch, 'another platform or architecture')
+
+    def extra_file(d):  # signed package with a file outside the defined format
+        z = next(d.glob('*-linux-amd64.zip'))
+        files = {n: b'fixture ' + n.encode() for n in V['required_package_files']('linux-amd64')}
+        files['debug.sh'] = b'#!/bin/sh\n'
+        rel.signed_zip(z, files, 'linux-amd64'); rel.resign(d)
+    variant('extra-in-package', extra_file, 'does not contain exactly the required files')
+
+    def incomplete_package(d):
+        z = next(d.glob('*-windows-amd64.zip'))
+        files = {n: b'fixture ' + n.encode() for n in V['required_package_files']('windows-amd64') if n != 'Maint-Windows.ps1'}
+        rel.signed_zip(z, files, 'windows-amd64'); rel.resign(d)
+    variant('incomplete-package', incomplete_package, 'lacks required files: Maint-Windows.ps1')
+
+    def other_release(d):
+        z = next(d.glob('*-linux-arm64.zip'))
+        files = {n: b'fixture ' + n.encode() for n in V['required_package_files']('linux-arm64')}
+        rel.signed_zip(z, files, 'linux-arm64', version='3.1.0'); rel.resign(d)
+    variant('other-release', other_release, 'Package version differs')
+
+    def duplicate_entry(d):
+        index = json.loads((d / 'RELEASE-INDEX.json').read_bytes())
+        index['files'] = sorted(index['files'] + [index['files'][0]], key=lambda f: f['name'])
+        raw = V['canonical'](index)
+        (d / 'RELEASE-INDEX.json').write_bytes(raw); (d / 'RELEASE-INDEX.sig').write_bytes(rel.sign(raw))
+    variant('duplicate-entry', duplicate_entry, 'Duplicate or unsorted index entry')
+
+    def duplicate_key(d):  # the signer refuses such bytes; the verifier rejects them anyway
+        raw = (d / 'RELEASE-INDEX.json').read_bytes().replace(b'"edition":"home"', b'"edition":"home","edition":"home"', 1)
+        (d / 'RELEASE-INDEX.json').write_bytes(raw)
+    variant('duplicate-key', duplicate_key, 'Duplicate or case-variant JSON key')
+
+    def foreign_edition(d):
+        index = json.loads((d / 'RELEASE-INDEX.json').read_bytes()); index['edition'] = 'enterprise'
+        raw = V['canonical'](index)
+        (d / 'RELEASE-INDEX.json').write_bytes(raw); (d / 'RELEASE-INDEX.sig').write_bytes(rel.sign(raw))
+    variant('edition', foreign_edition, 'Not a Patchplan Home release index')
+    print('PASS: release set (K-06): incomplete, unexpected, case collision, sums, trust sheet, tampered, swapped architecture, '
+          'extra and missing package files, other release, duplicate entry and key, foreign edition - all with valid owner signatures')
+    return good
+
+
+def dockerfile_tests():
+    check = G['check_dockerfile']
+    d64 = '@sha256:' + 'a' * 64
+
+    def ok(text):
+        f, _ = check(text)
+        assert not f, (text, f)
+
+    def bad(text, needle):
+        f, _ = check(text)
+        assert any(needle in x for x in f), (text, f)
+    ok(f'FROM node:26{d64} AS build\nFROM build AS test\nFROM scratch AS empty\nCOPY --from=build /a /b\n')
+    ok(f'FROM --platform=$BUILDPLATFORM golang:1.27{d64} AS go\nFROM go\nCOPY --from=0 /a /b\n')
+    ok(f'# release-gate: arg MODE=a|b\nARG MODE=a\nFROM python{d64} AS packages-a\nFROM python{d64} AS packages-b\nFROM packages-${{MODE}} AS packages\n')
+    ok(f'ARG BASE=node:26{d64}\n# release-gate: arg BASE=node:26{d64}\nFROM ${{BASE}} AS x\n')
+    bad('FROM node:26 AS build\n', 'not pinned by a full sha256 digest: node:26')
+    bad('FROM node:26@sha256:' + 'a' * 63 + '\n', 'not pinned')
+    bad('FROM node:26@sha256:' + 'a' * 65 + '\n', 'not pinned')
+    bad('FROM node:26@sha256:' + 'A' * 64 + '\n', 'not pinned')
+    bad('FROM node:26@sha256:' + 'g' * 64 + '\n', 'not pinned')
+    bad('FROM node:26@sha512:' + 'a' * 64 + '\n', 'not pinned')
+    bad(f'FROM node:26{d64} AS build\nFROM buildpack-deps:latest\n', 'not pinned by a full sha256 digest: buildpack-deps:latest')
+    bad(f'FROM node:26{d64} AS one\nFROM trivy-evil/image AS x\n', 'trivy-evil/image')
+    bad(f'FROM later AS first\nFROM node:26{d64} AS later\n', 'not pinned by a full sha256 digest: later')  # stage must be defined earlier
+    bad(f'ARG MODE=build\nFROM node:26{d64} AS packages-build\nFROM packages-${{MODE}}\n', 'no "# release-gate: arg" allowlist')
+    bad(f'# release-gate: arg MODE=build|evil\nARG MODE=build\nFROM node:26{d64} AS packages-build\nFROM packages-${{MODE}}\n', 'packages-evil')
+    bad(f'ARG BASE\nFROM ${{BASE}}\n', 'unresolved variable BASE')
+    bad(f'ARG TAG=26\n# release-gate: arg TAG=26\nFROM node:${{TAG}}\n', 'not pinned by a full sha256 digest: node:26')
+    bad(f'FROM node:26{d64} AS build\nCOPY --from=alpine:3 /bin/sh /sh\n', 'COPY --from: external image not pinned by a full sha256 digest: alpine:3')
+    ok(f'FROM node:26{d64} AS build\nCOPY --from=alpine:3{d64} /bin/sh /sh\n')
+    bad(f'FROM node:26{d64}\nRUN --mount=type=bind,from=busybox:1,target=/b true\n', 'RUN --mount from: external image not pinned')
+    bad(f'# syntax=docker/dockerfile:1\nFROM node:26{d64}\n', 'frontend not pinned')
+    bad(f'FROM --network=host node:26{d64}\n', 'unsupported flag')
+    bad(f'FROM node:26{d64}\nADD https://example.org/x /x\n', 'remote URL')
+    bad(f'FROM node:26{d64}\nONBUILD RUN x\n', 'ONBUILD')
+    # K-12: whitespace, case, continuations, JSON forms, flags, directives and unreadable syntax.
+    bad('FROM\tnode:26 AS build\n', 'not pinned by a full sha256 digest: node:26')
+    bad(f'FROM node:26{d64} AS one\nFROM \t node:26 AS two\n', 'not pinned by a full sha256 digest: node:26')
+    bad(f'from node:26{d64}\nfrom\tbusybox:1\n', 'busybox:1')
+    bad(f'FROM node:26{d64}\nRUN\t--mount=type=bind,from=busybox:1,target=/b true\n', 'RUN --mount from: external image not pinned')
+    bad(f'FROM node:26{d64}\nrun --mount=type=cache,target=/c \\\n  --mount=from=busybox:1,target=/b true\n', 'busybox:1')
+    ok(f'FROM\t--platform=$BUILDPLATFORM\tnode:26{d64}\tAS\tbuild\nFROM \t build \t AS test\nCOPY\t--from=build\t/a\t/b\n'
+       f'RUN  --mount=type=bind,from=build,target=/x \t true\n')
+    bad(f'FROM node:26{d64}\nADD ["https://example.org/x", "/x"]\n', 'remote URL')
+    bad(f'FROM node:26{d64}\nADD --chown=1:1 ["git@github.com:a/b.git", "/x"]\n', 'remote URL')
+    bad(f'FROM node:26{d64}\nADD\thttps://example.org/x /x\n', 'remote URL')
+    bad(f'FROM node:26{d64}\nCOPY ["a", "b"\n', 'JSON form cannot be parsed')
+    bad(f'FROM node:26{d64}\nCOPY --from=alpine:3 ["/bin/sh", "/sh"]\n', 'COPY --from: external image not pinned')
+    bad(f'FROM node:26{d64}\nCOPY --from=alpine:3 \\\n# a comment inside the continuation\n\n  /bin/sh /sh\n', 'COPY --from: external image not pinned')
+    bad(f'FROM node:26{d64} \\\n # comment\n AS build\nFROM \\\n# comment\n busybox:1\n', 'busybox:1')
+    bad(f'FROM node:26{d64}\nRUN true \\\n', 'unterminated line continuation')
+    bad('ARG BASE=busybox:1\nFROM ${BASE}\n', 'no "# release-gate: arg" allowlist')
+    bad('FROM ${BASE:+node}@sha256:' + 'a' * 64 + '\n', 'unresolved variable')
+    bad('ARG X=a\nFROM $${X}\n', 'unresolved variable')
+    bad(f'FROM node:26{d64} AS build\nARG SRC=alpine:3\nCOPY --from=$SRC /a /b\n', 'no "# release-gate: arg" allowlist')
+    bad(f'FROM node:26{d64} AS build\nCOPY --from=2 /a /b\n', 'not an earlier stage')
+    bad(f'FROM node:26{d64} AS build\nCOPY --from=missing /a /b\n', 'not pinned by a full sha256 digest: missing')
+    bad(f'# escape=`\nFROM node:26{d64}\n', 'escape directive')
+    bad(f'FROM node:26{d64}\nRUN <<EOF\ncurl evil\nEOF\n', 'heredoc')
+    bad(f'FROM node:26{d64}\nFETCH busybox:1\n', 'unknown instruction')
+    bad(f'FROM node:26{d64}\nRUN --network=host true\n', '--network=host is not allowed')
+    bad(f'FROM node:26{d64}\nRUN --security=insecure true\n', '--security=insecure is not allowed')
+    bad(f'FROM node:26{d64}\nRUN --mount=type=bind,from=build,evil=1 true\n', 'cannot read --mount')
+    bad(f'FROM node:26{d64}\nADD --checksum=sha256:{"a"*64} https://x/y /y\n', 'unsupported flag --checksum')
+    bad(f'FROM node:26{d64}\nCOPY --frm=alpine:3 /a /b\n', 'unsupported flag --frm')
+    bad(f'# syntax = docker/dockerfile:1\nFROM node:26{d64}\n', 'frontend not pinned')
+    ok(f'# syntax=docker/dockerfile:1.10@sha256:{"b"*64}\n# check=error=true\nFROM node:26{d64}\n')
+    bad('# release-gate: arg BROKEN\nFROM node:26' + d64 + '\n', 'unreadable release-gate annotation')
+    f, ext = check((ROOT / 'Dockerfile').read_text())
+    assert f and all('not pinned by a full sha256 digest' in x for x in f), f  # BLOCKED: registry access needed for real digests
+    assert 'node:26-bookworm-slim' in ext
+    print('PASS: Dockerfile digest pinning (K-03): length, characters, algorithm, false stages, ARG resolution and override allowlist, '
+          'scratch, --platform, stage index, COPY --from, RUN --mount, # syntax, ADD URL, ONBUILD; K-12: tabs, mixed whitespace, case, '
+          'continuations with comments, JSON forms, unknown flags and instructions, heredocs, escape directive, unsupported variables, '
+          'local ARG, wrong stage references; repository Dockerfile still unpinned (BLOCKED)')
+
+
+def fixture_repo(work, dockerfile_text):
+    """A throwaway git repository with the gate, its inputs and a digest-pinned fixture Dockerfile.
+
+    The positive CLI path needs a clean checkout whose Dockerfile is committed and pinned; the
+    repository's own Dockerfile is not pinned yet (no registry access, BLOCKED). The gate code is
+    the code under test, copied unchanged."""
+    repo = Path(tempfile.mkdtemp(dir=work, prefix='repo-'))
+    for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'release/acceptance-requirements.json'):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, repo / rel)
+    (repo / 'Dockerfile').write_text(dockerfile_text)
+    (repo / 'server.mjs').write_text('// SYNTHETIC TEST FIXTURE source file\n')
+    git(repo, 'init', '-q')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'fixture')
+    return repo
+
+
+def git(repo, *args):
+    return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=fixture', '-c', 'user.email=fixture@invalid', '-c', 'commit.gpgsign=false',
+                           *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def repo_state(repo):
+    commit = git(repo, 'rev-parse', 'HEAD')
+    return commit, hashlib.sha256(subprocess.run(['git', '-C', str(repo), 'show', commit + ':Dockerfile'], capture_output=True, check=True).stdout).hexdigest(), \
+        git(repo, 'rev-parse', commit + '^{tree}')
+
+
+def canon(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
+def evidence_tests(rel, good):
+    work = rel.work
+    d64 = '@sha256:' + 'c' * 64
+    pinned_text = f'FROM node:26{d64} AS build\nFROM python:3.12-slim@sha256:{"9" * 64} AS tools\nFROM build AS test\nCOPY --from=tools /usr/bin/python3 /usr/bin/python3\n'
+    repo = fixture_repo(work, pinned_text)
+    commit, dockerfile_sha, tree = repo_state(repo)
+    _, externals = G['check_dockerfile'](pinned_text)
+    seed, other = os.urandom(32), os.urandom(32)
+    acceptance = RF['public_b64'](seed)
+    owner_key = rel.keys['owner']
+    owner_pub = V['parse_public_key'](owner_key)
+    index_raw = (good / 'RELEASE-INDEX.json').read_bytes()
+    entries = {f['name']: f for f in json.loads(index_raw)['files']}
+    info = json.loads((ROOT / 'package.json').read_text())
+    expected = dict(serverVersion=info['version'], agentVersion=info['agentVersion'], guardVersion=info['components']['guard'],
+                    apiVersion=info['components']['api'], gitCommit=commit, dockerfileSha256=dockerfile_sha, sourceTree=tree, releasePubkey=owner_key)
+
+    def docs_for(c=commit, synthetic=False, **kw):
+        return AF['documents'](good, c, externals, synthetic=synthetic, dockerfile_sha256=kw.get('sha', dockerfile_sha),
+                               source_tree=kw.get('tree', tree), pubkey=owner_key)
+    base_docs = docs_for()
+
+    def run(docs, key_seed=seed, mutate_dir=None, evidence_key=None, release_pub=owner_pub, exp=expected):
+        d = Path(tempfile.mkdtemp(dir=work, prefix='ev-'))
+        AF['write'](d, docs, key_seed)
+        if mutate_dir:
+            mutate_dir(d)
+        failures = []
+        G['verify_evidence'](d, V['parse_public_key'](evidence_key or acceptance), release_pub, V, exp, entries, index_raw, externals,
+                             lambda ok, msg: ok or failures.append(msg) or False)
+        return failures
+
+    assert run(base_docs) == [], run(base_docs)
+
+    def refused(label, needle, **kw):
+        failures = run(**kw)
+        assert any(needle in f for f in failures), (label, needle, failures)
+
+    def changed(fn):
+        docs = copy.deepcopy(base_docs); fn(docs); return docs
+
+    # --- K-01 rules (unchanged) ---
+    refused('synthetic', 'synthetic test fixture evidence can never be release acceptance', docs=docs_for(synthetic=True))
+    refused('wrong commit', 'another release, commit, Dockerfile or release index', docs=docs_for('b' * 40))
+    for field, value in (('serverVersion', '3.2.3'), ('agentVersion', '3.1.11'), ('guardVersion', '3.1.7'), ('apiVersion', 2)):
+        refused(field, 'another release, commit, Dockerfile or release index', docs=changed(lambda d: d['debian-12'][0]['release'].__setitem__(field, value)))
+    refused('other index', 'another release, commit, Dockerfile or release index', docs=changed(lambda d: d['rocky'][0]['release'].__setitem__('releaseIndexSha256', '0' * 64)))
+    refused('missing platform', 'Evidence windows-server-2025: missing document', docs=changed(lambda d: d.pop('windows-server-2025')))
+    refused('missing arm64', 'Evidence ubuntu-24.04-arm64: missing document', docs=changed(lambda d: d.pop('ubuntu-24.04-arm64')))
+
+    def drop_test(d):
+        d['alpine'][0]['tests'] = [t for t in d['alpine'][0]['tests'] if t['id'] != 'kernel-update']
+    refused('missing test', 'Evidence alpine: mandatory test missing: kernel-update', docs=changed(drop_test))
+
+    def dup_test(d):
+        d['fedora'][0]['tests'].append(dict(d['fedora'][0]['tests'][0]))
+    refused('duplicate test', 'duplicate test identifiers', docs=changed(dup_test))
+    refused('unknown test', 'unknown test identifiers', docs=changed(lambda d: d['fedora'][0]['tests'].append(dict(d['fedora'][0]['tests'][0], id='extra'))))
+    for result in ('BLOCKED', 'SKIPPED', 'FAIL', 'NOT_APPLICABLE'):
+        refused(result, result + ' is not acceptance', docs=changed(lambda d: d['windows-11'][0]['tests'][3].__setitem__('result', result)))
+    refused('artifact hash', 'artifact hash does not match the release', docs=changed(lambda d: d['debian-13'][0]['artifacts'][0].__setitem__('sha256', '1' * 64)))
+    refused('untested artifact', 'tested artifact missing: launcher:windows', docs=changed(lambda d: d['windows-11'][0].__setitem__('artifacts', d['windows-11'][0]['artifacts'][:1])))
+    refused('wrong arch', 'platform, OS version or architecture', docs=changed(lambda d: d['debian-12'][0]['platform'].__setitem__('arch', 'arm64')))
+    refused('wrong os version', 'platform, OS version or architecture', docs=changed(lambda d: d['debian-12'][0]['platform'].__setitem__('osVersion', '11.9')))
+    refused('container is not native', 'not an acceptable environment', docs=changed(lambda d: d['ubuntu-24.04'][0]['platform'].__setitem__('kind', 'container')))
+    refused('ci without attestation', 'a CI identifier alone proves nothing', docs=changed(lambda d: d['server-image'][0]['source'].__setitem__('attestation', None)))
+    refused('altered attestation', 'attestation bundle missing or altered', docs=base_docs,
+            mutate_dir=lambda d: (d / 'attestations/server-image.sigstore.json').write_bytes(b'changed'))
+    refused('future', 'implausible test period', docs=changed(lambda d: d['rocky'][0].__setitem__('finishedAt', '2099-01-01T00:00:00Z')))
+    refused('test outside period', 'outside the evidence period', docs=changed(lambda d: d['rocky'][0]['tests'][0].__setitem__('finishedAt', '2026-12-02T00:00:00Z')))
+    refused('missing tools', 'build environment and tool versions required', docs=changed(lambda d: d['rocky'][0]['environment'].__setitem__('tools', {})))
+    refused('manipulated document', 'signature is not from the pinned acceptance key', docs=base_docs,
+            mutate_dir=lambda d: (d / 'fedora.json').write_bytes((d / 'fedora.json').read_bytes().replace(b'"FAIL"', b'"PASS"').replace(b'"42"', b'"43"')))
+    refused('unsigned document', 'server-image: missing document or signature', docs=base_docs, mutate_dir=lambda d: (d / 'server-image.json.sig').unlink())
+    refused('altered log', 'log missing or altered', docs=base_docs, mutate_dir=lambda d: (d / 'logs/rocky/reboot.log').write_bytes(b'edited'))
+
+    def unbound_log(d):  # a log that does not name this commit and test, re-hashed and re-signed by the acceptance key
+        data = b'some other run\nRESULT PASS\n'
+        t = d['rocky'][0]['tests'][0]
+        d['rocky'][1][t['log']] = data
+        t['logSha256'] = hashlib.sha256(data).hexdigest()
+    refused('unbound log', 'log is not bound to this commit and test', docs=changed(unbound_log))
+    refused('no trust chain', 'signature is not from the pinned acceptance key', docs=base_docs, key_seed=other)
+    refused('release key as acceptance key', 'must differ from the release signing key', docs=base_docs,
+            release_pub=V['parse_public_key'](acceptance))
+    refused('unknown platform', 'unknown platform', docs=base_docs, mutate_dir=lambda d: (d / 'debian-11.json').write_text('{}'))
+    print('PASS: acceptance evidence (K-01): synthetic flag, commit, versions, index, platforms (incl. arm64), mandatory/duplicate/unknown tests, '
+          'BLOCKED/SKIPPED/FAIL/N/A, artifact hashes, OS/arch, non-native environment, CI attestation, times, '
+          'manipulated or unsigned document, altered or unbound logs, untrusted key, key-role separation')
+
+    # --- K-13: commit -> Dockerfile -> build configuration -> image -> scan ---
+    S = 'server-image'
+
+    def server(fn):
+        return changed(lambda d: fn(d[S][0], d))
+
+    def file_json(path, fn):
+        def apply(d):
+            files = d[S][2]
+            value = json.loads(files[path]); fn(value); files[path] = canon(value)
+            AF['rehash'](d)
+        return changed(apply)
+
+    def meta(fn):
+        return file_json('build/server-image.metadata.json', fn)
+
+    def prov_args(fn):
+        return meta(lambda m: fn(m['buildx.build.provenance']['invocation']['parameters']['args']))
+
+    def report(fn):
+        return file_json('scan/server-image.trivy.json', fn)
+
+    v1 = copy.deepcopy(base_docs)
+    for pid in v1:
+        v1[pid][0]['schema'] = 'patchplan-home-acceptance-evidence-v1'
+    refused('obsolete v1 evidence', 'obsolete evidence schema patchplan-home-acceptance-evidence-v1 is not accepted', docs=v1)
+    refused('wrong Dockerfile hash (any platform)', 'another release, commit, Dockerfile or release index', docs=docs_for(sha='0' * 64))
+    refused('alternative Dockerfile', 'not built from the repository Dockerfile', docs=server(lambda s, d: s['build'].__setitem__('dockerfile', 'Dockerfile.alt')))
+    refused('build Dockerfile hash', 'Dockerfile SHA-256 differs', docs=server(lambda s, d: s['build'].__setitem__('dockerfileSha256', '0' * 64)))
+    refused('source tree', 'build source tree is not the tree of the release commit', docs=server(lambda s, d: s['build'].__setitem__('sourceTree', '1' * 40)))
+    refused('platform', 'build target or platform', docs=server(lambda s, d: s['build'].__setitem__('platform', 'linux/arm64')))
+    refused('target', 'build target or platform', docs=server(lambda s, d: s['build'].__setitem__('target', 'test-node')))
+    refused('dev build args', 'effective build arguments are not the release configuration',
+            docs=server(lambda s, d: s['build']['buildArgs'].__setitem__('PATCHPLAN_PACKAGES', 'build')))
+    refused('other pubkey arg', 'effective build arguments are not the release configuration',
+            docs=server(lambda s, d: s['build']['buildArgs'].__setitem__('PATCHPLAN_RELEASE_PUBKEY', acceptance)))
+    refused('extra build arg', 'effective build arguments are not the release configuration',
+            docs=server(lambda s, d: s['build']['buildArgs'].__setitem__('BUILDKIT_CONTEXT_KEEP_GIT_DIR', '1')))
+    refused('build contexts', 'additional build contexts are not allowed',
+            docs=server(lambda s, d: s['build'].__setitem__('buildContexts', {'packages': 'docker-image://evil@sha256:' + 'e' * 64})))
+    refused('provenance args', 'provenance build arguments differ from the evidence', docs=prov_args(lambda a: a.__setitem__('build-arg:PATCHPLAN_PACKAGES', 'build')))
+    refused('provenance context', 'provenance shows additional build contexts: context:packages', docs=prov_args(lambda a: a.__setitem__('context:packages', 'local:packages')))
+    refused('provenance param', 'unrecognised build parameters: secret-mode', docs=prov_args(lambda a: a.__setitem__('secret-mode', 'x')))
+    refused('provenance target', 'provenance build target differs', docs=prov_args(lambda a: a.__setitem__('target', 'test-python')))
+    refused('provenance filename', 'provenance shows another Dockerfile name', docs=prov_args(lambda a: a.__setitem__('filename', 'Dockerfile.alt')))
+    refused('provenance locals', 'additional local contexts', docs=meta(lambda m: m['buildx.build.provenance']['invocation']['parameters']['locals'].append({'name': 'packages'})))
+    refused('provenance Dockerfile', 'provenance shows another Dockerfile: Dockerfile.alt',
+            docs=meta(lambda m: m['buildx.build.provenance']['invocation']['configSource'].__setitem__('entryPoint', 'Dockerfile.alt')))
+    refused('provenance revision', 'another or a modified source revision',
+            docs=meta(lambda m: m['buildx.build.provenance']['metadata']['https://mobyproject.org/buildkit@v1#metadata']['vcs'].__setitem__('revision', commit + '-dirty')))
+    refused('resolved base digest', 'base images resolved by the build differ from the pinned digests',
+            docs=meta(lambda m: m['buildx.build.provenance']['materials'][0]['digest'].__setitem__('sha256', '7' * 64)))
+    refused('no provenance', 'no BuildKit provenance', docs=meta(lambda m: m.pop('buildx.build.provenance')))
+    refused('base images', 'base image digests do not match the pinned Dockerfile', docs=server(lambda s, d: s['build'].__setitem__('baseImages', [])))
+    refused('deviating base image', 'base image digests do not match the pinned Dockerfile',
+            docs=server(lambda s, d: s['build']['baseImages'][0].__setitem__('digest', 'sha256:' + '7' * 64)))
+    refused('metadata altered', 'build metadata missing or altered', docs=base_docs,
+            mutate_dir=lambda d: (d / 'build/server-image.metadata.json').write_bytes(b'{}'))
+    refused('metadata other image', 'build metadata names another image', docs=meta(lambda m: m.__setitem__('containerimage.digest', 'sha256:' + '5' * 64)))
+    refused('metadata other image id', 'build metadata names another image ID', docs=meta(lambda m: m.__setitem__('containerimage.config.digest', 'sha256:' + '5' * 64)))
+    refused('missing image digest', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('manifestDigest', None)))
+    refused('missing image ID', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('imageId', '')))
+    refused('image ID equals manifest', 'must be distinct values', docs=server(lambda s, d: s['image'].__setitem__('imageId', s['image']['manifestDigest'])))
+    refused('index equals manifest', 'must be distinct values', docs=server(lambda s, d: s['image'].__setitem__('indexDigest', s['image']['manifestDigest'])))
+    refused('tag reference', 'a tag is never approved', docs=server(lambda s, d: s['image'].__setitem__('ref', 'patchplan-home:3.3.0')))
+    refused('other digest reference', 'a tag is never approved', docs=server(lambda s, d: s['image'].__setitem__('ref', 'registry.invalid/patchplan-home@sha256:' + '4' * 64)))
+    refused('manifest of another image ID', 'does not reference this image ID', docs=server(lambda s, d: s['image'].__setitem__('imageId', 'sha256:' + '3' * 64)))
+    refused('manifest file altered', 'OCI image manifest missing or altered', docs=base_docs, mutate_dir=lambda d: (d / 'image/manifest.json').write_bytes(b'{}'))
+
+    def other_index(s, d):
+        files = d[S][2]
+        idx = json.loads(files['image/index.json'])
+        idx['manifests'][0]['digest'] = 'sha256:' + '2' * 64
+        files['image/index.json'] = canon(idx)
+        s['image']['indexDigest'] = 'sha256:' + hashlib.sha256(files['image/index.json']).hexdigest()
+    refused('index without this manifest', 'does not list exactly this manifest for linux/amd64', docs=server(other_index))
+    refused('scan target tag', 'scan target is not the approved image manifest digest', docs=server(lambda s, d: s['scan'].__setitem__('target', 'patchplan-home:3.3.0')))
+    refused('scan of another image', 'the scan report covers another image', docs=report(lambda r: r['Metadata'].__setitem__('ImageID', 'sha256:' + '6' * 64)))
+    refused('scan of another digest', 'the scan report covers another image', docs=report(lambda r: r['Metadata'].__setitem__('RepoDigests', ['registry.invalid/patchplan-home@sha256:' + '6' * 64])))
+    refused('scan report altered', 'scan report missing or altered', docs=base_docs, mutate_dir=lambda d: (d / 'scan/server-image.trivy.json').write_bytes(b'{}'))
+    refused('stale scan', 'stale scan', docs=report(lambda r: r.__setitem__('CreatedAt', '2026-11-01T00:00:00Z')))
+    refused('missing results', 'missing or malformed scan Results', docs=report(lambda r: r.pop('Results')))
+    refused('empty results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [])))
+    refused('malformed results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [{}])))
+    refused('malformed vulnerabilities', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0].__setitem__('Vulnerabilities', {})))
+    refused('invalid severity', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0]['Vulnerabilities'][0].__setitem__('Severity', 'critical')))
+    refused('missing OS scan', 'missing OS package scan result', docs=report(lambda r: r['Results'][0].__setitem__('Class', 'lang-pkgs')))
+    critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL'}))
+    refused('critical finding', 'findings without a written exception: CVE-0000-0002', docs=critical)
+    excepted = copy.deepcopy(critical)
+    excepted[S][0]['scan']['exceptions'] = [{'id': 'CVE-0000-0002', 'reason': 'SYNTHETIC: not reachable, the package is not used at runtime'}]
+    assert run(excepted) == [], run(excepted)
+    refused('short exception reason', 'need an id and a written reason',
+            docs=server(lambda s, d: s['scan'].__setitem__('exceptions', [{'id': 'CVE-0000-0002', 'reason': 'ok'}])))
+    refused('stale exception', 'scan exceptions for findings not in the report: CVE-0000-0009',
+            docs=server(lambda s, d: s['scan'].__setitem__('exceptions', [{'id': 'CVE-0000-0009', 'reason': 'SYNTHETIC: written reason for the exception'}])))
+    refused('no scanner version', 'scanner and version required', docs=server(lambda s, d: s['scan'].__setitem__('version', '')))
+
+    def earlier_build(s, d):  # every log names the image of another (earlier) build
+        for t in s['tests']:
+            data = d[S][1][t['log']].replace(s['image']['manifestDigest'].encode(), b'sha256:' + b'8' * 64)
+            d[S][1][t['log']] = data
+            t['logSha256'] = hashlib.sha256(data).hexdigest()
+    refused('evidence from an earlier build', 'log is not bound to this image', docs=server(earlier_build))
+    refused('server without build record', 'build record required', docs=server(lambda s, d: s.__setitem__('build', None)))
+    refused('build record on a native platform', 'belong to server-image evidence', docs=changed(lambda d: d['rocky'][0].__setitem__('build', d[S][0]['build'])))
+
+    def slsa_v1(m):  # the same provenance in the SLSA v1 shape that newer BuildKit writes
+        old = m['buildx.build.provenance']
+        m['buildx.build.provenance'] = {
+            'buildDefinition': {'buildType': 'https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md',
+                                'externalParameters': {'configSource': {'path': 'Dockerfile'},
+                                                       'request': {'frontend': 'dockerfile.v0', 'args': old['invocation']['parameters']['args'],
+                                                                   'locals': old['invocation']['parameters']['locals']}},
+                                'resolvedDependencies': old['materials']},
+            'runDetails': {'metadata': {'https://mobyproject.org/buildkit@v1#metadata': old['metadata']['https://mobyproject.org/buildkit@v1#metadata']}}}
+    v1shape = meta(slsa_v1)
+    assert run(v1shape) == [], run(v1shape)
+    refused('SLSA v1 other Dockerfile', 'provenance shows another Dockerfile',
+            docs=file_json('build/server-image.metadata.json',
+                           lambda m: (slsa_v1(m), m['buildx.build.provenance']['buildDefinition']['externalParameters']['configSource'].__setitem__('path', 'x/Dockerfile'))))
+    print('PASS: K-13 build binding: obsolete v1 evidence, Dockerfile hash and name, source tree, target/platform, build arguments, '
+          'build contexts, provenance (args, contexts, locals, Dockerfile, revision, resolved base digests; SLSA v0.2 and v1), '
+          'index/manifest/image ID distinct and linked, tag never approved, scan of exactly this image, stale scan, '
+          'CRITICAL only with written exception, logs of another build, altered metadata/manifest/report')
+
+    # The recording tool (scripts/acceptance-evidence.py) produces documents the gate accepts, and a
+    # failed command is recorded as FAIL, never as PASS. It takes the Dockerfile hash from the commit.
+    tool = [sys.executable, '-I', str(ROOT / 'scripts/acceptance-evidence.py')]
+    for failing in (None, 'reboot'):
+        d = Path(tempfile.mkdtemp(dir=work, prefix='rec-'))
+        AF['write'](d, {k: v for k, v in base_docs.items() if k != 'debian-12'}, seed)
+        for test_id in json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['platforms'][0]['tests']:
+            cmd = 'false' if test_id == failing else 'true'
+            subprocess.run(tool + ['record', '--dir', str(d), '--platform', 'debian-12', '--test', test_id, '--commit', commit, '--', cmd], capture_output=True)
+        subprocess.run(tool + ['assemble', '--dir', str(d), '--platform', 'debian-12', '--packages', str(good), '--commit', commit, '--repo', str(repo),
+                               '--source-kind', 'manual', '--source-id', 'fixture-run', '--operator', 'SYNTHETIC FIXTURE', '--os', 'Debian', '--os-version', '12.8',
+                               '--arch', 'amd64', '--kind', 'vm', '--builder', 'fixture', '--tool', 'python=3'], check=True, capture_output=True)
+        raw = (d / 'debian-12.json').read_bytes()
+        (d / 'debian-12.json.sig').write_bytes(base64.b64encode(RF['sign'](seed, raw)) + b'\n')
+        failures = []
+        G['verify_evidence'](d, V['parse_public_key'](acceptance), owner_pub, V, expected, entries, index_raw, externals,
+                             lambda ok, msg: ok or failures.append(msg) or False)
+        if failing:
+            assert any('debian-12 / reboot: FAIL is not acceptance' in f for f in failures), failures
+        else:
+            assert failures == [], failures
+    # Server image: record binds each log to the image; assemble derives digests from the manifest, index and metadata files.
+    d = Path(tempfile.mkdtemp(dir=work, prefix='rec-server-'))
+    AF['write'](d, {k: v for k, v in base_docs.items() if k != S}, seed)
+    sdoc, _, sfiles = base_docs[S]
+    for rel_path, data in sfiles.items():
+        (d / rel_path).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel_path).write_bytes(data)
+    server_tests = next(p for p in json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['platforms'] if p['id'] == S)['tests']
+    for i, test_id in enumerate(server_tests):
+        if i == len(server_tests) - 1:  # the scan happens during the recorded run, so its report falls inside the evidence period
+            time.sleep(1.1)
+            rep = json.loads(sfiles['scan/server-image.trivy.json'])
+            rep['CreatedAt'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.123456789Z')
+            (d / 'scan/server-image.trivy.json').write_bytes(canon(rep))
+            time.sleep(1.1)
+        r = subprocess.run(tool + ['record', '--dir', str(d), '--platform', S, '--test', test_id, '--commit', commit,
+                                   '--image-metadata', str(d / 'build/server-image.metadata.json'), '--', 'true'], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    r = subprocess.run(tool + ['record', '--dir', str(d), '--platform', S, '--test', 'browser', '--commit', commit, '--', 'true'], capture_output=True, text=True)
+    assert r.returncode != 0 and 'needs --image' in r.stderr, (r.returncode, r.stderr)
+    assemble = tool + ['assemble', '--dir', str(d), '--platform', S, '--packages', str(good), '--commit', commit, '--repo', str(repo),
+                       '--source-kind', 'ci', '--source-url', 'https://ci.invalid/run', '--attestation', 'attestations/server-image.sigstore.json',
+                       '--source-id', 'fixture-run', '--operator', 'SYNTHETIC FIXTURE', '--os', 'Docker', '--os-version', '29.1', '--arch', 'amd64',
+                       '--kind', 'ci-runner', '--builder', 'fixture', '--tool', 'buildx=0.30',
+                       '--build-metadata', 'build/server-image.metadata.json', '--image-ref', sdoc['image']['ref'],
+                       '--image-manifest', 'image/manifest.json', '--image-index', 'image/index.json',
+                       '--scan-report', 'scan/server-image.trivy.json', '--scan-version', '0.77.0',
+                       '--build-arg', 'PATCHPLAN_PACKAGES=prebuilt', '--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + owner_key]
+    (d / 'attestations').mkdir(exist_ok=True)
+    (d / 'attestations/server-image.sigstore.json').write_bytes(base_docs[S][2]['attestations/server-image.sigstore.json'])
+    r = subprocess.run(assemble + [x for b in externals for x in ('--base-image', b)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    raw = (d / (S + '.json')).read_bytes()
+    (d / (S + '.json.sig')).write_bytes(base64.b64encode(RF['sign'](seed, raw)) + b'\n')
+    failures = []
+    G['verify_evidence'](d, V['parse_public_key'](acceptance), owner_pub, V, expected, entries, index_raw, externals,
+                         lambda ok, msg: ok or failures.append(msg) or False)
+    assert failures == [], failures
+    print('PASS: recorded runs and assembled evidence (acceptance-evidence.py, incl. server image binding) are accepted; a failed command stays FAIL')
+
+    # --- CLI, from the throwaway repository (its gate is the code under test) ---
+    rgate = [sys.executable, '-I', str(repo / 'scripts/release-gate.py')]
+
+    def cli(*args):
+        r = subprocess.run(rgate + list(map(str, args)), capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    full = Path(tempfile.mkdtemp(dir=work, prefix='full-'))
+    AF['write'](full, base_docs, seed)
+    common = (good, '--pubkey', owner_key, '--evidence', full, '--evidence-pubkey', acceptance)
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', commit)
+    assert code == 0 and 'RELEASE GATE: PASS' in out and 'Dockerfile sha256 ' + dockerfile_sha in out \
+        and 'approved server image: ' + base_docs[S][0]['image']['ref'] in out and 'tags are not approved' in out, out
+    print('PASS: complete synthetic release passes the CLI only with every check satisfied and names the approved manifest digest '
+          '(fixture key, never release evidence)')
+    minimal = work / 'minimal'; minimal.mkdir()
+    for name in ('windows-native.json', 'linux-native.json'):
+        (minimal / name).write_text(json.dumps({'result': 'PASS', 'version': info['agentVersion']}))
+    code, out = cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile', '--evidence', minimal, '--evidence-pubkey', acceptance, '--git-commit', commit)
+    assert code == 1 and 'missing document or signature' in out and 'unknown platform' in out, out
+    expect_fail(cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile'), 'No acceptance evidence')
+    expect_fail(cli(*common, '--git-commit', commit), 'No --dockerfile')
+    expect_fail(cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', 'abc'), 'full 40-hex commit')
+    # Alternative Dockerfile (same bytes, other path) and a symlink cannot approve the image.
+    shutil.copy2(repo / 'Dockerfile', work / 'Dockerfile')
+    expect_fail(cli(*common, '--dockerfile', work / 'Dockerfile', '--git-commit', commit), 'Only the repository Dockerfile')
+    (repo / 'Dockerfile.alt').write_text(pinned_text)
+    expect_fail(cli(*common, '--dockerfile', repo / 'Dockerfile.alt', '--git-commit', commit), 'Only the repository Dockerfile')
+    os.symlink('Dockerfile.alt', repo / 'Dockerfile.link')
+    expect_fail(cli(*common, '--dockerfile', repo / 'Dockerfile.link', '--git-commit', commit), 'Only the repository Dockerfile')
+    (repo / 'Dockerfile.alt').unlink(); (repo / 'Dockerfile.link').unlink()
+    # Uncommitted change to the Dockerfile.
+    (repo / 'Dockerfile').write_text(pinned_text + '# changed\n')
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', commit)
+    assert code == 1 and 'Dockerfile differs from the Dockerfile in commit' in out and 'uncommitted changes' in out, out
+    (repo / 'Dockerfile').write_text(pinned_text)
+    # Committed change to the Dockerfile, to the source, and a Dockerfile outside the commit: old evidence is invalid.
+    (repo / 'Dockerfile').write_text(pinned_text + '# reviewed\n')
+    git(repo, 'commit', '-q', '-am', 'Dockerfile changed')
+    c2 = git(repo, 'rev-parse', 'HEAD')
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', c2)
+    assert code == 1 and 'another release, commit, Dockerfile or release index' in out and 'Dockerfile SHA-256 differs' in out, out
+    (repo / 'server.mjs').write_text('// changed source\n')
+    git(repo, 'commit', '-q', '-am', 'source changed')
+    c3 = git(repo, 'rev-parse', 'HEAD')
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', c3)
+    assert code == 1 and 'build source tree is not the tree of the release commit' in out, out
+    git(repo, 'rm', '-q', '--cached', 'Dockerfile')
+    git(repo, 'commit', '-q', '-m', 'Dockerfile untracked')
+    c4 = git(repo, 'rev-parse', 'HEAD')
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', c4)
+    assert code == 1 and 'Dockerfile is not part of commit' in out and 'No committed Dockerfile' in out, out
+    # An unpinned Dockerfile, committed.
+    (repo / 'Dockerfile').write_text('FROM node:26\n')
+    git(repo, 'add', 'Dockerfile'); git(repo, 'commit', '-q', '-m', 'unpinned')
+    expect_fail(cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', git(repo, 'rev-parse', 'HEAD')), 'not pinned by a full sha256 digest')
+    # The same evidence set, marked synthetic, at the original commit.
+    git(repo, 'checkout', '-q', commit)
+    AF['write'](full, docs_for(synthetic=True), seed)
+    code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', commit)
+    assert code == 1 and 'synthetic test fixture evidence can never be release acceptance' in out, out
+    print('PASS: release gate CLI refuses minimal PASS JSON, missing inputs, short commit, alternative/symlinked/uncommitted Dockerfile, '
+          'evidence after a Dockerfile or source change, a Dockerfile outside the commit, an unpinned Dockerfile and synthetic evidence')
+
+
+def main():
+    work = Path(tempfile.mkdtemp(prefix='gate-', dir=os.path.expanduser('~')))
+    os.chmod(work, 0o700)
+    try:
+        rel = Release(work)
+        good = release_set_tests(rel)
+        dockerfile_tests()
+        evidence_tests(rel, good)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    main()

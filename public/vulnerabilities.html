@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vulnerabilities · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/vulnerabilities.js?v=3.3.0"></script>
+</head>
+<body data-page="vulnerabilities">
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+        <div class="page-head"><div><h1>Vulnerabilities</h1><p>Review Linux vulnerability scans from Trivy.</p></div><div class="actions">
+          <button type="button" class="button" id="refresh">Refresh</button>
+        </div></div>
+        <p id="message" class="scheduler-message" role="status"></p>
+        <div id="scan-content"><p>Loading vulnerability scans…</p></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="application-dialog" aria-labelledby="application-title">
+    <h2 id="application-title"></h2><div id="application-hosts"></div>
+    <form method="dialog"><button class="button">Close</button></form>
+  </dialog>
+</body>
+</html>

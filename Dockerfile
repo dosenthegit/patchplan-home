@@ -1,0 +1,152 @@
+# Patchplan Home 3.3.0 image.
+#
+# Every test suite runs during the build (H-03, N-04). The final image copies a marker from each
+# test stage, so it cannot be built when a suite fails or is skipped.
+#
+# Agent packages:
+#   PATCHPLAN_PACKAGES=build     (default) built here, UNSIGNED-DEVELOPMENT: installers refuse
+#                                 to install them. For development and CI only.
+#   PATCHPLAN_PACKAGES=prebuilt  copies release-packages/ that the release builder signed outside
+#                                 this build (the private key never enters the build or the image)
+#                                 and verifies them against PATCHPLAN_RELEASE_PUBKEY (gate, signing
+#                                 scope). Release approval additionally needs the full gate:
+#                                 digest-pinned FROM lines and native acceptance evidence.
+#
+# Base images (K-03): a release requires every external image to be pinned by its registry
+# digest (name:tag@sha256:<64 hex>); scripts/release-gate.py refuses anything else. To update a
+# base image, resolve the digest of the reviewed tag with
+#   docker buildx imagetools inspect node:26-bookworm-slim --format '{{json .Manifest.Digest}}'
+# replace the reference in one commit, rebuild twice (reproducible-build test) and record the
+# resolved digests in the server-image acceptance evidence. Never invent a digest.
+#
+# The only build argument that appears in an image reference is PATCHPLAN_PACKAGES. The gate
+# accepts it only with the allowlist below, and the build-args stage fails the build for any
+# other value, so a build argument cannot redirect a stage to an unpinned external image.
+# release-gate: arg PATCHPLAN_PACKAGES=build|prebuilt
+ARG PATCHPLAN_PACKAGES=build
+
+FROM python:3.12-slim AS build-args
+ARG PATCHPLAN_PACKAGES
+RUN case "$PATCHPLAN_PACKAGES" in build|prebuilt) mkdir -p /ok && echo "$PATCHPLAN_PACKAGES" > /ok/packages-mode ;; \
+      *) echo "PATCHPLAN_PACKAGES must be build or prebuilt" >&2; exit 1 ;; esac
+
+FROM node:26-bookworm-slim AS build
+WORKDIR /app
+COPY package*.json ./
+COPY public/ public/
+COPY worker/ worker/
+COPY scripts/build.mjs scripts/build.mjs
+RUN printf '%s\n' \
+    'Required for new installations and upgrades: set PATCHPLAN_TIMEZONE at container runtime.' \
+    'Use an IANA time zone. Set Europe/Stockholm to preserve schedules from versions that used Stockholm time.' \
+    && node scripts/build.mjs
+
+# Go: every module is vetted and tested separately (nested modules are not part of ./...).
+FROM golang:1.27.5-bookworm AS go-agent
+WORKDIR /src
+COPY package.json ./package.json
+COPY agents/go/ ./agents/go/
+COPY agents/windows/go/ ./agents/windows/go/
+COPY guard/ ./guard/
+COPY tools/release-sign/ ./tools/release-sign/
+RUN set -e; mkdir -p /out /tests; \
+    patchplan_version="$(sed -n 's/.*"linux"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' package.json)"; test -n "$patchplan_version"; \
+    for module in agents/go agents/windows/go guard tools/release-sign; do \
+      (cd "$module" && go vet ./... && go test -count=1 ./...); \
+    done; \
+    (cd agents/windows/go && GOOS=windows go vet ./...); \
+    (cd guard && GOOS=windows go vet ./...); \
+    cd agents/go; \
+    for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$patchplan_version" -o /out/patchplan-agent-linux-$arch .; done; \
+    cd ../windows/go; CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/patchplan-windows-inventory.exe .; \
+    cd /src/guard; for target in linux-amd64 linux-arm64 windows-amd64; do CGO_ENABLED=0 GOOS=${target%-*} GOARCH=${target#*-} go build -trimpath -o /out/guard-$target .; done; \
+    go version > /tests/go.passed
+
+# Node test suite (server, scheduler, network boundary, login limits, packages).
+FROM build AS test-node
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY *.mjs ./
+COPY drizzle/ drizzle/
+COPY integrations/ integrations/
+COPY packaging/ packaging/
+COPY agents/ agents/
+COPY guard/main.go guard/main.go
+COPY scripts/ scripts/
+# frontend-safety.test.mjs checks that the compose image tag follows the server version.
+COPY compose.yaml compose.yaml
+RUN mkdir -p /tests && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs > /tests/node.log 2>&1 \
+    || { cat /tests/node.log; exit 1; }; tail -n 9 /tests/node.log > /tests/node.passed
+
+# Python suites: release verification (RFC 8032, Go/OpenSSL cross-checks), packaging, launcher,
+# enrollment, Guard policy, shared sources, PowerShell structure and two clean builds. The chroot
+# installation test needs user namespaces and runs in CI (Linux job), not inside docker build.
+FROM golang:1.27.5-bookworm AS test-python
+RUN apt-get update && apt-get install -y --no-install-recommends python3 nodejs openssl && rm -rf /var/lib/apt/lists/*
+WORKDIR /repo
+COPY . .
+RUN set -e; mkdir -p /tests; \
+    for t in release-verify release-gate home-build home-online home-enrollment local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy; do \
+      python3 -I scripts/$t.test.py >> /tests/python.log 2>&1 || { cat /tests/python.log; exit 1; }; \
+    done; \
+    python3 -I scripts/check-shared-sources.py >> /tests/python.log; \
+    python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1 >> /tests/python.log; \
+    cp /tests/python.log /tests/python.passed
+
+FROM python:3.12-slim AS packages-build
+WORKDIR /work
+COPY --from=go-agent /out/ /bin-home/
+COPY package.json .
+COPY packaging/ packaging/
+COPY agents/ agents/
+COPY guard/main.go guard/main.go
+RUN python3 packaging/build.py /work /bin-home /packages && chmod -R a-w /packages
+
+FROM python:3.12-slim AS packages-prebuilt
+ARG PATCHPLAN_RELEASE_PUBKEY
+WORKDIR /work
+# The gate's signing scope needs exactly these files: the verifier, the gate, package.json
+# (component versions of every package, K-10) and the packages. It never sees a private key.
+COPY packaging/release_verify.py packaging/release_verify.py
+COPY scripts/release-gate.py scripts/release-gate.py
+COPY package.json package.json
+COPY release-packages/ /packages/
+RUN test -n "$PATCHPLAN_RELEASE_PUBKEY" && python3 -I scripts/release-gate.py /packages --pubkey "$PATCHPLAN_RELEASE_PUBKEY" --scope signing \
+    && chmod -R a-w /packages
+
+FROM packages-${PATCHPLAN_PACKAGES} AS packages
+
+FROM ghcr.io/aquasecurity/trivy:0.77.0 AS trivy
+
+FROM node:26-bookworm-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+COPY LICENSE /app/LICENSE
+COPY licenses/trivy/ /app/licenses/trivy/
+COPY --from=trivy /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/patchplan-trivy-ca.pem
+ENV SSL_CERT_FILE=/etc/ssl/certs/patchplan-trivy-ca.pem
+COPY package*.json ./
+COPY --from=build /app/dist/server/index.js dist/server/index.js
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY integrations/sbom.mjs ./integrations/sbom.mjs
+COPY home-https.mjs network-boundary.mjs healthcheck.mjs home-packages.mjs integration-export.mjs operations.mjs backup.mjs timezone.mjs server-lock.mjs server.mjs schedule.mjs vulnerabilities.mjs trivy-central.mjs windows-central.mjs inventory.mjs patch-management.mjs package-inventory.mjs reports.mjs report-pdf.mjs demo.mjs home-access.mjs home-login.mjs ./
+COPY agents/windows/Transport.ps1 agents/windows/Transport.ps1
+COPY packaging/release-contents.json packaging/release-contents.json
+COPY --from=build-args /ok/packages-mode /usr/share/patchplan-home/tests/packages-mode
+COPY --from=packages /packages/ /app/home-packages/
+COPY scripts/export-server-policy.mjs scripts/image-integrity.mjs scripts/
+COPY --from=build /app/public/model.js public/model.js
+COPY drizzle/*.sql drizzle/
+# Evidence that every suite ran for this image (the build fails if one fails).
+COPY --from=go-agent /tests/go.passed /usr/share/patchplan-home/tests/go.passed
+COPY --from=test-node /tests/node.passed /usr/share/patchplan-home/tests/node.passed
+COPY --from=test-python /tests/python.passed /usr/share/patchplan-home/tests/python.passed
+RUN install -d -o node -g node -m 0750 /data && install -o node -g node -m 0640 /dev/null /data/.keep
+RUN install -d -o node -g node /exports /feedback
+RUN touch /app/.locked-image && node scripts/image-integrity.mjs seal && chmod -R a-w /app
+USER 1000:1000
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["node", "healthcheck.mjs"]
+CMD ["node", "scripts/image-integrity.mjs"]

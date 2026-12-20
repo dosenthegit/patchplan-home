@@ -1,0 +1,7 @@
+{
+ "description": "Official baseline Patchplan Home 3.2.3 (source archive). The digest is pinned here, in the repository, so a CI variable cannot change what counts as the baseline.",
+ "file": "patchplan-home-3.2.3.zip",
+ "sha256": "5e1ea256ae025b4fd272b9ea52a722ad503bda9cf4bc6e49b8314e63ee38b715",
+ "source": "Release owner's archive of the 3.2.3 source (handoff package source/patchplan-home-3.2.3.zip, verified against its SHA256SUMS). CI fetches it from the owner-controlled URL in the repository variable PATCHPLAN_HOME_323_ZIP_URL.",
+ "version": "3.2.3"
+}

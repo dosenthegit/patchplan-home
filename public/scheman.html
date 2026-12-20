@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scheduling · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/scheman.js?v=3.3.0"></script>
+</head>
+<body data-page="schedules">
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+        <div class="page-head"><div><h1>Scheduling</h1><p>Schedule patching, restarts and Trivy vulnerability scans. Track results for each host.</p></div><div class="actions">
+          <button type="button" class="button" id="refresh">Refresh</button>
+          <button type="button" class="button" id="clear-completed" hidden>Clear completed one-time schedules</button>
+          <button type="button" class="button primary" id="create" hidden>New schedule</button>
+        </div></div>
+        <p id="message" class="scheduler-message" role="status"></p>
+        <div id="schedule-content"><p>Loading schedules…</p></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="schedule-dialog" aria-labelledby="schedule-dialog-title"></dialog>
+</body>
+</html>

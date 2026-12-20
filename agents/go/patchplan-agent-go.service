@@ -1,0 +1,25 @@
+[Unit]
+Description=Patchplan Go Linux agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/python3 -I /etc/patchplan-home-agent/check-runtime.py
+ExecStart=/usr/local/lib/patchplan-home-agent-go/patchplan-agent
+# 3.3.0: package transactions no longer run in this unit. They run in a transient executor unit
+# (patchplan-home-exec-<job>.service, started with systemd-run) without ProtectKernelModules,
+# ProtectKernelTunables and ProtectControlGroups, which would make /usr/lib/modules inaccessible
+# and /proc/sys and /sys read-only for kernel/initramfs maintainer scripts (N-01). This unit only
+# polls, inventories and observes, so its hardening is kept. A cycle is bounded (inventory 10 min,
+# executor observation 10 min, delivery retries); stopping it never stops a running executor.
+TimeoutStartSec=1h
+UMask=0077
+NoNewPrivileges=yes
+ProtectKernelLogs=yes
+ReadOnlyPaths=/usr/local/lib/patchplan-home-agent-go /etc/patchplan-home-agent -/usr/local/libexec/patchplan-home-guard
+ReadOnlyPaths=-/etc/patchplan-home-guard/linux.json
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+PrivateTmp=yes

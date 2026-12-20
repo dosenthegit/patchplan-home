@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operations · Patchplan</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/navigation.js?v=3.3.0"></script>
+  <script type="module" src="/operations.js?v=3.3.0"></script>
+</head>
+<body data-page="operations">
+  <div class="shell">
+    <aside id="sidebar" aria-label="Main menu"></aside>
+    <div class="workspace">
+      <header id="topbar"></header>
+      <main id="content">
+  <div class="page-head"><div><h1>Operations</h1><p id="subtitle">Live agent health and patch deadlines</p></div>
+  <button class="button" id="refresh">Refresh</button></div>
+  <p id="notice" role="status"></p>
+  <div class="actions" id="tabs"></div><div class="actions" id="cards"></div>
+  <section class="panel inventory" id="ops"><div id="general" hidden></div>
+    <div id="health"><div class="filter-bar"><input id="term" type="search" placeholder="Host, team, system or status" aria-label="Filter health">
+      <select id="scope" aria-label="Health status"><option value="">All channels</option><option>Healthy</option><option>Needs attention</option><option>Failed</option><option>Not reporting</option><option>Overdue</option><option>Offline</option><option>Restart required</option><option>Incomplete</option><option>Limited inventory</option></select><select id="team" aria-label="Team"><option value="">All teams</option></select><select id="system" aria-label="System"><option value="">All systems</option></select><span id="count"></span></div>
+      <div id="rows"></div></div>
+    <form id="smtp-standalone" hidden></form><form id="policy" hidden></form>
+  </section>
+</main></div></div></body></html>

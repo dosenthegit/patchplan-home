@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+description="Patchplan Go Linux agent pilot"
+command="/usr/local/lib/patchplan-home-agent-go/patchplan-agent"
+command_args="--loop"
+command_background="yes"
+pidfile="/run/patchplan-home-agent-go.pid"
+output_log="/var/log/patchplan-home-agent-go.log"
+error_log="/var/log/patchplan-home-agent-go.log"
+umask="0077"
+# 3.3.0: package transactions run in a detached executor (own session). Never let OpenRC kill the
+# service cgroup on stop, which would interrupt a running apk transaction (H-10).
+rc_cgroup_cleanup="no"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    /usr/bin/python3 -I /etc/patchplan-home-agent/check-runtime.py || return 1
+    if [ -f /etc/patchplan-home-agent/native.json ] && [ -x /usr/local/sbin/patchplan-home-agent ]; then
+        /usr/local/sbin/patchplan-home-agent startup || ewarn "Local activation deferred"
+    fi
+    return 0
+}
