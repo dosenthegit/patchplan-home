@@ -2,6 +2,8 @@
 
 Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- CI follow-up K-16–K-18: install OpenSSL in the Node test stage, use an exact protected Windows ACL test fixture without changing production Guard policy, and disable Go dependency caching for modules without go.sum. Native verification remains pending.
+
 - Signed releases (P0-A): Ed25519-signed `release.json` in every package, a signed release index and a trust sheet published outside the server. Launchers embed the public key and verifier; the package re-verifies itself. Local trust store, key rotation verified by Guard, no unsigned fallback. Unsigned development builds cannot be installed.
 - Local maintenance (P0-A): `patchplan-home-maint` (Linux) and `Maint-Windows.ps1` for status, repair, transactional upgrade, rollback, verify, uninstall, holds and trust work offline. The server can no longer trigger agent changes.
 - Job integrity (P0-B/C): package operations are never killed by a deadline; journal schema 2 records whether a mutation may have started. Unknown outcomes, unreadable journals and interrupted upgrades place a local hold that only a local administrator can release. Late reports are kept as evidence only. Delivery errors are classified (4xx archived with diagnostics, 401/403 kept, 408/429/5xx retried). New boot identity on Windows.

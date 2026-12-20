@@ -1,38 +1,43 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"testing"
 )
 
-// Requires a Windows test account able to assign Administrators ownership.
+// Set an exact protected DACL rather than editing the runner's existing ACL.
+// icacls /grant:r replaces only the named trustees, not other explicit ACEs.
 func TestPrivateWindowsACL(t *testing.T) {
 	if err := exec.Command("fltmc.exe").Run(); err != nil {
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatalf("CI requires an elevated Windows ACL test: %v", err)
+		}
 		t.Skip("elevated Windows test required")
 	}
 	path := t.TempDir()
-	run := func(args ...string) error {
-		return exec.Command("icacls.exe", append([]string{path}, args...)...).Run()
+	set := func(sddl string) {
+		t.Helper()
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference = 'Stop'; $acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetSecurityDescriptorSddlForm($env:PP_TEST_SDDL); Set-Acl -LiteralPath $env:PP_TEST_PATH -AclObject $acl`)
+		cmd.Env = append(os.Environ(), "PP_TEST_PATH="+path, "PP_TEST_SDDL="+sddl)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("setting exact ACL: %v: %s", err, out)
+		}
 	}
-	if err := run("/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"); err != nil {
-		t.Skipf("elevated Windows test required: %v", err)
+	check := func(want bool) {
+		t.Helper()
+		if got := privateACL(path); got != want {
+			out, _ := exec.Command("icacls.exe", path).CombinedOutput()
+			t.Fatalf("privateACL = %v, want %v; ACL: %s", got, want, out)
+		}
 	}
-	if err := run("/setowner", "*S-1-5-32-544"); err != nil {
-		t.Skipf("elevated Windows test required: %v", err)
-	}
-	if !privateACL(path) {
-		t.Fatal("private administrators/SYSTEM ACL rejected")
-	}
-	if err := run("/grant:r", "*S-1-1-0:(OI)(CI)R"); err != nil {
-		t.Fatal(err)
-	}
-	if privateACL(path) {
-		t.Fatal("Everyone read access accepted")
-	}
-	if err := run("/remove:g", "*S-1-1-0"); err != nil {
-		t.Fatal(err)
-	}
-	if !privateACL(path) {
-		t.Fatal("private ACL not restored")
-	}
+	const private = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	set(private)
+	check(true)
+	set(private + "(A;OICI;FR;;;WD)")
+	check(false)
+	set(private + "(A;OICIIO;FR;;;BU)")
+	check(false)
+	set(private)
+	check(true)
 }

@@ -14,7 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version: '1.27.5'}
+        # These dependency-free modules have no go.sum; disable the default cache.
+        with: {go-version: '1.27.5', cache: false}
       - uses: actions/setup-node@v4
         with: {node-version: '26'}
       - uses: actions/setup-python@v5
@@ -53,7 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version: '1.27.5'}
+        # These dependency-free modules have no go.sum; disable the default cache.
+        with: {go-version: '1.27.5', cache: false}
       - uses: actions/setup-node@v4
         with: {node-version: '26'}
       - name: Migration from the pinned 3.2.3 baseline (chroot, fixture Guard/runtime)
@@ -67,7 +69,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version: '1.27.5'}
+        # These dependency-free modules have no go.sum; disable the default cache.
+        with: {go-version: '1.27.5', cache: false}
       - name: Go on Windows (native)
         shell: pwsh
         run: |
