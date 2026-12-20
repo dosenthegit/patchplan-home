@@ -7,6 +7,7 @@ import json
 import os
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,68 @@ def check_go_stage_layout(work):
     print('PASS (simulation): Go stage contains the actual Python verifier, loadable from the Guard test directory')
 
 
+def check_package_permissions(work, good, pubkey):
+    # K-27: preserve the RC1 input mode through simulated COPY, exercise the
+    # common Dockerfile stage for both modes, and inspect its exact file modes.
+    good.chmod(0o700)
+    for p in good.iterdir():
+        p.chmod(0o600)
+    for mode in ('prebuilt', 'build'):
+        stage_work = work / ('permissions-' + mode)
+        args = ['--target', 'packages', '--work', str(stage_work), '--build-arg', 'PATCHPLAN_PACKAGES=' + mode]
+        if mode == 'prebuilt':
+            args += ['--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + pubkey, '--add-context', f'{good}=release-packages']
+        r = subprocess.run(SIM + args, capture_output=True, text=True, umask=0o077)
+        assert r.returncode == 0, r.stdout + r.stderr
+        before = stage_work / ('stage-packages-' + mode) / 'packages'
+        after = stage_work / 'stage-packages/packages'
+        try:
+            assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in before.iterdir()), 'RC1 mode was not reproduced'
+            assert stat.S_IMODE(after.stat().st_mode) == 0o555
+            assert set(p.name for p in after.iterdir()) == set(p.name for p in before.iterdir())
+            for p in after.iterdir():
+                assert p.is_file() and not p.is_symlink() and stat.S_IMODE(p.stat().st_mode) == 0o444, p
+                assert p.read_bytes() == (before / p.name).read_bytes(), 'package bytes changed'
+        finally:
+            # The simulator runs as a host user and must be able to remove the
+            # test tree. This has no effect on the actual Docker image.
+            after.chmod(0o700)
+        print('PASS (simulation): ' + mode + ' input files 0600 -> public files 0444 and directory 0555; bytes unchanged')
+
+    # Reconstruct the original RC1 mistake to show that the tested input
+    # really does produce 0400 rather than the required 0444.
+    broken = work / 'Dockerfile.old-permissions'
+    text = (ROOT / 'Dockerfile').read_text()
+    old = 'find /packages -type f -exec chmod 0444 {} + && chmod 0555 /packages'
+    assert old in text
+    broken.write_text(text.replace(old, 'chmod -R a-w /packages'))
+    bad_work = work / 'old-permissions'
+    code, out = sim('--target', 'packages', '--work', bad_work, '--build-arg', 'PATCHPLAN_PACKAGES=prebuilt',
+                    '--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + pubkey, '--add-context',
+                    f'{good}=release-packages', dockerfile=broken)
+    assert code == 0, out
+    bad = bad_work / 'stage-packages/packages'
+    try:
+        assert all(stat.S_IMODE(p.stat().st_mode) == 0o400 for p in bad.iterdir())
+    finally:
+        bad.chmod(0o700)
+    print('PASS (negative simulation): old write-bit-only command reproduces unreadable root-owned file modes')
+
+    # The signing scope checks contents; the final normalization must also
+    # reject a metadata symlink, even when its target has the expected bytes.
+    linked = work / 'linked'
+    shutil.copytree(good, linked)
+    trust = linked / 'RELEASE-TRUST.txt'
+    outside = work / 'trust-copy.txt'
+    outside.write_bytes(trust.read_bytes())
+    trust.unlink()
+    trust.symlink_to(outside)
+    code, out = sim('--target', 'packages', '--build-arg', 'PATCHPLAN_PACKAGES=prebuilt',
+                    '--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + pubkey, '--add-context', f'{linked}=release-packages')
+    assert code == 1 and 'stage packages: RUN failed' in out, out
+    print('PASS (negative simulation): package normalization refuses a metadata symlink')
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix='docker-sim-test-', dir=os.path.expanduser('~')))
     try:
@@ -61,6 +124,7 @@ def main():
         rel = T['Release'](work)
         good = rel.signed(work / 'good')
         owner, attacker = rel.keys['owner'], rel.keys['attacker']
+        check_package_permissions(work, good, owner)
 
         # K-10: the signed-package stage has every file the gate needs and verifies the packages.
         code, out = prebuilt(work, good, owner)

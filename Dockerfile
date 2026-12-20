@@ -105,7 +105,7 @@ COPY package.json .
 COPY packaging/ packaging/
 COPY agents/ agents/
 COPY guard/main.go guard/main.go
-RUN python3 packaging/build.py /work /bin-home /packages && chmod -R a-w /packages
+RUN python3 packaging/build.py /work /bin-home /packages
 
 FROM python:3.12-slim AS packages-prebuilt
 ARG PATCHPLAN_RELEASE_PUBKEY
@@ -116,10 +116,15 @@ COPY packaging/release_verify.py packaging/release_verify.py
 COPY scripts/release-gate.py scripts/release-gate.py
 COPY package.json package.json
 COPY release-packages/ /packages/
-RUN test -n "$PATCHPLAN_RELEASE_PUBKEY" && python3 -I scripts/release-gate.py /packages --pubkey "$PATCHPLAN_RELEASE_PUBKEY" --scope signing \
-    && chmod -R a-w /packages
+RUN test -n "$PATCHPLAN_RELEASE_PUBKEY" && python3 -I scripts/release-gate.py /packages --pubkey "$PATCHPLAN_RELEASE_PUBKEY" --scope signing
 
 FROM packages-${PATCHPLAN_PACKAGES} AS packages
+# K-27: this directory contains only public distribution artifacts, never signing keys.
+# A release builder may use umask 077. Removing write bits alone would leave root-owned
+# 0400 files that UID 1000 cannot read. Normalize both modes after building/verifying.
+# Refuse non-regular entries instead of following links or changing permissions elsewhere.
+RUN unexpected="$(find /packages -mindepth 1 ! -type f -print)" && test -z "$unexpected" \
+    && find /packages -type f -exec chmod 0444 {} + && chmod 0555 /packages
 
 FROM ghcr.io/aquasecurity/trivy:0.77.0 AS trivy
 
@@ -139,7 +144,7 @@ COPY home-https.mjs network-boundary.mjs healthcheck.mjs home-packages.mjs integ
 COPY agents/windows/Transport.ps1 agents/windows/Transport.ps1
 COPY packaging/release-contents.json packaging/release-contents.json
 COPY --from=build-args /ok/packages-mode /usr/share/patchplan-home/tests/packages-mode
-COPY --from=packages /packages/ /app/home-packages/
+COPY --from=packages --chown=0:0 /packages/ /app/home-packages/
 COPY scripts/export-server-policy.mjs scripts/image-integrity.mjs scripts/
 COPY --from=build /app/public/model.js public/model.js
 COPY drizzle/*.sql drizzle/
@@ -151,6 +156,8 @@ RUN install -d -o node -g node -m 0750 /data && install -o node -g node -m 0640 
 RUN install -d -o node -g node /exports /feedback
 RUN touch /app/.locked-image && node scripts/image-integrity.mjs seal && chmod -R a-w /app
 USER 1000:1000
+# Verify the sealed app as the real runtime identity, not only as the build's root user.
+RUN node --input-type=module -e "import {check} from './scripts/image-integrity.mjs'; check('/app')"
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["node", "healthcheck.mjs"]

@@ -122,6 +122,14 @@ python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" -
 
 The trust model and evidence format are described in [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), and the tests in `ACCEPTANCE-TEST-PLAN.md`. The gate currently rejects 3.3.0 (NOT RELEASE-APPROVED).
 
+**K27 (RC2):** mandatory CI starts the final development and signed prebuilt
+test images with the normal entrypoint, non-root UID and hardened runtime
+settings. The signed regression uses an ephemeral CI key and restrictive
+prebuilt file permissions; it is not a release image. The separate manual
+RC2 lab workflow requires successful CI for its exact main commit, uses only
+the existing lab key and verifies health before exporting the image. See
+[Synology RC2 lab continuation](docs/RC2-SYNOLOGY-LAB.md).
+
 `release-packages/` contains the packages, `RELEASE-INDEX.json` with `.sig`, `RELEASE-STATUS` (`SIGNED`), `RELEASE-TRUST.txt`, `SHA256SUMS` and `INSTALL-SHA256SUMS`. **Publish `RELEASE-TRUST.txt` through a channel not controlled by the Home server**, such as another website or a signed message. It contains the key ID, public key and SHA-256 of every launcher and package.
 
 ## Install an agent (normal workflow)

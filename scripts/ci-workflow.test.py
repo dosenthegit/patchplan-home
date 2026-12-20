@@ -128,11 +128,46 @@ def main():
     for suite in ('ci-migration', 'ci-workflow', 'docker-build-sim', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite
     assert re.search(r"Get-ChildItem scripts -Filter '\*\.test\.ps1'", jobs['windows']), 'Windows job must run every PowerShell test'
-    # K-13: the CI image is a development build; its metadata is kept, and CI never builds or pushes a release image.
-    assert 'docker buildx build --load --metadata-file dev-image-metadata.json' in linux and 'name: dev-image-metadata' in linux, 'CI image metadata is not kept'
-    for forbidden in ('PATCHPLAN_PACKAGES=prebuilt', '--push', 'docker push', 'docker login'):
-        assert forbidden not in wf, 'CI must not build or publish a release image: ' + forbidden
-    print('PASS (static): no failure masking; release-readiness needs ' + ', '.join(sorted(needs)) + '; migration and simulation suites are mandatory; CI image is a development build with kept metadata')
+    # K-13/K-27: CI builds both modes, but its signed image is a throwaway
+    # regression build only. Neither CI image is a release image or published.
+    assert 'docker buildx build --load --metadata-file dev-image-metadata.json' in linux and 'name: dev-image-metadata' in linux
+    dev_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci build'
+    signed_build = 'bash scripts/build-lab-image.sh ci'
+    signed_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt'
+    for command in (dev_smoke, signed_build, signed_smoke):
+        assert linux.count('run: ' + command) == 1, command
+    assert linux.index(dev_smoke) < linux.index(signed_build) < linux.index(signed_smoke)
+    assert 'name: signed-test-image-metadata' in linux and 'path: signed-test-image-metadata.json' in linux
+    build_script = (ROOT / 'scripts/build-lab-image.sh').read_text()
+    smoke = (ROOT / 'scripts/image-runtime-smoke.sh').read_text()
+    for source in (wf, build_script, smoke):
+        for forbidden in ('--push', 'docker push', 'docker login', 'continue-on-error', '|| true'):
+            assert forbidden not in source, forbidden
+    assert 'secrets.' not in wf, 'mandatory CI must not receive repository signing secrets'
+    assert 'PATCHPLAN_PACKAGES=prebuilt' not in wf, 'mandatory CI must use the dedicated disposable-key build'
+    for required in ('set -euo pipefail', 'umask 077', 'ci) image=patchplan-home:ci-signed',
+                     'test -z "${LAB_KEY:-}"', '"$work/release-sign" keygen "$key"',
+                     '--target go-agent', 'docker cp "$container":/out', 'python3 packaging/build.py',
+                     '--scope signing', 'rm -f "$key"', '== 0o600', 'PATCHPLAN_PACKAGES=prebuilt'):
+        assert required in build_script, 'missing signed regression build boundary: ' + required
+    assert build_script.index('rm -f "$key"') < build_script.index('PATCHPLAN_PACKAGES=prebuilt')
+    for required in ('set -euo pipefail', 'docker run --detach --init --network none',
+                     '--read-only --cap-drop ALL --security-opt no-new-privileges:true',
+                     '--mount "type=volume,source=$volume,target=/data"', '1000:1000',
+                     'PATCHPLAN_TRUSTED_PROXIES=192.0.2.1/32',
+                     'test "$healthy" = true', 'node healthcheck.mjs', "assert.equal(process.getuid(), 1000)",
+                     'assert.equal(stat.uid, 0', 'directory ? 0o555 : 0o444',
+                     'constants.W_OK', "check('/app')", 'RELEASE-STATUS'):
+        assert required in smoke, 'missing runtime smoke boundary: ' + required
+    assert '--entrypoint' not in smoke and 'docker run --user' not in smoke
+    package_stage = dockerfile.split('FROM packages-${PATCHPLAN_PACKAGES} AS packages\n', 1)[1].split('\nFROM ', 1)[0]
+    assert 'find /packages -mindepth 1 ! -type f' in package_stage
+    assert 'find /packages -type f -exec chmod 0444 {} +' in package_stage
+    assert 'chmod 0555 /packages' in package_stage
+    assert 'COPY --from=packages --chown=0:0 /packages/ /app/home-packages/' in dockerfile
+    assert dockerfile.index('USER 1000:1000') < dockerfile.index("check('/app')")
+    print('PASS (static): no failure masking; all CI jobs are mandatory; both final image modes have mandatory non-root runtime checks and no publication')
+
 
 
 if __name__ == '__main__':
