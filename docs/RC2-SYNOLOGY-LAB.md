@@ -86,7 +86,7 @@ sudo docker compose -f compose.yaml -f compose.secrets.yaml exec -T workspace no
 ```
 
 Expected: zero exit status, container eventually `healthy`, no EACCES errors.
-Confirm HTTPS login through `https://patchplan.example.com` with the
+Confirm HTTPS login through the configured HTTPS origin (`PATCHPLAN_ORIGIN`) with the
 existing password. Verify from a separate LAN host that direct NAS port 8087
 access is blocked, including requests carrying forged proxy headers. Stop
 testing until isolated if it is reachable. Keep the existing HTTPS origin and

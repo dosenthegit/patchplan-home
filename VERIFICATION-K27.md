@@ -76,3 +76,11 @@ No new release approval or successful NAS start is asserted. Do not reuse
 RC1 image acceptance evidence for RC2. The full release gate still requires
 pinned base image digests, production signing, provenance, scans and native
 acceptance evidence for the exact release.
+
+## Public-source sanitization
+
+This archive supersedes the earlier K27 bundle. The Synology deployment
+instructions use the configured HTTPS origin rather than a personal lab
+hostname. The repository and history in this archive were reconstructed from
+the clean K26 input, not amended in the earlier K27 repository. Functional
+K27 code and test behavior are unchanged.
