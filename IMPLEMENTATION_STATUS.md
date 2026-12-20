@@ -2,6 +2,17 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## RC3 follow-up K32
+
+The migration job at commit `aa318264cfccb53a364348abef1d3c860937d2fe`
+failed because the maintenance integration fixture attempted to upgrade
+from package 3.2.1 to package 3.2.1. The strict rejection was correct.
+K32 derives successor versions from the installed fixture and exercises
+same-version and signed-downgrade rejection. See [VERIFICATION-K32.md](VERIFICATION-K32.md).
+The pinned 3.2.3 migration runner passed locally with the corrected test;
+new GitHub CI and native acceptance remain required. No production code,
+package version, signing rules or security boundary changed.
+
 ## RC3 follow-up K28–K31
 
 See [VERIFICATION-K28-K31.md](VERIFICATION-K28-K31.md) for implementation,

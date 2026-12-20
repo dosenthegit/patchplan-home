@@ -5,7 +5,6 @@ Enrollment, the Go binary, Guard executable and service manager are fixtures.
 No host services or credentials are touched.
 """
 import hashlib
-RELEASE=__import__('json').loads((__import__('pathlib').Path(__file__).resolve().parents[1]/'package.json').read_text())['agentVersion']
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,22 @@ import sys
 import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1]
+RELEASE = json.loads((SOURCE/'package.json').read_text())['agentVersion']
+
+
+def next_fixture_version(version):
+    """Return a strictly newer test-only package version in the signed-release grammar."""
+    if not isinstance(version, str) or not re.fullmatch(r'(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})', version):
+        raise ValueError('Invalid fixture version')
+    parts = [int(p) for p in version.split('.')]
+    for index in (2, 1, 0):
+        if parts[index] < 99999:
+            parts[index] += 1
+            return '.'.join(map(str, parts))
+        parts[index] = 0
+    raise ValueError('No newer representable fixture version')
+
+
 def sha(b): return hashlib.sha256(b).hexdigest()
 
 def write(root, name, data, mode=0o600):
@@ -360,11 +375,16 @@ def maint_suite(work,root,binaries,fixture_agent,fixture_guard,source,signed_bui
     # Upgrade: write the real fixture binaries back (the previous-release branch replaces them).
     (binaries/('patchplan-agent-linux-'+arch)).write_bytes(fixture_agent)
     (binaries/('guard-linux-'+arch)).write_bytes(fixture_guard)
+    installed_release=json.loads((config/'manifest.json').read_bytes())['version']
+    assert installed_release==RELEASE
+    next_release=next_fixture_version(installed_release)
+    crash_release=next_fixture_version(next_release)
     nxt=work/'source-next'; shutil.copytree(source,nxt)
-    info=json.loads((nxt/'package.json').read_text()); info['agentVersion']='3.2.1'; (nxt/'package.json').write_text(json.dumps(info))
+    info=json.loads((nxt/'package.json').read_text()); info['agentVersion']=next_release; (nxt/'package.json').write_text(json.dumps(info))
     signed_build(nxt,work/'next',owner); signed_build(nxt,work/'evil',attacker)
-    zipname=f'patchplan-home-3.2.1-linux-{arch}.zip'
+    zipname=f'patchplan-home-{next_release}-linux-{arch}.zip'
     shutil.copy(work/'next'/zipname,root/'root/next.zip'); shutil.copy(work/'evil'/zipname,root/'root/evil.zip')
+    shutil.copy(work/'packages'/f'patchplan-home-{installed_release}-linux-{arch}.zip',root/'root/older.zip')
     before={p:p.read_bytes() for p in (config/'manifest.json',config/'runner.json',guard/'linux.json',
             root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent')}
     # A server that signs its own package with matching hashes is rejected; nothing runs.
@@ -377,9 +397,13 @@ def maint_suite(work,root,binaries,fixture_agent,fixture_guard,source,signed_bui
     assert all(p.read_bytes()==b for p,b in before.items())
     (root/'fail-guard').unlink()
     assert 'Local runtime upgraded' in maint('--confirm','UPGRADE','upgrade','--zip','/root/next.zip')
-    assert json.loads((config/'manifest.json').read_bytes())['version']=='3.2.1'
+    assert json.loads((config/'manifest.json').read_bytes())['version']==next_release
     assert (config/'runner.json').read_bytes()==before[config/'runner.json']
-    assert 'not newer than the installed release' in maint('--confirm','UPGRADE','upgrade','--zip','/root/next.zip',ok=False)
+    after={p:p.read_bytes() for p in before}
+    for path in ('/root/next.zip','/root/older.zip'):
+        assert 'not newer than the installed release' in maint('--confirm','UPGRADE','upgrade','--zip',path,ok=False)
+        assert all(p.read_bytes()==b for p,b in after.items())
+    print(f'PASS: fixture {installed_release} -> {next_release}; same-version and signed downgrade rejected without mutation')
     assert 'repair completed offline' in maint('repair')
     print('PASS: offline repair, maintenance file tampering, own-key server rejected, failed upgrade unchanged, signed upgrade, no downgrade')
     # H-11 rollback to the locally verified previous release, and only once.
@@ -388,7 +412,7 @@ def maint_suite(work,root,binaries,fixture_agent,fixture_guard,source,signed_bui
     blob=sorted(keep.glob('*.bin'))[0]; original_blob=blob.read_bytes()
     blob.write_bytes(original_blob+b'x')
     assert 'backup file changed' in maint('--confirm','ROLLBACK','rollback',ok=False)
-    assert json.loads((config/'manifest.json').read_bytes())['version']=='3.2.1'
+    assert json.loads((config/'manifest.json').read_bytes())['version']==next_release
     blob.write_bytes(original_blob)
     assert 'Rollback completed' in maint('--confirm','ROLLBACK','rollback')
     assert json.loads((config/'manifest.json').read_bytes())['version']==RELEASE
@@ -400,18 +424,21 @@ def maint_suite(work,root,binaries,fixture_agent,fixture_guard,source,signed_bui
 import json,runpy,sys
 U=runpy.run_path('/usr/local/lib/patchplan-home-maint/upgrade-linux.py')
 paths=[U['RUNTIME'],U['C']/'manifest.json']
-backup=U['write_backup'](paths,{'from':{'version':'3.2.1','pin':'x'},'to':{'version':'9.9.9','pin':'y'},'operation':'upgrade'})
-U['atomic'](U['MARKER'],json.dumps({'schema':1,'phase':'replacing','backup':str(backup),'from':{'version':'3.2.1'},'to':{'version':'9.9.9'}}).encode(),0o600)
+previous, following = sys.argv[1:]
+assert json.loads(paths[1].read_bytes())['version']==previous
+backup=U['write_backup'](paths,{'from':{'version':previous,'pin':'x'},'to':{'version':following,'pin':'y'},'operation':'upgrade'})
+U['atomic'](U['MARKER'],json.dumps({'schema':1,'phase':'replacing','backup':str(backup),'from':{'version':previous},'to':{'version':following}}).encode(),0o600)
 U['RUNTIME'].write_bytes(b'half-written')
 '''
     runtime=root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent'; good_runtime=runtime.read_bytes()
-    result=subprocess.run(['/usr/sbin/chroot',str(root),'/usr/bin/python3','-I','-c',crash],capture_output=True,text=True,timeout=60,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'})
+    result=subprocess.run(['/usr/sbin/chroot',str(root),'/usr/bin/python3','-I','-c',crash,next_release,crash_release],capture_output=True,text=True,timeout=60,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'})
     assert result.returncode==0,result.stderr
     assert (state/'upgrade.json').exists() and runtime.read_bytes()!=good_runtime
     assert 'needs local recovery' in maint('--confirm','UPGRADE','upgrade','--zip','/root/next.zip',ok=False)
     out=maint('repair')
     assert 'rolled back to the backed-up release' in out and 'repair completed offline' in out
     assert not (state/'upgrade.json').exists() and runtime.read_bytes()==good_runtime
+    assert json.loads((config/'manifest.json').read_bytes())['version']==next_release
     print('PASS: locally verified rollback (tampered backup refused, one step only), crash during upgrade recovered by offline repair')
     # Offline removal: an active mutation blocks it; an idle journal is retained as evidence.
     write(root,'var/lib/patchplan-home-agent/pending.json','{"id":"x","phase":"claiming"}')

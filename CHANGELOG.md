@@ -2,6 +2,7 @@
 
 Server 3.3.0, package release 3.2.1, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- RC3 (K32): derive strictly newer signed maintenance-test package versions from the installed fixture, use matching crash-recovery metadata, and verify that same-version upgrades and signed downgrades remain rejected. No production code, package version or release gate changes.
 - RC3 (K28): accept JSON API revision 1 as Int32 or Int64 in the Windows release verifier; retain strict rejection of incompatible/non-integer types, signature and file checks.
 - RC3 (K29): report completed local uninstallation over HTTPS using the retiring channel credential; revoke that credential, preserve host and job history, cancel queued work and keep unresolved jobs unknown. Offline removal remains supported.
 - RC3 (K30): isolated Linux, Windows and Guard policy matrices exercise local permission boundaries, malformed offers and replay without running package commands.

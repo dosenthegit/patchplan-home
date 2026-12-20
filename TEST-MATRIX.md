@@ -113,6 +113,18 @@ Chroot tests use fixture Guard and runtime. Real Guard and agent maintenance-che
 | K-13 | A8 (K-13 cases, recorder, CLI), A28 | PASS (synthetic fixtures) | Real buildx with provenance, registry and Trivy: BLOCKED; real metadata parsing unverified |
 | §6 build chain | A30, A31 | PASS (simulation) | A32 BLOCKED |
 
+## RC3 K32 follow-up
+
+| Check | Result | Scope |
+|---|---|---|
+| Original migration-323 artifact and pinned local reproduction | FAIL (expected reproduction) | Same-release upgrade denied |
+| Corrected migration-323 runner with exact pinned 3.2.3 archive | PASS (local chroot) | All migration, maintenance, rollback and recovery assertions |
+| Successor version regression / migration runner rejection matrix | PASS | Includes numeric rollover, invalid versions and exhausted version space |
+| Current candidate on GitHub | PENDING | Fresh CI run required; not release-approved |
+
+See [VERIFICATION-K32.md](VERIFICATION-K32.md) for the current results.
+Earlier entries below preserve their original historical test scope.
+
 ## PowerShell tests (available, not executed)
 
 | Test | Result | Reason |

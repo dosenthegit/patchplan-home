@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,35 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_fixture_versions():
+    # K32: exercise the exact helper used by the chroot suite and confirm its
+    # output is accepted by the release verifier's strict version grammar.
+    fixture = runpy.run_path(str(ROOT / 'scripts/home-setup-isolated.test.py'))
+    version_tuple = runpy.run_path(str(ROOT / 'packaging/release_verify.py'))['version_tuple']
+    next_version = fixture['next_fixture_version']
+    for current, expected in (
+        ('3.2.0', '3.2.1'), ('3.2.1', '3.2.2'), ('3.2.2', '3.2.3'),
+        ('4.12.99', '4.12.100'), ('4.12.99999', '4.13.0'),
+        ('4.99999.99999', '5.0.0'),
+    ):
+        assert next_version(current) == expected
+        assert version_tuple(current) < version_tuple(expected)
+    current = fixture['RELEASE']
+    following = next_version(current)
+    crash_target = next_version(following)
+    assert version_tuple(current) < version_tuple(following) < version_tuple(crash_target)
+    for invalid in ('03.2.1', '3.2', '3.2.1-rc1', '3.2.100000', '99999.99999.99999', None):
+        try:
+            next_version(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Invalid or exhausted fixture version accepted')
+    print('PASS: K32 maintenance fixtures derive strictly increasing valid versions from the current package')
+
+
 def main():
+    check_fixture_versions()
     work = Path(tempfile.mkdtemp(prefix='ci-migration-'))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as z:
