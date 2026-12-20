@@ -207,7 +207,7 @@ function Test-PatchplanRelease {
     if ($m.schema -cne 'patchplan-home-release-v2' -or $m.product -cne 'patchplan-home' -or $m.edition -cne 'home') { throw 'Not a Patchplan Home release.' }
     if ($m.platform -cnotin 'linux','windows' -or $m.arch -cnotin 'amd64','arm64' -or $m.target -cne ($m.platform + '-' + $m.arch) -or -not (Test-PPVersion $m.version)) { throw 'Invalid release target or version.' }
     Assert-PPNames $m.components @('agent','guard','api') 'components'
-    if (-not (Test-PPVersion $m.components.agent) -or -not (Test-PPVersion $m.components.guard) -or $m.components.api -isnot [int] -or $m.components.api -ne 1) { throw 'Invalid release components.' }
+    if (-not (Test-PPVersion $m.components.agent) -or -not (Test-PPVersion $m.components.guard) -or ($m.components.api -isnot [int] -and $m.components.api -isnot [long]) -or $m.components.api -ne 1) { throw 'Invalid release components.' }
     if ($m.keyId -cnotmatch '^[a-f0-9]{16}\z' -or $m.files -isnot [array] -or $m.files.Count -lt 1 -or $m.files.Count -gt 64) { throw 'Invalid release key or file list.' }
     $listed = @{}
     $previous = ''

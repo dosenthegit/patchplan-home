@@ -1557,3 +1557,59 @@ test('saved Windows Guard rejection ends running state and repeated reports are 
  assert.equal(f.results(job.id)[0].state,'action');
  assert.equal(f.poll(token),null);
 });
+
+test('authenticated uninstall is channel-scoped, cancels offers, and cannot revoke a replacement', t=>{
+  const f=setup(t), token=f.register('one','windows-update'), winget=f.register('one','winget');
+  const other=f.register('two','windows-update');
+  f.inventory(token); f.inventory(winget); f.inventory(other);
+  f.plan('reboot',['one','two']); f.advance(minute);
+  const old=f.poll(token);
+  const receipt=(credential,channel='windows-update',secure=true,method='POST',extra={})=>
+    f.schedule.api('/api/runner/uninstall',method,{channel,...extra},'Bearer '+credential,new URLSearchParams(),'',secure);
+  assert.throws(()=>receipt(token,'windows-update',false),e=>e.status===403);
+  assert.throws(()=>receipt(token,'winget'),e=>e.status===401);
+  assert.throws(()=>receipt(token,'windows-update',true,'GET'),e=>e.status===405);
+  assert.throws(()=>receipt(token,'windows-update',true,'POST',{host:'two'}),/Invalid removal receipt/);
+  assert.deepEqual(receipt(token),{ok:true});
+  assert.equal(f.results(old.id).find(r=>r.host==='one').state,'cancelled');
+  assert.equal(f.results(old.id).find(r=>r.host==='two').state,'waiting');
+  assert.throws(()=>f.poll(token),/Invalid agent credentials/);
+  assert.throws(()=>receipt(token),e=>e.status===401);
+  assert.equal(f.api('schedule/agents').uninstalled.find(r=>r.host==='one').channel,'windows-update');
+  assert.equal(f.api('schedule/rollout').statuses.find(r=>r.host==='one').state,'Uninstalled');
+  assert.ok(f.api('schedule/agents').runners.some(r=>r.host==='one'&&r.channel==='winget'));
+  assert.ok(f.api('schedule/host-activity',null,null,{host:'one'}).events.some(e=>e.kind==='uninstalled'));
+  f.inventory(winget);
+  const replacement=f.register('one','windows-update');
+  assert.throws(()=>receipt(token),e=>e.status===401);
+  assert.deepEqual(f.api('schedule/agents').uninstalled,[]);
+  f.inventory(replacement);
+  assert.notEqual(f.api('schedule/rollout').statuses.find(r=>r.host==='one').state,'Uninstalled');
+});
+
+test('uninstall does not resolve an unconfirmed job; replacement is inventory-capable but mutation remains blocked', t=>{
+  const f=setup(t), token=f.register('one','windows-update');
+  f.inventory(token);
+  f.plan('reboot'); f.advance(minute);
+  const job=f.poll(token); assert.equal(f.claim(token,job),true);
+  assert.deepEqual(f.schedule.api('/api/runner/uninstall','POST',{channel:'windows-update'},'Bearer '+token,new URLSearchParams(),'',true),{ok:true});
+  assert.equal(f.results(job.id)[0].state,'unknown');
+  const replacement=f.register('one','windows-update');
+  f.inventory(replacement);
+  f.plan('windows-update'); f.advance(minute);
+  assert.equal(f.poll(replacement),null);
+  assert.equal(f.results(job.id)[0].state,'unknown');
+});
+
+test('future queued work for an uninstalled channel is cancelled; absent contact alone is never uninstall evidence',t=>{
+  const f=setup(t), token=f.register('one','windows-update'), offline=f.register('two','windows-update');
+  f.inventory(token);f.inventory(offline);
+  f.schedule.api('/api/runner/uninstall','POST',{channel:'windows-update'},'Bearer '+token,new URLSearchParams(),'',true);
+  const plan=f.plan('reboot',['one','two']);f.advance(minute);
+  const run=f.api('schedule').runs.find(r=>r.plan_id===plan);
+  assert.equal(f.results(run.id).find(r=>r.host==='one').state,'cancelled');
+  assert.equal(f.results(run.id).find(r=>r.host==='two').state,'waiting');
+  f.advance(49*60*minute);
+  assert.equal(f.api('schedule/agents').uninstalled.some(r=>r.host==='two'),false);
+  assert.notEqual(f.api('schedule/rollout').statuses.find(r=>r.host==='two').state,'Uninstalled');
+});

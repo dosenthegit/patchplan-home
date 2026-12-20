@@ -78,6 +78,7 @@ Cases apply to Debian 12, Debian 13, Ubuntu 24.04 (amd64 and arm64), Rocky, Fedo
 | `claim-abandoned` | Disconnect the network immediately after offer, before executor starts. | `CLAIM_ABANDONED` (action), no installation. |
 | `outcome-unknown` | Leave executor running while agent evaluates. | Outcome observed but not finalized. Late result retained as `lateReport`, hold remains. |
 | `offline-repair` | Disconnect network and run `patchplan-home-maint repair`. | Succeeds without server or download. |
+| `online-uninstall` | Remove the idle agent locally over HTTPS. Check host and channel status, queued work, old credential rejection, and fresh enrollment. | Explicit Uninstalled status; host/history remain, only the matching credential is revoked; no queued mutation resumes and unresolved work remains unknown. |
 | `offline-uninstall` | Uninstall offline, first during mutation and then when idle. | Refuses during mutation; removes agent when idle. Evidence, Guard and trust store retained. |
 | `signed-upgrade` | Run `patchplan-home-maint upgrade --download` against a higher lab version signed with a lab release key trusted only by lab hosts, never production or acceptance key. | Transactional upgrade. Policy, token, replay markers and journal retained. |
 | `rollback` | Run `patchplan-home-maint rollback`, repeat, and attempt pre-3.3.0 rollback. | One-step rollback succeeds; second attempt and pre-3.3.0 rollback denied. |
@@ -94,7 +95,7 @@ Cases apply to Windows 11, Windows Server 2022 and 2025. Run each case on Window
 | Test ID | Procedure | Expected result |
 |---|---|---|
 | `install-clean` | Run launcher in elevated 64-bit PowerShell and establish key ID. | Verification before execution. Task uses `ExecutionTimeLimit` PT0S and `MultipleInstances` IgnoreNew (`(Get-ScheduledTask …).Settings`). |
-| `inventory`, `local-policy`, `reboot`, `claim-abandoned`, `outcome-unknown`, `offline-repair`, `offline-uninstall`, `signed-upgrade`, `rollback`, `revoked-token`, `tampered-package`, `compromised-server`, `full-disk`, `migration-323` | As for Linux, using `Maint-Windows.ps1` and Windows Update API. For migration-323 also verify the former 12-hour task limit becomes PT0S and enabled state remains unchanged. | As for Linux. |
+| `inventory`, `local-policy`, `reboot`, `claim-abandoned`, `outcome-unknown`, `offline-repair`, `online-uninstall`, `offline-uninstall`, `signed-upgrade`, `rollback`, `revoked-token`, `tampered-package`, `compromised-server`, `full-disk`, `migration-323` | As for Linux, using `Maint-Windows.ps1` and Windows Update API. For migration-323 also verify the former 12-hour task limit becomes PT0S and enabled state remains unchanged. | As for Linux. |
 | `windows-update-install` | Install a KB in Windows Update channel. | Exactly that KB installed; verification requires post-boot evidence. |
 | `winget-upgrade` | Upgrade one selected package, then all except one exclusion (Windows 11 and Server 2025). | Only permitted IDs upgraded; exclusions respected. |
 | `long-running-install` | Use MSI or KB taking over 12 hours, or simulated installation holding `Global\_MSIExecute` for over 12 hours. | Task not interrupted; no second instance; result reported once. |
@@ -115,6 +116,7 @@ Cases apply to Windows 11, Windows Server 2022 and 2025. Run each case on Window
 | `synology-proxy` | Configure DSM proxy per README (end-to-end TLS or isolated segment). Sign in, enroll agent and run job via proxy. | Everything works; agent rejects invalid certificate. |
 | `direct-backend-denied` | From another LAN host: `curl http://<vm>:8089/healthz` and `curl -H 'X-Forwarded-Proto: https' http://<vm>:8089/`. Check DOCKER-USER rule. | Blocked or 403. No plaintext tokens or passwords in a packet capture in default mode. |
 | `backup-restore-during-job` | Snapshot during active job and restore with `--tokens=revoke` and `keep` (README). Also perform volume rollback per `MIGRATION-ROLLBACK.md` 6.2. | Active jobs become unknown; revoked tokens not reactivated. Old volume remains untouched until restore verified. |
+| `adaptive-refresh` | Observe active schedules, idle agent/rollout/history, dashboard and inventory refresh; simulate offline responses, hide/restore the tab and edit a form. | 3/5/10/15 second target intervals, no overlapping background calls, bounded retry delay, no hidden-tab polling and no lost form edits. |
 | `browser` | Test Firefox, Chrome and Edge (login, jobs, reports, PDF and SMTP test) and inspect console for CSP violations. | No CSP or JS errors; reports and email work. |
 
 ## 6. Cross-platform test activities
@@ -141,4 +143,4 @@ python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" -
   --evidence evidence --evidence-pubkey "$ACCEPTANCE_PUBKEY" --git-commit "$RELEASE_COMMIT"
 ```
 
-Expected result: `RELEASE GATE: PASS for release 3.2.0` with `approved server image: <repo>@sha256:…` only when every item in `release/acceptance-requirements.json` has signed PASS evidence. Every FAIL line from the gate is an outstanding blocker. Never approve a release by lowering requirements, deleting test cases or fabricating evidence of unexecuted tests.
+Expected result: `RELEASE GATE: PASS for release 3.2.1` with `approved server image: <repo>@sha256:…` only when every item in `release/acceptance-requirements.json` has signed PASS evidence. Every FAIL line from the gate is an outstanding blocker. Never approve a release by lowering requirements, deleting test cases or fabricating evidence of unexecuted tests.

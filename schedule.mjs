@@ -251,7 +251,11 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
     id INTEGER PRIMARY KEY, host TEXT NOT NULL, channel TEXT NOT NULL,
     recorded INTEGER NOT NULL, kind TEXT NOT NULL, message TEXT NOT NULL
   );
-  CREATE INDEX IF NOT EXISTS host_agent_event_recent ON host_agent_event(host,id DESC)`);
+  CREATE INDEX IF NOT EXISTS host_agent_event_recent ON host_agent_event(host,id DESC);
+  CREATE TABLE IF NOT EXISTS agent_uninstalled (
+    host TEXT NOT NULL, channel TEXT NOT NULL, uninstalled_at INTEGER NOT NULL,
+    PRIMARY KEY(host,channel)
+  )`);
   function recordAgentEvent(runner, now, kind, message) {
     query('INSERT INTO host_agent_event(host,channel,recorded,kind,message) VALUES(?,?,?,?,?)')
       .run(runner.host,runner.channel,now,kind,text(message,1200));
@@ -358,6 +362,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
   function rolloutStatuses(now) {
     const scans = inventory.dashboard({rollout:true}).details;
     const runners = Map.groupBy(listRunners(),row=>row.host);
+    const removed = Map.groupBy(query(`SELECT u.host,u.channel FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),row=>row.host);
     const restarts = new Set(rebootRequiredHosts());
     const boots = new Map(query('SELECT host,boot FROM host_boot').all().map(row=>[row.host,row.boot]));
     const work = Map.groupBy(query(`SELECT q.host,q.state,q.finished,i.received AS inventory_received,
@@ -417,6 +422,8 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
         return status('Verification pending',reason+' Maintenance remains paused.',null,next);
       }
       if (active.some(row=>row.state==='running')) return status('Maintenance in progress','A maintenance job is running.');
+      if ((removed.get(scan.id)??[]).some(row=>row.channel===required))
+        return status('Uninstalled','The required agent reported completed local removal.',null,'Enroll a new agent locally');
       if (!agents.length) return status('Planned','No agent is registered.');
       if (restarts.has(scan.id)) return status('Restart required','The agent reported a pending restart.',null,'Schedule a restart');
       if (unresolved.some(row=>row.state==='failed')) return status('Failed','A maintenance job failed.');
@@ -444,7 +451,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
     (workspace.history ??= []).unshift({time:new Date(now).toISOString(),title:forced?'Host force-removed':'Host removed',detail:request.hostname});
     query('UPDATE rollout_workspace SET revision=revision+1,payload=? WHERE id=1').run(JSON.stringify(workspace));
     for(const channel of ['linux','windows-update','winget'])permissionCache.delete(permissionKey({host:request.host,channel}));
-    for (const table of ['ops_expected','ops_change','ops_baseline','schedule_runner','agent_identity','agent_enrollment','runner_inventory','host_boot','trivy_scan','offer_history','host_agent_event']) {
+    for (const table of ['ops_expected','ops_change','ops_baseline','schedule_runner','agent_identity','agent_enrollment','runner_inventory','host_boot','trivy_scan','offer_history','host_agent_event','agent_uninstalled']) {
       query('DELETE FROM '+table+' WHERE host=?').run(request.host);
     }
     const affected=query(`SELECT p.id,p.targets FROM schedule_plan p WHERE p.deleted=0
@@ -683,7 +690,11 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
           if (pilots.length) query('INSERT INTO pilot_gate VALUES(?,?)').run(run,'pending');
           const orderedTargets=[...targets.filter(target=>pilots.includes(target.id)),...targets.filter(target=>!pilots.includes(target.id))];
           for (const [targetOrder,target] of orderedTargets.entries()) {
-            insert.run(run,target.id,target.name,target.channel,pilotMissing?'action':deadline>now?'waiting':'missed',deadline>now&&!pilotMissing?null:now,targetOrder);
+            const uninstalled=!!query('SELECT 1 FROM agent_uninstalled WHERE host=? AND channel=?').get(target.id,target.channel);
+            const state=pilotMissing?'action':uninstalled?'cancelled':deadline>now?'waiting':'missed';
+            insert.run(run,target.id,target.name,target.channel,state,state==='waiting'?null:now,targetOrder);
+            if(uninstalled&&!pilotMissing) query('UPDATE schedule_result SET report=? WHERE run_id=? AND host=?')
+              .run(JSON.stringify({message:'Agent locally uninstalled; no maintenance dispatched.'}),run,target.id);
             if (pilots.includes(target.id)) query('INSERT INTO schedule_pilot VALUES(?,?)').run(run,target.id);
             if (pilotMissing) query("UPDATE schedule_result SET report=? WHERE run_id=? AND host=?").run(JSON.stringify({message:'Rollout paused because a pilot host is unavailable.'}),run,target.id);
           }
@@ -987,16 +998,60 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
       if (!entry || entry.channel!==channel || !hosts().some(h=>h.id===entry.host && (h.os==='Linux'?entry.channel==='linux':windows.includes(entry.channel))))
         throw new InputError('Enrollment code expired, was already used, or belongs to a different device.',401);
       if(removing(entry.host))throw new InputError('Host removal pending.',409);
-      if(blocking(entry.host))throw new InputError('Resolve running or unconfirmed maintenance before enrollment.',409);
+      const wasUninstalled=query('SELECT 1 FROM agent_uninstalled WHERE host=? AND channel=?').get(entry.host,entry.channel);
+      // A replacement may provide fresh inventory to resolve an old unknown result.
+      // Host-wide dispatch still blocks mutation until an administrator reconciles it.
+      if(blocking(entry.host) && (!wasUninstalled || query(`SELECT 1 FROM schedule_result
+        WHERE host=? AND (state='running' OR (state='unknown' AND channel<>?)) LIMIT 1`).get(entry.host,entry.channel)))
+        throw new InputError('Resolve running or unconfirmed maintenance before enrollment.',409);
       const token=randomBytes(32).toString('hex');
       query('DELETE FROM agent_enrollment WHERE host=? AND channel=?').run(entry.host,entry.channel);
       if (query('SELECT 1 FROM agent_identity WHERE host=? AND channel=?').get(entry.host,entry.channel))throw new InputError('Certificate binding required.',403);
       const runtime=entry.channel==='linux'?'python':'powershell';
       query(`INSERT INTO schedule_runner(host,channel,token_hash,last_seen,agent_runtime) VALUES(?,?,?,NULL,?)
         ON CONFLICT(host,channel) DO UPDATE SET token_hash=excluded.token_hash,last_seen=NULL,guard_version=NULL,agent_api=NULL,agent_version=NULL,release_check=NULL,local_controller=0,update_requested=NULL,agent_runtime=excluded.agent_runtime`).run(entry.host,entry.channel,digest(token),runtime);
+      if(wasUninstalled) {
+        cancelUninstalledWaiting(entry,now);
+        recordAgentEvent(entry,now,'enrolled','New local enrollment after removal.');
+      }
       query('DELETE FROM runner_inventory WHERE host=? AND channel=?').run(entry.host,entry.channel);
       permissionCache.delete(permissionKey(entry));
       return {token,host:entry.host,channel:entry.channel};
+    });
+  }
+
+  function cancelUninstalledWaiting(runner,now) {
+    query(`UPDATE schedule_result SET state='cancelled',finished=?,reservation=NULL,reservation_expires=NULL,report=?
+      WHERE host=? AND channel=? AND state='waiting'`)
+      .run(now,JSON.stringify({message:'Agent locally uninstalled; queued maintenance cancelled.'}),runner.host,runner.channel);
+  }
+
+  function acknowledgeUninstall(method,body,auth,secure,now) {
+    if(method!=='POST') throw new InputError('Method not allowed.',405);
+    if(!secure) throw new InputError('Agent runtime operations require HTTPS.',403);
+    requireValue(body && typeof body==='object' && !Array.isArray(body) &&
+      Object.keys(body).length===1 && ['linux','windows-update','winget'].includes(body.channel),'Invalid removal receipt.');
+    const token=/^Bearer ([a-f0-9]{64})$/.exec(auth??'')?.[1];
+    return transaction(()=>{
+      const runner=token && query('SELECT host,channel FROM schedule_runner WHERE token_hash=?').get(digest(token));
+      if(!runner || runner.channel!==body.channel ||
+        query('SELECT 1 FROM agent_identity WHERE host=? AND channel=?').get(runner.host,runner.channel))
+        throw new InputError('Invalid agent credentials.',401);
+      // Existing administrative host-removal protocol must not be bypassed.
+      if(removing(runner.host)) throw new InputError('Host removal pending; administrator review required.',409);
+      if(!hosts().some(h=>h.id===runner.host)) throw new InputError('Invalid agent credentials.',401);
+      cancelUninstalledWaiting(runner,now);
+      // Never assert success of a job that lost its reporting agent.
+      query(`UPDATE schedule_result SET state='unknown',finished=?,reservation=NULL,reservation_expires=NULL,report=?
+        WHERE host=? AND channel=? AND state='running'`)
+        .run(now,JSON.stringify({message:'Agent reported local removal before final job result. Local review required.'}),runner.host,runner.channel);
+      query('INSERT INTO agent_uninstalled(host,channel,uninstalled_at) VALUES(?,?,?) ON CONFLICT(host,channel) DO UPDATE SET uninstalled_at=excluded.uninstalled_at')
+        .run(runner.host,runner.channel,now);
+      query('DELETE FROM schedule_runner WHERE host=? AND channel=? AND token_hash=?').run(runner.host,runner.channel,digest(token));
+      // Leave any separately issued enrollment code intact: it is not the old runtime credential.
+      recordAgentEvent(runner,now,'uninstalled','Authenticated agent reported completed local removal. The runtime credential was revoked.');
+      permissionCache.delete(permissionKey(runner));
+      return {ok:true};
     });
   }
 
@@ -1009,6 +1064,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
   }
   function dispatch(path, method, body, auth, parameters, fingerprint = '', secure = false, principal, certificate) {
     const now = clock();
+    if (path === '/api/runner/uninstall') return acknowledgeUninstall(method,body,auth,secure,now);
     if (path === '/api/runner/enroll' && method === 'POST') return enroll(auth,fingerprint,now,body.channel,certificate);
     if (path === '/api/runner/poll' || path === '/api/runner/report' || path === '/api/runner/go-stage') {
       const token = /^Bearer ([a-f0-9]{64})$/.exec(auth ?? '')?.[1];
@@ -1078,7 +1134,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
         if(typeof body.tufReady==="boolean")signing?.recordTuf?.(runner.host,runner.channel,body.tufReady);
         query('UPDATE schedule_runner SET agent_version=?,guard_version=?,agent_api=?,last_seen=?,update_requested=NULL WHERE host=? AND channel=?')
           .run(body.agentVersion,typeof body.guardVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.guardVersion)?body.guardVersion:null,body.agentApi===1?1:null,now,runner.host,runner.channel);
-        if(body.agentVersion===agentRelease&&(body.signingMode==='enforced'||body.signingMode==='tuf'&&body.tufReady===true)){
+        if(body.agentVersion===(components?.[runner.channel==='linux'?'linux':'windows']??agentRelease)&&(body.signingMode==='enforced'||body.signingMode==='tuf'&&body.tufReady===true)){
           const since=signing?.needsScan?.(runner.host,runner.channel);
           if(since&&!blocking(runner.host)&&!removing(runner.host)){
             const old=query('SELECT received,scan_requested,scan_attempt,scan_error_at FROM runner_inventory WHERE host=? AND channel=?').get(runner.host,runner.channel);
@@ -1111,6 +1167,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
       }
       if (path.endsWith('/report')) return report(runner,body,now);
       const reply = poll(runner,now,body);
+      query('DELETE FROM agent_uninstalled WHERE host=? AND channel=?').run(runner.host,runner.channel);
       if(runner.migrationOnly)return reply;
       const scanCapability = centralTrivy ? body.trivyEvidence : body.trivyAvailable;
       if ((runner.channel==='linux' || centralTrivy && runner.channel==='windows-update') && typeof scanCapability==='boolean' && !reply.removal && !body.claim) {
@@ -1209,7 +1266,8 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
       if(!host) throw new InputError('Host not found.',404);
       const summary=inventory.hostSummary(key);
       const runners=query(`SELECT channel,last_seen FROM (${registeredRunners}) WHERE host=?`).all(key);
-      const ids=new Set([host.os==='Windows'?'windows-update':'linux',...runners.map(r=>r.channel)]);
+      const removed=query('SELECT channel,uninstalled_at FROM agent_uninstalled WHERE host=?').all(key);
+      const ids=new Set([host.os==='Windows'?'windows-update':'linux',...runners.map(r=>r.channel),...removed.map(r=>r.channel)]);
       const meta=query(`SELECT channel,received,payload->>'$.system' AS system,
         payload->>'$.installedPackages.state' AS coverage,
         json_array_length(payload,'$.installedPackages.rows') AS collected,
@@ -1220,7 +1278,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
         const runner=runners.find(r=>r.channel===id);
         const current=completeInventory(row,now);
         const limited=current && id==='winget' && m?.coverage==='partial' && m.collected>0 && m.collected===m.expected;
-        return {id,registered:!!runner,lastSeen:runner?.last_seen,received:row?.received,
+        return {id,registered:!!runner,uninstalledAt:!runner?removed.find(r=>r.channel===id)?.uninstalled_at:undefined,lastSeen:runner?.last_seen,received:row?.received,
           offers:current?row.total:null,status:!runner?'Missing':row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':
             row?.scan_error_at?'Failed':!current?'Needs verification':limited?'Limited inventory':m?.coverage==='partial'?'Incomplete':'Current'};
       });
@@ -1273,7 +1331,7 @@ export function scheduler(db, clock = Date.now, {enterprise = false, agentReleas
       const registrations = new Map(runners.filter(runner=>runner.channel==='linux').map(runner=>[runner.host,runner.last_seen]));
       const excluded = new Set(query('SELECT host FROM host_removal').all().map(row=>row.host));
       const scanners = new Map(trivy.list(hosts(),registrations,excluded,now).map(row=>[row.id,row]));
-      return {agentsAutoUpdate:false,agentRelease,components,runners:runners.map(row=>{
+      return {agentsAutoUpdate:false,agentRelease,components,uninstalled:query(`SELECT u.host,u.channel,u.uninstalled_at FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),runners:runners.map(row=>{
         const target=components?.[row.channel==='linux'?'linux':'windows']??agentRelease;
         const deployment=row.agent_version?generation(row.agent_version):'pending';
         const versionStatus=componentStatus(row.agent_version,target, deployment);

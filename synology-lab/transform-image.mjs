@@ -1,4 +1,4 @@
-// Apply the deliberately non-release Synology overlay to a COPY of the locked RC2 app.
+// Apply the deliberately non-release Synology overlay to a COPY of the locked RC3 app.
 // The standard Dockerfile and strict sources never import or execute this module.
 import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ export const warning = 'SYNOLOGY LAB - NOT RELEASE APPROVED';
 const banner = '<div role="alert" id="synology-lab-warning" style="position:sticky;top:0;z-index:2147483647;background:#8b230f;color:#fff;padding:12px;text-align:center;font:700 14px system-ui">'+warning+' — reduced kernel isolation. Isolated test devices only.</div>';
 const sha = data => createHash('sha256').update(data).digest('hex');
 function exact(text, old, replacement) {
-  assert.equal(text.split(old).length, 2, 'RC2 source anchor changed');
+  assert.equal(text.split(old).length, 2, 'Frozen security source anchor changed');
   return text.replace(old, replacement);
 }
 export function overlay(root) {

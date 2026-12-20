@@ -7,7 +7,7 @@ Applies only to Patchplan Home Edition.
 | Component | Version | Location |
 |---|---|---|
 | Server (container) | 3.3.0 | `package.json` `version` |
-| Agent packages (release) | 3.2.0 | `package.json` `agentVersion`, `release.json` |
+| Agent packages (release) | 3.2.1 | `package.json` `agentVersion`, `release.json` |
 | Linux agent (Go) | 3.2.0 | `components.linux` and binary (`--version`) |
 | Windows agent (Runner.ps1 + Go engine) | 3.2.0 | `components.windows` |
 | Local Guard | 3.2.0 | `components.guard`, `patchplan-guard version`. `build.py` checks `guard/main.go` matches |
@@ -18,6 +18,8 @@ Applies only to Patchplan Home Edition.
 | Release contents | `patchplan-home-release-contents-v1` | `packaging/release-contents.json`. Installed verifiers require minimum contents, permitting additions in future releases; the gate requires exact contents. |
 | Acceptance evidence | `patchplan-home-acceptance-evidence-v2` (requirements `patchplan-home-acceptance-requirements-v2`); v1 explicitly rejected and must be recorded again (K-13) | `release/acceptance-requirements.json`, `docs/RELEASE-ACCEPTANCE.md` |
 | Windows task | no execution limit (PT0S), IgnoreNew | Pre-3.3.0 tasks normalized during upgrade and repair. |
+
+The RC3 package version increments independently because the signed installer and uninstaller bytes changed. The actual runtime and Guard component versions remain 3.2.0.
 
 ## Server 3.3.0 with agents
 

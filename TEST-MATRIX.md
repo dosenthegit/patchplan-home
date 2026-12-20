@@ -4,6 +4,13 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## RC3 update
+
+The latest K28–K31 checks are documented in [VERIFICATION-K28-K31.md](VERIFICATION-K28-K31.md).
+The historical results below are not evidence of RC3 execution. Native
+Windows, Go, Docker and strict server acceptance remain mandatory.
+Online uninstall and adaptive refresh are added to the release gate matrix.
+
 ## Review environment
 
 | Item | Value |

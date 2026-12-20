@@ -1,14 +1,13 @@
-# Patchplan Home 3.3.0 RC2 — Synology Lab (NOT RELEASE APPROVED)
+# Patchplan Home 3.3.0 RC3 — Synology Lab (NOT RELEASE APPROVED)
 
 **For isolated functional acceptance tests only. Never expose this variant to
 the internet, use it for production endpoints, or present its test results as
 full server-security acceptance.**
 
-Frozen upstream RC2 source: `2ab338ca1000adf5d5e4a70c78cd3bda5630b066`.
-The original tracked files, Dockerfile, server security checks, agent/Guard
-sources, signing and release gate remain byte-for-byte unchanged. Only the
-files under this directory and the separate manually dispatched workflow
-are added. The standard image and standard RC2 tag are not replaced.
+RC3 introduces K28–K31 functional and test changes. The strict kernel boundary,
+login source and original final-image smoke remain identical to frozen RC2.
+The lab overlay remains separate from the standard Dockerfile and checks the
+frozen security-critical source hashes before applying its explicit exception.
 
 ## Exception and safeguards
 
@@ -24,7 +23,7 @@ The standard image ignores this setting and remains strict.
 
 The overlay re-seals only modified server code/HTML and a lab marker, then
 checks the seal at UID/GID 1000. All signed public packages are byte-identical
-to the freshly built strict RC2 image in the same workflow. Every browser
+to the freshly built strict RC3 image in the same workflow. Every browser
 page including login has a non-dismissible warning. Startup logs disclose
 the measured fields or their absence. The image has a distinct tag and
 labels, a separate local-only Dockerfile rejected by the existing release
@@ -35,15 +34,15 @@ deployment safeguards, not remotely enforced attestation.
 
 ## 1. GitHub (existing clean clone)
 
-Copy only `synology-lab/` and
-`.github/workflows/rc2-synology-lab.yml` from the ZIP into the existing clean
-checkout; retain its .git directory and local deployment files. Review and
-commit these additions via the normal protected-branch process. Do not copy
-a new Git history, force-push, or modify the frozen release tags.
+Apply the complete RC3 source ZIP to the existing clean checkout; retain its
+Git history and local deployment files. Review and commit tracked changes via
+the normal protected-branch process. Do not copy a new Git history, force-push,
+or modify frozen tags.
 
 After the mandatory CI job passes for the new main commit, open Actions →
-**RC2 Synology Lab (NOT RELEASE APPROVED)** → Run workflow → main. It checks
-that all production files still match the frozen commit, tests the overlay,
+**RC3 Synology Lab (NOT RELEASE APPROVED)** → Run workflow → main. It checks
+the RC3 package version and that the strict kernel boundary, login and smoke
+match the frozen commit, tests the overlay,
 proves the lab Dockerfile is rejected by the release gate, builds and smoke
 tests the strict signed base using the existing **lab-only** secret
 `RC1_LAB_RELEASE_KEY`, then derives and tests the lab image. The final image
@@ -51,7 +50,7 @@ smoke is performed in a no-network disposable container with seccomp explicitly
 disabled. The isolated test demonstrates strict rejection and lab acceptance
 on the runner; it is not proof of kernel compatibility on the NAS itself.
 
-Download artifact **patchplan-rc2-synology-lab-amd64-NOT-RELEASE-APPROVED**
+Download artifact **patchplan-rc3-synology-lab-amd64-NOT-RELEASE-APPROVED**
 only from the successful workflow. Check its source commit against the
 successful CI and workflow, and its RELEASE-TRUST.txt key against the previously
 retained lab public key. Do not upload the private signing key.
@@ -74,9 +73,9 @@ cd /volume1/docker/patchplan-rc1/synology-lab-artifact
 sha256sum -c SHA256SUMS
 cat SOURCE-COMMIT.txt
 cat NOT-RELEASE-APPROVED.txt
-sudo docker load -i patchplan-rc2-synology-lab.tar.gz
-test "$(sudo docker image inspect patchplan-home:3.3.0-rc2-synology-lab --format '{{.Id}}')" = "$(cat IMAGE-ID.txt)"
-sudo docker image inspect patchplan-home:3.3.0-rc2-synology-lab --format '{{index .Config.Labels "org.patchplan.release-approved"}}'
+sudo docker load -i patchplan-rc3-synology-lab.tar.gz
+test "$(sudo docker image inspect patchplan-home:3.3.0-rc3-synology-lab --format '{{.Id}}')" = "$(cat IMAGE-ID.txt)"
+sudo docker image inspect patchplan-home:3.3.0-rc3-synology-lab --format '{{index .Config.Labels "org.patchplan.release-approved"}}'
 ```
 
 All checksums must be OK, the image ID must match (stop on a mismatch), and
@@ -115,7 +114,7 @@ sudo docker compose -p patchplan-synology-lab \
   -f synology-lab-artifact/compose.synology-lab.yaml logs --tail 60 workspace
 ```
 
-Expected image: patchplan-home:3.3.0-rc2-synology-lab. Expected log: 
+Expected image: patchplan-home:3.3.0-rc3-synology-lab. Expected log:
 SYNOLOGY LAB - NOT RELEASE APPROVED and actual kernel status. Verify the
 container healthcheck and browser banner. Confirm the new /data volume
 is named for the dedicated Compose project before enrollment. An unsupported
@@ -129,7 +128,7 @@ or mount the Docker socket.
 Record this variant separately in the test tracker. Functional tests of
 agent enrollment, inventory, patching, reboot, job recovery, reporting and
 local Guard may run on dedicated test devices. Full server security and
-release acceptance still require the unmodified RC2 on a compliant host;
+release acceptance still require the unmodified RC3 on a compliant host;
 3.2.3 remains the stable baseline. Stop the lab project at the end of the
 test, before restoring any previously running deployment:
 
@@ -140,6 +139,6 @@ sudo docker compose -p patchplan-synology-lab \
 ```
 
 Keep the independent lab volume for evidence until you explicitly decide to
-remove it. Do not use down -v. Keep the existing RC2 image and original
+remove it. Do not use down -v. Keep the existing RC3 image and original
 Compose files intact. Re-enable public access only for a separately approved,
 fully compliant deployment.

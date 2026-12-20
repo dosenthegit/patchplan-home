@@ -36,6 +36,17 @@ if ($machine) {
  $dir=Join-Path $env:LOCALAPPDATA 'PatchplanHomeAgent'
  $taskName='Patchplan Home Agent - WinGet - '+$identity.User.Value
 }
+function Send-HomeUninstallReceipt($Settings,[string]$Channel) {
+ try {
+  if (!$Settings -or $Settings.token -isnot [string] -or $Settings.token -cnotmatch '^[a-f0-9]{64}\z') {return $false}
+  $origin=[uri]$Settings.url
+  if (!$origin.IsAbsoluteUri -or $origin.Scheme -cne 'https' -or $origin.UserInfo -or $origin.Query -or $origin.Fragment -or $origin.AbsolutePath -ne '/') {return $false}
+  $reply=Invoke-RestMethod -Uri ($origin.GetLeftPart([UriPartial]::Authority)+'/api/runner/uninstall') -Method Post `
+    -Headers @{Authorization=('Bearer '+$Settings.token)} -ContentType 'application/json' `
+    -Body (ConvertTo-Json -Compress -InputObject @{channel=$Channel}) -TimeoutSec 5 -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+  return ($reply.ok -is [bool] -and $reply.ok)
+ } catch {return $false}
+}
 function Assert-PlainPath([string]$Path) {
  $current=$Path
  while ($current) {
@@ -67,6 +78,7 @@ $controller=$null
 $runner=$null
 $goJob=$null
 $lastMachine=$false
+$settings=$null
 try {
  if ($machine -and (Test-Path -LiteralPath $base)) {
   Assert-PlainPath (Join-Path $base 'controller.lock')
@@ -147,7 +159,13 @@ try {
 }
 if ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue)) {throw 'Agent components remain.'}
 Write-Output 'Local channel removed. Shared Guard and protected replay history retained.'
-Write-Output 'Confirm local removal in Patchplan or issue a new enrollment code. Repeat for other installed channels.'
+if (Send-HomeUninstallReceipt $settings $Channel) {
+ Write-Output 'PPH_UNINSTALLED: server acknowledged local removal; old agent credential revoked.'
+} else {
+ Write-Warning 'PPH_UNINSTALL_UNCONFIRMED: local removal succeeded; server acknowledgement unavailable. Review the agent in Patchplan.'
+}
+$settings=$null
+Write-Output 'Repeat for other installed channels.'
 
 if ($machine -and $FullRemoval) {
  $guard=Join-Path $env:ProgramFiles 'Patchplan Home Guard'

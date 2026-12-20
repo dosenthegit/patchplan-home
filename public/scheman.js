@@ -1,6 +1,6 @@
 import {refreshed} from './workspace.js?v=3.3.0';
 import { timeZone } from '/workspace-timezone.js';
-import { canRefreshInBackground, startAutoRefresh } from './auto-refresh.js';
+import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
 import { isDemoMode, jobStates as states } from './model.js?v=3.3.0';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
@@ -110,6 +110,11 @@ async function refresh(background = false) {
   const sequence = ++scheduleRefresh;
   const data = await api(scopedHost?'?host='+encodeURIComponent(scopedHost):'');
   if (sequence!==scheduleRefresh || background && !canRefreshInBackground()) return;
+  if(background && info && JSON.stringify({...info,serverTime:0})===JSON.stringify({...data,serverTime:0})) {
+    refreshed();
+    if(currentRun) await results(currentRun,resultPage,true);
+    return;
+  }
   info = data;
   $('#create').hidden=!info.canSchedule;
   $('#clear-completed').hidden=!info.canSchedule;
@@ -202,11 +207,11 @@ async function results(run, requestedPage, background = false) {
       (info.canSchedule && ((r.state==='running' || r.state==='unknown') && r.verification==='fresh')?'<div class="schedule-action">'+
       '<button class="text-btn" type="button" data-run-id="'+e(r.run_id)+'" data-release="'+e(r.host)+'" data-expected-state="'+r.state+'">Release after verification</button></div>':'')+'</td></tr>';
   }).join('');
-  $('#run-results').innerHTML = panel('Host results',e(name || 'Run'),filters+(lines
+  refreshMarkup($('#run-results'),panel('Host results',e(name || 'Run'),filters+(lines
     ? table(['Host','Status','Started','Finished','Result and log'],lines)+
       '<div class="table-foot"><span>'+ (page*50+1)+'–'+Math.min(total,(page+1)*50)+' of '+total+'</span><div class="actions">'+
       (page>0?button('Previous','page',page-1):'')+((page+1)*50<total?button('Next','page',page+1):'')+'</div></div>'
-    : empty('No host results match the filters.')));
+    : empty('No host results match the filters.'))));
 }
 
 function open(title, intro, html, label, handler) {
@@ -440,4 +445,4 @@ refresh().then(async()=>{
   planForm(undefined,host,action);
 }).catch(error=>notify(error.message));
 
-if (!demo) startAutoRefresh(()=>refresh(true));
+if (!demo) startAutoRefresh(()=>refresh(true),()=>info?.runs?.some(r=>r.running>0||r.waiting>0)?3000:5000);

@@ -1,5 +1,5 @@
 import { timeZone } from '/workspace-timezone.js';
-import { canRefreshInBackground, startAutoRefresh } from './auto-refresh.js';
+import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
 import { jobStatus, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.3.0';
 
 import {icon,renderNavigation,views} from './navigation.js?v=3.3.0';
@@ -17,7 +17,7 @@ const readTime = value => value ? new Date(value).toISOString() : '';
 const tones = {
   Planned:'neutral', Started:'blue', Installed:'blue', Verified:'green', Failed:'red', 'Action required':'amber', 'Verification pending':'amber',
   'Awaiting first contact':'blue', 'Awaiting inventory':'amber', 'Maintenance in progress':'blue',
-  'Restart required':'amber', 'Channel needs attention':'amber', Reporting:'green', 'Missing agent':'amber', 'Not reporting':'red', Unknown:'neutral'
+  'Restart required':'amber', 'Channel needs attention':'amber', Reporting:'green', Uninstalled:'amber', 'Missing agent':'amber', 'Not reporting':'red', Unknown:'neutral'
 };
 const tag = (label, tone = tones[label] ?? 'neutral') => '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 const btn = (label, action, glyph, kind = '') => '<button type="button" class="button '+kind+'" data-action="'+action+'">'+(glyph ? icon(glyph,17) : '')+esc(label)+'</button>';
@@ -44,13 +44,15 @@ const rolloutScope={team:'',system:'',...history.state?.rolloutScope};
 let agentTargetRelease;
 let agentContacts = null, contactLoad = null, contactError = '';
 const channelName = { linux:'Linux', 'windows-update':'Windows Update', winget:'WinGet', trivy:'Trivy' };
-const agentViewStates = [...agents.slice(0,3), 'Awaiting first contact', 'Channel needs attention', 'Unknown'];
+const agentViewStates = [...agents.slice(0,3), 'Awaiting first contact', 'Channel needs attention', 'Unknown', 'Uninstalled'];
 function contact(h) {
   if (demo) return { status:agentStatus(h, data().threshold), lastSeen:Date.parse(h.report) || 0 };
   const runners=agentContacts?.get(h.id);
   if (!runners?.length) return runnerContact(agentContacts ? [] : null,data().threshold);
   const required=h.os==='Windows'?'windows-update':'linux';
-  const expected=[...new Set([required,...runners.map(row=>row.channel)])];
+  const active=runners.filter(row=>!row.uninstalled_at);
+  if(runners.some(row=>row.channel===required&&row.uninstalled_at)&&!active.length)return {status:'Uninstalled',lastSeen:0};
+  const expected=[...new Set([required,...active.map(row=>row.channel)])];
   const states=expected.map(channel=>channelContact(runners.find(row=>row.channel===channel)));
   const lastSeen=Math.max(...states.map(state=>state.lastSeen));
   if (states.every(state=>state.status==='Reporting')) return {status:'Reporting',lastSeen};
@@ -58,6 +60,7 @@ function contact(h) {
   return {status:'Channel needs attention',lastSeen};
 }
 function channelContact(runner) {
+  if (runner?.uninstalled_at) return {status:'Uninstalled',lastSeen:0};
   if (runner && !runner.last_seen) return {status:'Awaiting first contact',lastSeen:0};
   return runnerContact(agentContacts ? (runner ? [runner] : []) : null,data().threshold);
 }
@@ -67,11 +70,11 @@ function refreshContacts(background = false) {
     try {
       const response = await fetch(demo?'/api/demo/agents':'/api/schedule/agents');
       if (!response.ok) throw new Error('Could not load agent contact information.');
-      const { runners, agentsAutoUpdate, agentRelease } = await response.json();
+      const { runners, uninstalled=[], agentsAutoUpdate, agentRelease } = await response.json();
       agentAutoUpdate = agentsAutoUpdate;
       agentTargetRelease = agentRelease;
       const indexed = new Map();
-      for (const runner of runners) {
+      for (const runner of [...runners,...uninstalled]) {
         if (!indexed.has(runner.host)) indexed.set(runner.host, []);
         indexed.get(runner.host).push(runner);
       }
@@ -79,6 +82,7 @@ function refreshContacts(background = false) {
       contactError = '';
     } catch (error) {
       contactError = 'Agent contact could not be refreshed.'+(contactCheckedAt?' Last successful refresh '+fmt(contactCheckedAt)+'.':'');
+      if(background) throw error;
     } finally { contactLoad = null; }
   })();
   return contactLoad;
@@ -105,9 +109,10 @@ async function refreshSecurity() {
 
 async function refreshRemovals() {
   const response = await fetch('/api/schedule/host-removal');
-  if (response.ok) hostRemovals = (await response.json()).removals;
+  if (!response.ok) throw new Error('Could not refresh removals.');
+  hostRemovals = (await response.json()).removals;
 }
-async function refreshRollout() {
+async function refreshRollout(background = false) {
   try {
     const response = await fetch('/api/schedule/rollout');
     if (response.ok) {
@@ -116,8 +121,8 @@ async function refreshRollout() {
       liveRollout = new Map(result.statuses.map(status=>[status.host,status]));
       rolloutCheckedAt = Date.now();
       rolloutError = false;
-    } else rolloutError = true;
-  } catch { rolloutError = true; }
+    } else throw new Error('Could not refresh rollout.');
+  } catch(error) { rolloutError = true; if(background) throw error; }
 }
 async function load() {
   if (demo) { if(view==='history')render(); if (view === 'overview') await refreshDashboard(); if(view==='agents') await refreshContacts(); return; }
@@ -219,20 +224,22 @@ function refreshDashboard(background = false) {
     try {
       const response = await fetch(demo?'/api/demo/overview':'/api/schedule/overview');
       if (!response.ok) throw new Error();
-      state.data = await response.json();
+      const nextData = await response.json();
       if(!demo){
         const paths=['operations','findings?severity=CRITICAL','patches?state=offered&security=1',''];
         const [ops,critical,patch,jobs]=await Promise.all(paths.map(p=>fetch('/api/schedule'+(p?'/'+p:'')).then(r=>r.ok?r.json():null).catch(()=>null)));
-        state.data.detail={ops,critical,patch,jobs};
+        if(background&&[ops,critical,patch,jobs].some(v=>v===null))throw Error('Incomplete overview refresh.');
+        nextData.detail={ops,critical,patch,jobs};
       }
+      state.data=nextData;
       state.error = '';
     } catch {
-      if (background) return;
+      if (background) throw new Error('Could not refresh overview.');
       state.error = 'Could not refresh the patch overview.';
     } finally { state.loading = null; }
     if (view === 'overview' && currentDashboard() === state) {
       if (!background) render();
-      else if (canRefreshInBackground()) {$('#content').innerHTML = overview();refreshed();}
+      else if (canRefreshInBackground()) {refreshMarkup($('#content'),overview());refreshed();}
     }
   })();
   return state.loading;
@@ -300,7 +307,7 @@ function getHosts() {
 function filterBar(items) {
   const fields = [['Operating system','os',oses],['Site','site',values(items,'site')],['Environment','env',values(items,'env')],['Host group','group',values(items,'group')],
     ['Team','team',values(items,'team')],['System','system',values(items,'system')],
-    ...(view === 'agents' ? [['All hosts','host',items.map(h=>[h.name,h.id])],['Agent status','agent',agentViewStates],['Channel','channel',Object.entries(channelName).map(([id,label])=>[label,id])]] : [['Error type','errorType',errors],['Rollout status','state',demo?states:[...states,'Awaiting first contact','Awaiting inventory','Maintenance in progress','Restart required','Verification pending','Removal pending','Unknown']]])];
+    ...(view === 'agents' ? [['All hosts','host',items.map(h=>[h.name,h.id])],['Agent status','agent',agentViewStates],['Channel','channel',Object.entries(channelName).map(([id,label])=>[label,id])]] : [['Error type','errorType',errors],['Rollout status','state',demo?states:[...states,'Awaiting first contact','Awaiting inventory','Maintenance in progress','Restart required','Verification pending','Removal pending','Unknown','Uninstalled']]])];
   return savedControls()+'<div class="filter-bar"><label class="search">'+icon('search',17)+'<input type="search" id="host-search" placeholder="Search hosts…" aria-label="Search hosts" value="'+esc(searchQuery)+'"></label>'+
     '<div class="filter-controls">'+fields.map(([label,k,options])=>select('filter-'+k,[[label,''],...options],filters[k]??'','data-filter="'+k+'" aria-label="'+label+'"')).join('')+'</div>'+
     '<div class="filter-end">'+(view === 'hosts' ? select('group-by',[['Group by',''],['Operating system','os'],['Environment','env'],['Site','site'],['Host group','group'],['Team','team'],['System','system']],groupBy,'id="group-by" aria-label="Group hosts"'):'')+
@@ -398,8 +405,8 @@ function agentView() {
   return header('Agent status','Identify hosts with missing agents, stale contact or unknown status.',btn('Install agent','agent-install','download')+btn('Refresh','refresh-contacts','history')+(securityInfo?.role==='admin'?'<a class="button" href="/settings?tab=agents">Agent settings</a>':''))+
     (!demo && contactError ? '<p class="scheduler-message" role="status">'+esc(contactError)+'</p>' : '')+
     metrics(agentViewStates.map((a,i)=>[a,agentCounts[i],
-      ['All expected channels contacted recently','No registered agent','Last contact exceeds the threshold','Registered agent has yet to connect','Expected channels have different contact states','Contact status unavailable'][i],
-      ['activity','server','alert','clock','alert','info'][i],['green','amber','red','blue','amber','blue'][i],'agent-filter:'+i]))+
+      ['All expected channels contacted recently','No registered agent','Last contact exceeds the threshold','Registered agent has yet to connect','Expected channels have different contact states','Contact status unavailable','Agent reported completed local removal'][i],
+      ['activity','server','alert','clock','alert','info','server'][i],['green','amber','red','blue','amber','blue','amber'][i],'agent-filter:'+i]))+
     '<section class="panel inventory">'+panelTitle('Agent inventory',demo?'Demo mode displays sample agent reports.':'Versions are reported per agent channel. Automatic updates are '+(agentAutoUpdate?'enabled.':'disabled.')+(agentTargetRelease?' Server '+esc(securityInfo?.version||'unknown')+' · Package '+esc(agentTargetRelease)+' · Agent API 1.':''))+filterBar(d.hosts)+hostTable(getHosts())+'</section>';
 }
 function permissionBadge(p){
@@ -421,6 +428,7 @@ async function agentPermissions(host){
   const lines=[['patch','Targeted patch'],['bulk','Update all'],['reboot','Restart'],['remove','Remove agent'],['update','Agent update']];
   el.innerHTML='<p>Patchplan role · <b>'+esc(securityInfo?.role||'Unknown')+'</b> · '+esc(securityInfo?.mode)+' · '+fmt(contactCheckedAt)+'</p>'+
     (runners.length?runners.map(r=>{
+      if(r.uninstalled_at)return '<h3>'+esc(channelName[r.channel])+' '+tag('Uninstalled')+'</h3><p>Local removal reported '+fmt(r.uninstalled_at)+'. No active credential.</p>';
       const p=r.permissions||{},v=p.values;
       const integrity=['restricted','managed'].includes(p.profile)?'Local file check reported · verify independently':'Unknown or inactive';
       const title='<h3>'+esc(channelName[r.channel])+' '+permissionBadge(p)+'</h3><p>Deployment · '+esc(r.deployment||'unknown')+' · Agent profile · '+esc(p.agentProfile||'unknown')+' · Guard profile · '+esc(p.profile||'unknown')+' · '+integrity+'</p>'+(p.guardStatus?'<p class="muted">Guard: '+esc(p.guardStatus)+'</p>':'');
@@ -454,12 +462,12 @@ function agentRow(host) {
       (runner.deployment==='inventory-only'?' · Inventory only: maintenance jobs need agent '+(runner.target||'3.2.0')+'. Upgrade locally.':'') : '';
     return '<div class="agent-channel"><b>'+esc(channelName[channel])+'</b>'+
       '<div class="agent-channel-status">'+tag(status.status)+'<div class="agent-channel-details">'+
-      (runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+
+      (runner?.uninstalled_at ? '<small>Removal reported '+fmt(runner.uninstalled_at)+'</small>' : runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+
         (updateStatus?' · '+esc(updateStatus):'')+'</small>' : '')+
       (status.lastSeen ? '<small>Last contact '+fmt(status.lastSeen)+'</small>' : '')+'</div></div>'+
       '</div>';
   });
-  const trivy = !demo && host.os==='Linux' ? runners.find(runner=>runner.channel==='linux') : null;
+  const trivy = !demo && host.os==='Linux' ? runners.find(runner=>runner.channel==='linux'&&!runner.uninstalled_at) : null;
   const scanner = trivy ? '<div class="agent-channel"><b>Trivy</b><div class="agent-channel-status">'+
     (trivy.trivyAvailable ? tag(trivy.trivyStatus || 'Not scanned',({Completed:'green',Scanning:'blue',Queued:'amber',Failed:'red','Partial results':'amber','Coverage unverified':'amber'})[trivy.trivyStatus]) : '<small>'+esc(trivy.trivyCapabilityStatus==='awaiting'?'Awaiting agent capability report':'Scan capability unavailable')+'</small>')+
     '<a class="text-btn" href="/vulnerabilities?host='+encodeURIComponent(host.id)+'">Scan results</a></div></div>' : '';
@@ -505,9 +513,16 @@ function agentTokenForm(host) {
     });
 }
 
+async function waitForRefreshes(requests) {
+  const settled=await Promise.allSettled(requests);
+  const failure=settled.find(item=>item.status==='rejected');
+  if(failure) throw failure.reason;
+}
 async function refreshRolloutView(background = false) {
-  await Promise.all([refreshRollout(),refreshContacts(background)]);
-  if (!demo && view==='guide' && (!background || canRefreshInBackground())) render();
+  await waitForRefreshes([refreshRollout(background),refreshContacts(background)]);
+  if (!demo && view==='guide' && (!background || canRefreshInBackground())) {
+    if(background){refreshMarkup($('#content'),guideView());refreshed(rolloutCheckedAt);}else render();
+  }
 }
 
 function guideView() {
@@ -787,7 +802,7 @@ function mountHostActivityTabs(form, host) {
       ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished):'']];
     const notice=report.state==='Verified'?'':[report.error||report.reason,report.nextAction].filter(Boolean).join(' · ');
     const rows=(v.channels||[]).map(c=>{
-      const status=c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
+      const status=c.uninstalledAt?'Uninstalled':c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
       return '<tr><td>'+esc(channelName[c.id]||c.id)+'</td><td>'+tag(c.registered&&!c.lastSeen?'Awaiting first contact':status)+'</td><td>'+esc(c.status)+'<small>'+fmt(c.received)+'</small></td><td>'+esc(c.offers??'—')+'</td></tr>';
     }).join('');
     return '<div class="actions">'+(demo&&!v.report?tag('Sample host'):tag(report.state))+(v.rebootRequired&&report.state!=='Restart required'?tag('Restart required','amber'):'')+'</div>'+
@@ -957,10 +972,15 @@ function guideForm(phase) {
     });
 }
 
+let previousHostMarkup,previousHostDOM;
 function updateHostResults() {
   const current = $('#host-results');
   if (!current) return;
-  current.outerHTML = hostTable(getHosts());
+  const html=hostTable(getHosts());
+  if(html!==previousHostMarkup||current.outerHTML!==previousHostDOM){
+    current.outerHTML=html;
+    previousHostMarkup=html;previousHostDOM=$('#host-results')?.outerHTML;
+  }
   const link = $('.filter-end [data-action="clear-filters"]');
   const canClear = Object.values(filters).some(Boolean)||searchQuery;
   if (link&&!canClear) link.remove();
@@ -1228,13 +1248,15 @@ startAutoRefresh(async ()=>{
   const route = view;
   if (route==='overview') return refreshDashboard(true);
   if (route==='guide') return refreshRolloutView(true);
+  if (route==='history') return historyTimeline(true);
   if (route==='agents') await refreshContacts(true);
-  else if (route==='hosts') await Promise.all([refreshRemovals(),refreshRollout()]);
+  else if (route==='hosts') await waitForRefreshes([refreshRemovals(),refreshRollout(true)]);
   else return;
   if (demo || view!==route || busy || !canRefreshInBackground()) return;
-  if (route==='agents') $('#content').innerHTML = agentView();
+  if (route==='agents') refreshMarkup($('#content'),agentView());
   else updateHostResults();
-});
+  refreshed(route==='agents'?contactCheckedAt:rolloutCheckedAt);
+},()=>view==='overview'?10000:['hosts','agents','guide','history'].includes(view)?5000:15000);
 function savedKey(){return JSON.stringify(['patchplan-filters',securityInfo?.userKey,view,demo]);}
 function savedList(){
   try{return new Map(JSON.parse(localStorage.getItem(savedKey())||'[]'));}catch{return new Map();}
@@ -1284,13 +1306,14 @@ function insights(detail){
   '</section><section class="panel">'+panelTitle('Recent failures')+
   (recent?.map(h=>'<a class="search-hit" href="/?host='+encodeURIComponent(h.id)+'#hosts">'+esc(h.name+' · '+h.channel+' · '+(h.scan==='Failed'?'Scan failed':'Job failed'))+'</a>').join('')||(recent?'No failures in latest results':'Unavailable'))+'</section></div>';
 }
-async function historyTimeline(){
+async function historyTimeline(background=false){
   const target=$('#timeline');
+  if(!target)return;
   const admin=!demo&&securityInfo?.role==='admin';
   const types=['All changes','Package changes','Host changes','Administrative changes',...(admin?['Security audit']:[])];
   const state=new URLSearchParams(location.search);
   let selected=types[Number(state.get('history'))]||types[0];
-  target.innerHTML='<div class="actions subnav">'+types.map((label,i)=>'<button class="button" data-kind="'+i+'">'+label+'</button>').join('')+'</div><input type="search" aria-label="Search history" placeholder="Search recent events"><div class="history-results">Loading…</div>';
+  if(!background)target.innerHTML='<div class="actions subnav">'+types.map((label,i)=>'<button class="button" data-kind="'+i+'">'+label+'</button>').join('')+'</div><input type="search" aria-label="Search history" placeholder="Search recent events"><div class="history-results">Loading…</div>';
   const list=data().history.map(r=>[Date.parse(r.time),/host|inventory|import/i.test(r.title)?types[2]:/threshold|settings|policy/i.test(r.title)?types[3]:'Rollout',r.title,r.detail]);
   const names=new Map(data().hosts.map(h=>[h.id,h.name]));
   const warnings=[];
@@ -1301,14 +1324,17 @@ async function historyTimeline(){
     add('/api/schedule/operations?history=1',v=>v.history.forEach(r=>list.push([r.at,types[1],names.get(r.host)||r.host,[r.channel,r.package,r.before||'—','→',r.after||'—'].join(' ')]))),
     admin&&add('/api/security/audit',v=>v.events.forEach(r=>list.push([r.at,types[4],r.actor,[r.method,r.path,r.status,r.subject].join(' ')])))
   ]);
-  if(!target.isConnected)return;
+  if(!target.isConnected||background&&!canRefreshInBackground())return;
+  if(background&&warnings.length)throw Error('Could not refresh history.');
   list.sort((a,b)=>b[0]-a[0]);
   const search=target.querySelector('input');
+  if(!search)return;
+  selected=types[Number(new URLSearchParams(location.search).get('history'))]||types[0];
   function draw(){
     for(const b of target.querySelectorAll('[data-kind]'))b.classList.toggle('primary',types[b.dataset.kind]===selected);
     const rows=list.filter(r=>(selected===types[0]||selected===r[1]||selected===types[3]&&r[1]===types[4]&&/operations|reports|exceptions|agent-update/.test(r[3]))&&r.join(' ').toLowerCase().includes(search.value.trim().toLowerCase()));
-    target.querySelector('.history-results').innerHTML='<p>'+esc(warnings.join(' '))+' '+rows.length+' recent events · Up to 200 package and 200 audit records</p><div class="table-wrap"><table><thead><tr><th>Time</th><th>Category</th><th>Event</th><th>Details</th></tr></thead><tbody>'+
-      rows.map(([at,...cells])=>'<tr><td>'+fmt(at)+'</td>'+cells.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+    refreshMarkup(target.querySelector('.history-results'),'<p>'+esc(warnings.join(' '))+' '+rows.length+' recent events · Up to 200 package and 200 audit records</p><div class="table-wrap"><table><thead><tr><th>Time</th><th>Category</th><th>Event</th><th>Details</th></tr></thead><tbody>'+
+      rows.map(([at,...cells])=>'<tr><td>'+fmt(at)+'</td>'+cells.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>');
   }
   target.onclick=e=>{if(e.target.dataset.kind){selected=types[e.target.dataset.kind];history.replaceState(history.state,'','/?history='+e.target.dataset.kind+'#history');draw();}};
   search.oninput=draw;draw();

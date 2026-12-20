@@ -3,6 +3,9 @@
 import argparse
 import contextlib
 import fcntl
+import http.client
+import ssl
+from urllib.parse import urlsplit
 import json
 import os
 import re
@@ -107,6 +110,49 @@ def systemd_units():
     return {line.split()[0] for line in result.splitlines() if line.strip()}
 
 
+def removal_credentials():
+    path = C/'runner.json'
+    if not exists(path):
+        return None
+    protected(path)
+    try:
+        require(not path.stat().st_mode & 0o077 and path.stat().st_size <= 65536, 'Unsafe credential file')
+        cfg = json.loads(path.read_text())
+        u = urlsplit(cfg.get('url', ''))
+        token = cfg.get('token', '')
+        if (u.scheme == 'https' and u.hostname and not u.username and not u.password
+                and u.path in ('', '/') and not u.query and not u.fragment
+                and isinstance(token, str) and re.fullmatch(r'[a-f0-9]{64}', token)):
+            return u.hostname, u.port or 443, token
+    except (ValueError, TypeError, AttributeError, OSError, RuntimeError):
+        pass
+    return None
+
+
+def report_uninstalled(credentials):
+    if credentials is None:
+        return False
+    host, port, token = credentials
+    connection = None
+    try:
+        # Direct HTTPS only, validated certificates; no redirect or credential on argv.
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        connection = http.client.HTTPSConnection(host, port, timeout=5, context=context)
+        connection.request('POST', '/api/runner/uninstall', b'{"channel":"linux"}',
+                           {'Content-Type':'application/json', 'Authorization':'Bearer '+token})
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        data = json.loads(response.read(1024))
+        return isinstance(data, dict) and set(data) == {'ok'} and data['ok'] is True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def uninstall():
     openrc = bool(shutil.which('rc-service') and shutil.which('rc-update') and exists(Path('/etc/init.d/patchplan-home-agent-go')))
     systemd = exists(Path('/run/systemd/system'))
@@ -127,6 +173,7 @@ def uninstall():
         lock_file(stack,C/'native.lock')
         lock_file(stack,S/'lock')
         journal_gate()
+        credentials = removal_credentials()
         if openrc:
             # The loop is idle while its job lock is held by this process.
             if 'patchplan-home-agent-go' in run('rc-update','show','default'):
@@ -177,7 +224,10 @@ def uninstall():
     require(not exists(RUNTIME) and not exists(C/'runner.json') and not exists(C/'native.json'), 'Runtime remains')
     print('Local runtime removed. Independent Guard, release trust store, approved release pins and diagnostics retained.')
     print('Home runtime removed. Retain protected Guard state.')
-    print('In Patchplan confirm local removal, or keep the host and issue a new enrollment code.')
+    if report_uninstalled(credentials):
+        print('PPH_UNINSTALLED: server acknowledged local removal; old agent credential revoked.')
+    else:
+        print('PPH_UNINSTALL_UNCONFIRMED: local removal succeeded; server acknowledgement unavailable. Review the agent in Patchplan.')
 
 
 if __name__ == '__main__':

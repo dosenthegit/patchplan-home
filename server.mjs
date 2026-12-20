@@ -195,7 +195,7 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
     const isDownload = url.pathname==='/api/runner/download';
     const isGoBinaryDownload = url.pathname==='/api/runner/go-binary';
     const isGoStage = url.pathname==='/api/runner/go-stage';
-    const isRunner = isDownload || isGoBinaryDownload || isGoStage || ['/api/runner/poll','/api/runner/report','/api/runner/enroll'].includes(url.pathname);
+    const isRunner = isDownload || isGoBinaryDownload || isGoStage || ['/api/runner/poll','/api/runner/report','/api/runner/enroll','/api/runner/uninstall'].includes(url.pathname);
     if (home && !isRunner) {
       if (!home.allowsOrigin(origin)) return fail(res,403,'Home console access requires HTTPS outside loopback.');
       if (['/login','/logout'].includes(url.pathname)) return await home.handle(req,res,url,origin);

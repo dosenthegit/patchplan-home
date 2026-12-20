@@ -2,11 +2,10 @@
 # Run K27's actual final-image smoke twice: strict base (unchanged) and lab
 # derivative on an isolated runner with seccomp explicitly disabled.
 set -Eeuo pipefail
-trap 'rc=$?; echo "FAIL: Synology smoke line $LINENO (exit $rc): $BASH_COMMAND" >&2; exit "$rc"' ERR
-echo "Checking image labels and ancestry"
+trap 'rc=$?; echo "FAIL: Synology smoke line $LINENO (exit $rc)" >&2; exit "$rc"' ERR
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
-base=patchplan-home:3.3.0-rc2
-lab=patchplan-home:3.3.0-rc2-synology-lab
+base=patchplan-home:3.3.0-rc3
+lab=patchplan-home:3.3.0-rc3-synology-lab
 test "$(docker image inspect -f '{{index .Config.Labels "org.patchplan.release-approved"}}' "$lab")" = false
 test "$(docker image inspect -f '{{index .Config.Labels "org.patchplan.variant"}}' "$lab")" = synology-lab
 test "$(docker image inspect -f '{{.Id}}' "$base")" != "$(docker image inspect -f '{{.Id}}' "$lab")"
@@ -33,7 +32,6 @@ echo "Checking signed package bytes"
 manifest "$base" > "$work/base.sha256"
 manifest "$lab" > "$work/lab.sha256"
 diff -u "$work/base.sha256" "$work/lab.sha256"
-# Test that the relaxed image cannot be started accidentally, even on a modern host.
 echo "Checking missing acknowledgement rejection"
 if result=$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --env PATCHPLAN_TIMEZONE=Etc/UTC "$lab" 2>&1); then
@@ -42,8 +40,6 @@ else
   printf '%s\n' "$result"
 fi
 grep -Fq 'SYNOLOGY LAB requires explicit isolated-test-only acknowledgement' <<<"$result"
-# Test the frozen strict boundary against the very same seccomp-disabled
-# runner setup, using the real exit status. No secrets or network are used.
 echo "Checking strict rejection of disabled seccomp"
 if result=$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --security-opt seccomp=unconfined \
@@ -57,7 +53,6 @@ grep -Fq 'Container requires UID 1000, all capabilities dropped, no-new-privileg
 
 # Use the precise K27 smoke, including its full package/mode/health checks,
 # only adding the lab acknowledgement and the seccomp-unconfined test.
-echo "Preparing full K27 runtime smoke"
 python3 - "$work/smoke.sh" <<'PY'
 from pathlib import Path
 import hashlib, sys

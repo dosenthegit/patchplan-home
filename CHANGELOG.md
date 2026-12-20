@@ -1,6 +1,11 @@
 # 3.3.0 – Security & Reliability (development candidate, not release-approved)
 
-Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
+Server 3.3.0, package release 3.2.1, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
+
+- RC3 (K28): accept JSON API revision 1 as Int32 or Int64 in the Windows release verifier; retain strict rejection of incompatible/non-integer types, signature and file checks.
+- RC3 (K29): report completed local uninstallation over HTTPS using the retiring channel credential; revoke that credential, preserve host and job history, cancel queued work and keep unresolved jobs unknown. Offline removal remains supported.
+- RC3 (K30): isolated Linux, Windows and Guard policy matrices exercise local permission boundaries, malformed offers and replay without running package commands.
+- RC3 (K31): adaptive background refresh, with single-flight requests, hidden-tab pause, bounded exponential backoff and protected editing state.
 
 - CI follow-up K-26: share BOM-free strict UTF-8 subprocess input between the installed Windows Go job and curl transport and the native Go bridge fixture. Check exact raw stdin bytes and EOF in both PowerShell editions. Preserve existing Guard encoding, protocol validation and job lifecycles.
 

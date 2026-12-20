@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile,hashlib,runpy,zipfile,json,subprocess
 root=Path(__file__).resolve().parents[1]
+release=json.loads((root/'package.json').read_text())['agentVersion']
 build=runpy.run_path(str(root/'packaging/build.py'))['package']
 def sha(b):return hashlib.sha256(b).hexdigest()
 with tempfile.TemporaryDirectory() as tmp:
@@ -83,7 +84,7 @@ with tempfile.TemporaryDirectory() as tmp:
  for line in lines:
   with zipfile.ZipFile(d/'a'/line.split()[1]) as z:
    assert 'release.sig' not in z.namelist() and json.loads(z.read('release.json'))['keyId']=='0000000000000000'
- assert "RELEASE_PUBLIC_KEY = ''" in (d/'a/patchplan-home-3.2.0-linux-install.py').read_text()
+ assert "RELEASE_PUBLIC_KEY = ''" in (d/f'a/patchplan-home-{release}-linux-install.py').read_text()
 
  # Signed build with a throwaway fixture key (Node signer in place of tools/release-sign).
  import os,shutil as sh
@@ -124,11 +125,11 @@ with tempfile.TemporaryDirectory() as tmp:
  for target in ['linux-amd64','linux-arm64','windows-amd64']:
   stage=Path(tempfile.mkdtemp(dir=os.path.expanduser('~')))
   try:
-   V['extract_zip'](str(d/'s1'/f'patchplan-home-3.2.0-{target}.zip'),str(stage/'x'))
+   V['extract_zip'](str(d/'s1'/f'patchplan-home-{release}-{target}.zip'),str(stage/'x'))
    m=V['verify_release_dir'](str(stage/'x'),public,target,'install')
-   assert m['keyId']==kid and m['version']=='3.2.0'
+   assert m['keyId']==kid and m['version']==release
   finally:sh.rmtree(stage)
- launcher=(d/'s1/patchplan-home-3.2.0-linux-install.py').read_text()
+ launcher=(d/f's1/patchplan-home-{release}-linux-install.py').read_text()
  assert f"RELEASE_PUBLIC_KEY = '{pub}'" in launcher and kid in (d/'s1/RELEASE-TRUST.txt').read_text()
- assert f"$ReleasePublicKey='{pub}'" in (d/'s1/patchplan-home-3.2.0-windows-install.ps1').read_text()
+ assert f"$ReleasePublicKey='{pub}'" in (d/f's1/patchplan-home-{release}-windows-install.ps1').read_text()
  print('PASS: signed build is reproducible, every ZIP verifies, signed index covers every distributed file, unsafe keys refused')

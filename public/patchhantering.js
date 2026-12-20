@@ -1,6 +1,6 @@
 import {refreshed} from './workspace.js?v=3.3.0';
 import { timeZone } from '/workspace-timezone.js';
-import { canRefreshInBackground } from './auto-refresh.js';
+import { canRefreshInBackground, refreshMarkup } from './auto-refresh.js';
 import { id, isDemoMode } from './model.js';
 
 const e = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -143,7 +143,7 @@ async function loadPatches(background = false) {
     active=data.rows;
     const max=Math.max(1,Math.ceil(data.total/40));
     message.textContent=data.total ? count(data.total)+' packages match the filters.' : '';
-    rows.innerHTML = active.length ? table(['Package / KB','OS / agent channel','Hosts','Patch status','Last scanned',''],
+    refreshMarkup(rows,active.length ? table(['Package / KB','OS / agent channel','Hosts','Patch status','Last scanned',''],
       active.map((patch,i)=>'<tr><td><b>'+display(patch.display_name)+'</b>'+
         (patch.package!==patch.display_name?'<small>'+display(patch.package)+'</small>':'')+'</td><td>'+display(patch.os)+'<small>'+display(channels[patch.channel])+'</small>'+
         '</td><td>'+count(patch.host_count)+'</td><td>'+([patch.offered_hosts?tag('Update reported · '+patch.offered_hosts,'green'):'',
@@ -154,7 +154,7 @@ async function loadPatches(background = false) {
       button('Previous','page','value="'+(page-1)+'" '+(page<1?'disabled':''))+
       button('Next','page','value="'+(page+1)+'" '+(page+1>=max?'disabled':''))+'</div></div>' :
       '<div class="empty">'+(Object.entries(filter).some(([key,value])=>key!=='sort'&&value)?
-        (initial.has('advisory')?'No update currently offered for this package.':filter.state==='offered'?'No reported updates match the filters. Select All patch statuses to include version differences.':'No reported patches or version differences match the filters.'):'Host reports contain no offered patches or repository version differences.')+'</div>';
+        (initial.has('advisory')?'No update currently offered for this package.':filter.state==='offered'?'No reported updates match the filters. Select All patch statuses to include version differences.':'No reported patches or version differences match the filters.'):'Host reports contain no offered patches or repository version differences.')+'</div>');
     rows.inert=false;
     if (!background && linkedPackage) {
       const index = active.findIndex(patch=>patch.package===linkedPackage && patch.channel===filter.channel);
@@ -164,7 +164,8 @@ async function loadPatches(background = false) {
     }
 
   } catch(error) {
-    if (!background && attempt===readCount && rows.isConnected) { rows.innerHTML=''; message.textContent=error.message; }
+    if(background)throw error;
+    if (attempt===readCount && rows.isConnected) { rows.innerHTML=''; message.textContent=error.message; }
   }
 }
 

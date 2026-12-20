@@ -159,6 +159,7 @@ async function load(background = false) {
   if (inventoryPage && snapshot && snapshot.report?.received!==data.report?.received) {
     document.dispatchEvent(new Event('inventory-received'));
   }
+  if(background&&snapshot&&JSON.stringify({...snapshot,serverTime:0})===JSON.stringify({...data,serverTime:0})){refreshed();return;}
   snapshot = data;
     refreshed();
   if ($('#message').textContent==='Scan queued for the next idle agent poll.' &&

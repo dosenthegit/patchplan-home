@@ -2,9 +2,9 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC3 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
-Versions: server 3.3.0, agent packages 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
+Versions: server 3.3.0, agent packages 3.2.1, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
 
 ## Server on Ubuntu with Dockhand and Synology
 
@@ -155,7 +155,7 @@ The server cannot change this choice, use Guard for an action prohibited by loca
 
 ### Hosts with the 3.2.3 agent (before 3.3.0)
 
-Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified upgrade to 3.2.0, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
+Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified package upgrade to 3.2.1, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
 
 ### Hosts with the 3.3.0 tools
 
@@ -215,9 +215,9 @@ Agent status → Install agent → Manual verified ZIP downloads. Verify before 
 Linux, as root (use the filename for the correct architecture):
 
 ```bash
-install -d -m 700 /root/patchplan-home-3.2.0
-unzip /root/patchplan-home-3.2.0-linux-amd64.zip -d /root/patchplan-home-3.2.0
-cd /root/patchplan-home-3.2.0
+install -d -m 700 /root/patchplan-home-3.2.1
+unzip /root/patchplan-home-3.2.1-linux-amd64.zip -d /root/patchplan-home-3.2.1
+cd /root/patchplan-home-3.2.1
 PATCHPLAN_HOME_TRUST_KEY="$RELEASE_PUBKEY" bash setup.sh https://home.example.se inventory
 systemctl status patchplan-home-agent-go.timer --no-pager
 ```

@@ -2,6 +2,13 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## RC3 follow-up K28–K31
+
+See [VERIFICATION-K28-K31.md](VERIFICATION-K28-K31.md) for implementation,
+locally executed checks, blocked native tests and the acceptance procedure.
+The signed package version is 3.2.1; runtime components and Guard remain 3.2.0,
+server 3.3.0 and API 1. RC3 is not release approved.
+
 ## English documentation and license update
 
 The English edition is based on K-14/K-15 integration commit 0d29938. Current Swedish documentation and the release gate's Swedish status messages have been translated. Historical review records have been rendered in more concise English while preserving finding identifiers, historical results and references; the complete original records remain available at commit 0d29938. The README contains the owner-requested copyright and AGPL notice. LICENSE, third-party notices, versions and release verification logic are unchanged. Swedish legacy label and CSV aliases in public/model.js are intentionally retained for compatibility; the Git history and original artifact filenames are retained for traceability.

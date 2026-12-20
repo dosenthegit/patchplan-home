@@ -46,3 +46,29 @@ func TestHomeWindowsAdmission(t *testing.T) {
  j.Excluded=[]string{"--force"}
  if decision(p,j,now,d)!=invalidPackage{t.Fatal("bad exclusion")}
 }
+
+// The independent Guard must deny a validly shaped server offer unless the
+// protected local policy permits it. The fixture never launches an OS command.
+func TestHomeLocalGuardPermissionMatrix(t *testing.T) {
+ start,end:=0,1440
+ now:=time.Unix(1800000000,0)
+ for _,channel:=range []string{"linux","windows-update","winget"} {
+  pkg:="bash";if channel=="windows-update"{pkg="KB1234567"};if channel=="winget"{pkg="Vendor.App"}
+  for _,full:=range []bool{false,true} {
+   p:=policy{Profile:"managed",Device:"12345678-1111-2222-3333-444444444444",Channel:channel,StartUTC:&start,EndUTC:&end,AllowPatch:true,AllowPatchAll:full,AllowReboot:full&&channel!="winget"}
+   d:=t.TempDir()
+   j:=job{ID:"12345678-1111-2222-3333-555555555555",Action:channel,Profile:"managed",Deadline:now.Add(time.Minute).UnixMilli(),Packages:[]string{pkg}}
+   if consumeDecision(p,j,now,d)!=admitted||consumeDecision(p,j,now,d)!=replayOrRateLimit{t.Fatal(channel,"targeted/replay")}
+   j.Packages=[]string{}
+   if (decision(p,j,now,d)==admitted)!=full{t.Fatal(channel,"bulk")}
+   j.Action="reboot"
+   if (decision(p,j,now,d)==admitted)!=(full&&channel!="winget"){t.Fatal(channel,"restart")}
+   j.Action=channel;j.Packages=[]string{"--force"}
+   if decision(p,j,now,d)!=invalidPackage{t.Fatal(channel,"malformed")}
+   j.Action="shell";j.Packages=[]string{}
+   if decision(p,j,now,d)!=invalidJob{t.Fatal(channel,"unexpected action")}
+   p.Profile="inventory";j.Action=channel;j.Packages=[]string{pkg}
+   if decision(p,j,now,d)!=policyInvalid{t.Fatal(channel,"inventory profile")}
+  }
+ }
+}

@@ -304,6 +304,7 @@ async function load(background = false) {
     const body=await response.json();
     if (!response.ok) throw new Error(body.message || 'Could not load inventory.');
     if (loadId!==current || background && !canRefreshInBackground()) return;
+    if(background&&info&&JSON.stringify({...info,serverTime:0})===JSON.stringify({...body,serverTime:0})){refreshed();return;}
     info=body;
     const currentTab = activeHost || showHosts ? '#package-host-view' : '#patch-view';
     refreshed();
@@ -320,7 +321,8 @@ async function load(background = false) {
     else showPatchManagement($('#inventory-content'),info.hosts);
     $('#inventory-alert').textContent='';
   } catch (error) {
-    if (!background && loadId===current) $('#inventory-alert').textContent=error.message || 'Could not load inventory.';
+    if (background) throw error;
+    if (loadId===current) $('#inventory-alert').textContent=error.message || 'Could not load inventory.';
   }
 }
 function go(host) {
