@@ -64,8 +64,9 @@ RUN set -e; mkdir -p /out /tests; \
 
 # Node test suite (server, scheduler, network boundary, login limits, packages).
 FROM build AS test-node
-# Signature regression tests invoke the OpenSSL CLI.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl && rm -rf /var/lib/apt/lists/*
+# Node regression tests invoke OpenSSL, Python and the HTTPS launcher shell tools.
+RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl curl ca-certificates bash coreutils && rm -rf /var/lib/apt/lists/*
+RUN for tool in python3 openssl curl bash sha256sum mktemp cp rm; do command -v "$tool" || exit 1; done
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY *.mjs ./
 COPY drizzle/ drizzle/

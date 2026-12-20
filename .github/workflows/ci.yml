@@ -12,13 +12,13 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: {node-version: '26'}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
       - name: Go modules (vet + test, Windows cross-vet)
         run: |
@@ -43,7 +43,7 @@ jobs:
         # evidence by the release owner (docs/RELEASE-ACCEPTANCE.md).
         run: docker buildx build --load --metadata-file dev-image-metadata.json -t patchplan-home:ci .
       - name: Keep the development image metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with: {name: dev-image-metadata, path: dev-image-metadata.json, if-no-files-found: error}
   migration-323:
     # K-02: PASS only for the baseline whose SHA-256 is pinned in release/baseline-3.2.3.json and a
@@ -52,23 +52,23 @@ jobs:
     # PATCHPLAN_HOME_323_ZIP_URL (owner-controlled HTTPS location of the 3.2.3 source archive).
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with: {node-version: '26'}
       - name: Migration from the pinned 3.2.3 baseline (chroot, fixture Guard/runtime)
         run: sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json
       - name: Keep the migration result and log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with: {name: migration-323, path: 'migration-result.json*', if-no-files-found: error}
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
       - name: Go on Windows (native)
@@ -103,7 +103,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: {name: migration-323}
       - name: CI results for this commit
         run: |
@@ -116,7 +116,7 @@ jobs:
                  'jobs': {'linux': 'PASS', 'windows': 'PASS', 'migration-323': migration['result']}, 'migration': migration}
           json.dump(doc, open('ci-results.json', 'w'), sort_keys=True, indent=1)
           PY
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v3
         with: {subject-path: ci-results.json}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: {name: ci-results, path: ci-results.json, if-no-files-found: error}

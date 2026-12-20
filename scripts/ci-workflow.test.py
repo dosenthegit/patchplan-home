@@ -33,9 +33,13 @@ def main():
     # K-16/K-18: the isolated Node stage needs the OpenSSL executable.
     dockerfile = (ROOT / 'Dockerfile').read_text()
     node_stage = dockerfile.split('FROM build AS test-node\n', 1)[1].split('\nFROM ', 1)[0]
-    assert re.search(r'apt-get install[^\n]*\bopenssl\b', node_stage), 'Node test stage needs OpenSSL'
+    for package in ('openssl', 'curl', 'python3', 'ca-certificates', 'bash', 'coreutils'):
+        assert re.search(r'apt-get install[^\n]*\b' + package + r'\b', node_stage), 'Node test stage needs ' + package
+    assert 'command -v "$tool" || exit 1' in node_stage
+    for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
+        assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):
-        assert re.search(r'uses: actions/setup-go@v5\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
+        assert re.search(r'uses: actions/setup-go@v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
     for suite in ('ci-migration', 'ci-workflow', 'docker-build-sim', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite

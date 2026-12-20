@@ -2,6 +2,8 @@
 
 Server 3.3.0, package release 3.2.0, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- CI follow-up K-19–K-21: add HTTPS launcher test dependencies and executable preflight, configure the Windows ACL fixture through native Win32 APIs, and update CI action major versions. Native CI verification remains pending.
+
 - CI follow-up K-16–K-18: install OpenSSL in the Node test stage, use an exact protected Windows ACL test fixture without changing production Guard policy, and disable Go dependency caching for modules without go.sum. Native verification remains pending.
 
 - Signed releases (P0-A): Ed25519-signed `release.json` in every package, a signed release index and a trust sheet published outside the server. Launchers embed the public key and verifier; the package re-verifies itself. Local trust store, key rotation verified by Guard, no unsigned fallback. Unsigned development builds cannot be installed.
