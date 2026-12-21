@@ -76,7 +76,7 @@ Cases apply to Debian 12, Debian 13, Ubuntu 24.04 (amd64 and arm64), Rocky, Fedo
 | `kernel-update` | Install a kernel update. | Installed in executor unit without sandbox errors. `Restart required` appears. |
 | `reboot` | Execute a reboot job (Full). | Exactly one reboot; job verified only after new boot and complete inventory. |
 | `long-running-install` | Use a lab package whose postinst takes over 90 minutes, or throttle a mirror. | Nothing interrupted. Job stays running and completes with actual result; no parallel jobs start. |
-| `interrupted-job` | Stop agent service during installation (`systemctl stop`). | Package manager continues. After restart, `OUTCOME_UNKNOWN` and local hold, without rerun. |
+| `interrupted-job` | Stop agent service during installation (`systemctl stop`). | Package manager continues and the separate executor records its result. After restart the actual result is reported; only if no result was recorded, `OUTCOME_UNKNOWN` and local hold. Never a rerun. |
 | `agent-crash` | Run `kill -9` on agent process during a job. | Same as interrupted-job; journal preserved. |
 | `power-loss` | Hard power-off the VM during installation. | After boot, `OUTCOME_UNKNOWN` with hold. `dpkg --audit` or equivalent shows state. No automatic repair. Release only with `release-hold`. |
 | `claim-abandoned` | Disconnect the network immediately after offer, before executor starts. | `CLAIM_ABANDONED` (action), no installation. |
