@@ -2,7 +2,7 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 RC5 is functionally frozen; K37.4 release infrastructure is NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC5 is functionally frozen; K37.5 release infrastructure is NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
 Versions: server 3.3.0, agent packages 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)). The agent **package version 3.2.3** is distinct from the previous **server release 3.2.3** (which used agent package 3.1.11).
 

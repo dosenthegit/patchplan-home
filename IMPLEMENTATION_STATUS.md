@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## K37.5 — automatic safe provenance diagnostics
+
+The supplied K37.4 candidate passed clean-source, named-input, OCI identity, strict runtime smoke and digest-bound scan checks, then failed on an unrecognised frontend parameter. K37.5 reports recognised public option labels that are rejected by the unchanged release policy, and a count of all withheld names. The same classification is used by the full gate. The existing candidate workflow runs the diagnostic automatically, using its own Buildx metadata; no personal access token or separate registry request is needed. The CVE review and final acceptance remain outstanding. See [VERIFICATION-K37.5.md](VERIFICATION-K37.5.md).
+
 ## K37.4 — production candidate provenance and cross-review
 
 The K37.3 candidate passed the registry index/manifest/config identity checks and runtime smoke, but BuildKit provenance carried a dirty source revision and Trivy reported CVE-2023-45853. K37.4 separates signed inputs from the clean Git worktree, binds the exact signed index hash in the build and acceptance gate, and produces safe package diagnostics even on a failed candidate. Public trust roots and workflow Actions are pinned, the lab workflows are retired, and release guidance is tightened. The scope remains release infrastructure: the frozen runtime, local Guard and 274 mandatory platform/test pairs are unchanged. See [VERIFICATION-K37.4.md](VERIFICATION-K37.4.md). Fresh CI and candidate evidence are required before native acceptance; no publication is approved.

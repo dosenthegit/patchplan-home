@@ -156,6 +156,53 @@ def oci_fixture():
     return cfg_raw, cfg, manifest, index, meta, image, secret_marker
 
 
+def frontend_diagnostics(work):
+    gm = P['G']
+    policy = P['REQ']['serverImage']
+    marker = 'synthetic-value-never-export'
+    private_names = ('fixture-person.invalid', 'fixture-name', 'fixture@example.invalid',
+                     'unexpected\n::warning::fixture', '/' + 'fixture/path',
+                     'x' * 120, '192.0.2.1', 'fixture_token_' + 'q' * 54)
+    args = {k: marker for k in private_names}
+    args.update({'frontend.caps': marker, 'image-resolve-mode': {'private': marker},
+                 'build-arg:FIXTURE_PRIVATE': marker, 'context:fixture-private': marker,
+                 'input:fixture-private': marker, 'input-metadata:fixture-private': marker,
+                 'filename': 'Dockerfile'})
+    assert gm['unexpected_frontend_parameters'](args, policy) == sorted(
+        (*private_names, 'frontend.caps', 'image-resolve-mode'))
+    expected = {'argumentsPresent': True, 'unexpectedCount': 10,
+                'unexpectedPublicNames': ['frontend.caps', 'image-resolve-mode'],
+                'withheldCount': 8}
+    # Both supported SLSA forms, with identical gate/diagnostic classification.
+    for provenance in (
+        {'invocation': {'parameters': {'args': args}}},
+        {'buildDefinition': {'externalParameters': {'request': {'args': args}}}},
+    ):
+        result = P['provenance_diagnostic']({'buildx.build.provenance': provenance}, COMMIT)
+        assert result['frontendParameters'] == expected
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            P['print_frontend_diagnostic'](result)
+        raw = json.dumps(result) + stderr.getvalue()
+        assert marker not in raw and 'FIXTURE_PRIVATE' not in raw and 'fixture-private' not in raw
+        assert all(name not in raw for name in private_names)
+    # Missing/malformed argument shapes are distinct from an empty valid map.
+    for meta in ({}, {'buildx.build.provenance': {'invocation': 'fixture'}},
+                 {'buildx.build.provenance': {'invocation': {'parameters': {'args': []}}}}):
+        d = P['provenance_diagnostic'](meta, COMMIT)['frontendParameters']
+        assert d == {'argumentsPresent':False,'unexpectedCount':None,
+                     'unexpectedPublicNames':[],'withheldCount':None}
+    assert gm['frontend_parameter_diagnostic']({},policy)['unexpectedCount'] == 0
+    # More than 32 public names, plus arbitrary keys, cannot inflate the export.
+    lots = {k: marker for k in gm['_PUBLIC_FRONTEND_DIAGNOSTIC_NAMES']}
+    lots.update({'fixture-' + str(i): marker for i in range(1000)})
+    d = gm['frontend_parameter_diagnostic'](lots, policy)
+    assert len(d['unexpectedPublicNames']) == 32
+    assert d['unexpectedCount'] == len(gm['unexpected_frontend_parameters'](lots, policy))
+    assert d['withheldCount'] == d['unexpectedCount'] - 32
+    assert marker not in json.dumps(d)
+    print('PASS: K37.5 frontend diagnostic projection, both SLSA forms, redaction, bounded output and shared strict classification')
+
+
 def digest_diagnostics(work):
     cfg_raw, cfg, manifest, index, meta, image, marker = oci_fixture()
     ref = image['ref'].split('@')[0]
@@ -218,6 +265,16 @@ def digest_diagnostics(work):
     for i,invalid in enumerate((marker, {'private':marker}, None, '', False)):
         run('invalid-'+str(i),dict(meta,**{'containerimage.config.digest':invalid}),'invalid',False,False,'build metadata names another image ID')
     run('tampered-index',meta,'valid',False,False,'Registry manifest bytes differ',registry=lambda *_: index+b'altered')
+    early=json.loads(json.dumps(meta))
+    early['buildx.build.provenance']={'invocation':{'parameters':{'args':{
+        'frontend.caps':marker,'fixture-private-name.invalid':marker}}}}
+    stopped=run('early-provenance',early,'valid',False,False,'Registry manifest bytes differ',
+                registry=lambda *_:index+b'altered')
+    d=json.loads((stopped.parent/'candidate-digest-diagnostics.json').read_text())
+    assert d['checkpoint']=='metadata-read' and d['provenance']['frontendParameters']=={
+        'argumentsPresent':True,'unexpectedCount':2,
+        'unexpectedPublicNames':['frontend.caps'],'withheldCount':1}
+
     run('tampered-manifest',meta,'valid',False,False,'Registry manifest bytes differ',registry=lambda *a:index if a[-1].endswith(index_digest) else manifest+b'altered')
     gm=P['G']
     def binding(md=missing, ix=index, manifest_bytes=manifest, img=image):
@@ -302,6 +359,26 @@ def digest_diagnostics(work):
                        'output':lambda *args:tree.encode()}):
         P['inspect_candidate'](absent,started,'f'*64)
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is False
+        # The real candidate gate blocks a known-but-unapproved frontend option
+        # and a private-looking key. The failure artifact survives without raw
+        # names/values, and the same check remains mandatory on publication.
+        unexpected=json.loads(json.dumps(md))
+        args=unexpected['buildx.build.provenance']['invocation']['parameters']['args']
+        args.update({'frontend.caps':marker,'fixture-private-name.invalid':marker})
+        path.write_text(json.dumps(unexpected))
+        stderr=io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'unrecognised build parameters')
+        raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
+        d=json.loads(raw)
+        assert d['checkpoint']=='gate-inspection' and d['candidateGate']['blocked']
+        assert d['candidateGate']['blockerCount']==1
+        assert d['provenance']['frontendParameters']=={
+            'argumentsPresent':True,'unexpectedCount':2,
+            'unexpectedPublicNames':['frontend.caps'],'withheldCount':1}
+        assert not d['releaseApproved'] and 'frontend.caps' in stderr.getvalue()
+        assert marker not in raw+stderr.getvalue() and 'fixture-private-name.invalid' not in raw+stderr.getvalue()
+        path.write_text(json.dumps(md))
         for bad in (dict(exported['Metadata'],ImageID=manifest_digest),
                     dict(exported['Metadata'],RepoDigests=['registry.invalid/other@'+manifest_digest])):
             dst.write_text(json.dumps(dict(exported,Metadata=bad)))
@@ -475,6 +552,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,digest_diagnostics,promotion,publication_order):
+        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,publication_order):
             d=root/func.__name__;d.mkdir();func(d)
     static()

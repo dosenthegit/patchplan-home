@@ -4,6 +4,10 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## K37.5 follow-up
+
+Local regression cases exercise SLSA v0.2/v1 frontend parameters, missing/malformed arguments, bounded public-name diagnostics, private-looking keys/values, actual candidate gate failures and retained diagnostics, and unchanged full-gate rejection. The exact K37.5 candidate metadata and native tests must still be obtained in GitHub and on the required platforms. No mandatory acceptance requirement is removed. See [VERIFICATION-K37.5.md](VERIFICATION-K37.5.md).
+
 ## K37.3 follow-up
 
 The K37.2 ordinary CI passed Linux, Windows (both PowerShell editions), pinned 3.2.3 migration and release readiness. The real candidate diagnostic reached the verified OCI manifest but showed `containerimage.config.digest` absent in Buildx metadata. K37.3 checks the complete verified OCI chain, independently hashed registry config and exact local pull, an evidence-hashed receipt and exact Trivy target. Local synthetic regressions pass; actual K37.3 CI, candidate build, scan, native evidence and promotion are still pending. See [VERIFICATION-K37.3.md](VERIFICATION-K37.3.md). No native acceptance requirement has been removed.

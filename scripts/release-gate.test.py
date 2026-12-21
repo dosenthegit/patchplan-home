@@ -430,7 +430,10 @@ def evidence_tests(rel, good):
             docs=server(lambda s,d: s['build']['buildArgs'].__setitem__('PATCHPLAN_RELEASE_INDEX_SHA256','0'*64)))
     refused('signed input evidence differs', 'additional build contexts are not allowed',
             docs=server(lambda s,d: s['build']['buildContexts'].__setitem__('release-input','0'*64)))
-    refused('provenance param', 'unrecognised build parameters: secret-mode', docs=prov_args(lambda a: a.__setitem__('secret-mode', 'x')))
+    refused('provenance param', 'unrecognised build parameters: frontend.caps',
+            docs=prov_args(lambda a: a.__setitem__('frontend.caps', 'x')))
+    refused('private-looking provenance param', 'additional names withheld: 1',
+            docs=prov_args(lambda a: a.__setitem__('fixture-private-name.invalid', 'x')))
     refused('provenance target', 'provenance build target differs', docs=prov_args(lambda a: a.__setitem__('target', 'test-python')))
     refused('provenance filename', 'provenance shows another Dockerfile name', docs=prov_args(lambda a: a.__setitem__('filename', 'Dockerfile.alt')))
     refused('provenance locals', 'additional local contexts', docs=meta(lambda m: m['buildx.build.provenance']['invocation']['parameters']['locals'].append({'name': 'packages'})))

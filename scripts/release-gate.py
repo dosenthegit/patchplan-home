@@ -673,6 +673,51 @@ def _provenance(meta):
             'materials': prov.get('materials'), 'vcs': ((prov.get('metadata') or {}).get(bk) or {}).get('vcs') or {}}
 
 
+# Diagnostic vocabulary only, NOT an allowlist for a build. Unknown names can
+# themselves contain private data (paths, domains, tokens or personal names).
+# Only fixed public BuildKit/Buildx option labels may be printed. Keep the
+# acceptance policy independently defined in acceptance-requirements.json.
+_PUBLIC_FRONTEND_DIAGNOSTIC_NAMES = frozenset({
+    'frontend', 'frontend.caps', 'requestid', 'image-resolve-mode',
+    'force-network-mode', 'network', 'network-mode', 'security-mode',
+    'multi-platform', 'cache-imports', 'cache-from', 'cache-to',
+    'contextkey', 'dockerfilekey', 'local-sessionid', 'local:context',
+    'local:dockerfile', 'local:release-input', 'build-context',
+    'platform', 'target', 'filename', 'source', 'cmdline', 'no-cache',
+    'no-cache-filter', 'pull', 'resolve-mode', 'hostname', 'add-hosts',
+    'extra-hosts', 'shm-size', 'ulimit', 'cgroup-parent', 'build-arg',
+    'buildinfo', 'buildinfo-attrs', 'buildinfo:attrs', 'source-policy',
+    'policy', 'policy-attrs', 'policy-config', 'attest:provenance',
+    'attest:sbom', 'provenance', 'sbom', 'vcs:localdir', 'vcs:revision',
+    'vcs:source', 'vcs:dirty', 'source-date-epoch', 'epoch',
+    'export-cache', 'exporter', 'exporter-attrs', 'exporter-type',
+    'cache', 'cache-id', 'label', 'labels', 'annotation', 'annotations',
+    'frontend.attrs', 'frontend.inputs', 'frontend.opt', 'frontend.name',
+    'build-platform', 'target-platform', 'dockerfile-inline',
+    'context-subdir', 'context-subpath', 'context-subdirectory',
+    'source-map', 'source-maps', 'context', 'dockerfile', 'local',
+    'buildkit', 'buildkit.version', 'buildkit-mount-cache-id',
+})
+
+
+def unexpected_frontend_parameters(args, policy):
+    """The same strict classification is used by diagnostics and the gate."""
+    return sorted(k for k in args
+                  if not k.startswith(('build-arg:', 'context:', 'input:', 'input-metadata:'))
+                  and k not in policy['allowedFrontendParameters'])
+
+
+def frontend_parameter_diagnostic(args, policy):
+    """Bounded, names-only projection. No values or arbitrary keys leave it."""
+    if not isinstance(args, dict):
+        return {'argumentsPresent': False, 'unexpectedCount': None,
+                'unexpectedPublicNames': [], 'withheldCount': None}
+    unexpected = unexpected_frontend_parameters(args, policy)
+    public = sorted(set(unexpected) & _PUBLIC_FRONTEND_DIAGNOSTIC_NAMES)[:32]
+    return {'argumentsPresent': True, 'unexpectedCount': len(unexpected),
+            'unexpectedPublicNames': public, 'withheldCount': len(unexpected) - len(public)}
+
+
 def _report_time(value):
     if not isinstance(value, str):
         raise ValueError('scan report has no CreatedAt')
@@ -766,9 +811,13 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
                 contexts = sorted(k for k in args if k.startswith(('context:', 'input:', 'input-metadata:')))
                 check(set(contexts) == {'context:release-input'} and args.get('context:release-input') == 'local:release-input',
                       where + ': provenance shows additional build contexts: ' + ', '.join(contexts))
-                others = sorted(k for k in args if not k.startswith(('build-arg:', 'context:', 'input:', 'input-metadata:'))
-                                and k not in policy['allowedFrontendParameters'])
-                check(not others, where + ': provenance has unrecognised build parameters: ' + ', '.join(others))
+                unexpected = frontend_parameter_diagnostic(args, policy)
+                # Refuse every unknown option, including names omitted for privacy.
+                check(unexpected['unexpectedCount'] == 0,
+                      where + ': provenance has unrecognised build parameters: '
+                      + ', '.join(unexpected['unexpectedPublicNames'])
+                      + (' (additional names withheld: ' + str(unexpected['withheldCount']) + ')'
+                         if unexpected['withheldCount'] else ''))
                 check(args.get('target') == build['target'] if build['target'] else 'target' not in args or args['target'] in ('', None),
                       where + ': provenance build target differs from the evidence')
                 check(args.get('filename', policy['dockerfile']) == policy['dockerfile'], where + ': provenance shows another Dockerfile name')

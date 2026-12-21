@@ -255,22 +255,37 @@ def clean_build_source(directory, phase):
 
 
 def provenance_diagnostic(meta, commit):
-    prov = G['_provenance'](meta)
+    # Use the exact metadata consumed by verify_server_image, not a second
+    # potentially different registry provenance serializer.
+    try:
+        prov = G['_provenance'](meta)
+    except (AttributeError, TypeError):
+        prov = None
     if not prov:
-        return {'revisionState':'missing', 'signedInputContext':False}
+        return {'revisionState':'missing', 'signedInputContext':False,
+                'frontendParameters':G['frontend_parameter_diagnostic'](None, REQ['serverImage'])}
     vcs = prov.get('vcs')
     revision = vcs.get('revision') if isinstance(vcs, dict) else None
     state = ('exact' if revision == commit else 'dirty' if revision == commit + '-dirty'
              else 'missing' if revision is None else 'different')
     args = prov.get('args') if isinstance(prov.get('args'), dict) else {}
-    names = [x.get('name') for x in prov.get('locals') or [] if isinstance(x, dict)]
+    locals_list = prov.get('locals')
+    names = [x.get('name') for x in locals_list if isinstance(x, dict)] if isinstance(locals_list, list) else []
     contexts = [k for k in args if k.startswith(('context:', 'input:', 'input-metadata:'))]
     return {'revisionState':state,
             'signedInputContext':args.get('context:release-input') == 'local:release-input',
             'signedInputLocal': 'release-input' in names,
             'contextParameterCount':len(contexts),
             'unexpectedLocalCount':sum(x not in ('context','dockerfile','release-input') for x in names),
-            'releaseIndexArgumentPresent': 'build-arg:PATCHPLAN_RELEASE_INDEX_SHA256' in args}
+            'releaseIndexArgumentPresent': 'build-arg:PATCHPLAN_RELEASE_INDEX_SHA256' in args,
+            'frontendParameters':G['frontend_parameter_diagnostic'](prov.get('args'), REQ['serverImage'])}
+
+
+def print_frontend_diagnostic(projection):
+    # All fields are fixed labels, counts, or public option names from the
+    # diagnostic vocabulary. Never print an untrusted key/value directly.
+    print('K37 diagnostic: provenance frontend parameters: '
+          + json.dumps(projection['frontendParameters'], sort_keys=True), file=sys.stderr)
 
 
 def scan_diagnostics(directory):
@@ -340,6 +355,7 @@ def candidate_manifest(directory):
     report.update(checkpoint='metadata-read', metadata=diagnostic_metadata(metadata_raw, meta),
                   provenance=provenance_diagnostic(meta, commit))
     write_candidate_diagnostics(directory, report)
+    print_frontend_diagnostic(report['provenance'])
     expected = report['metadata']['configDigest']
     print('K37 diagnostic: Buildx metadata config digest:', expected['state'],
           expected['digest'] or '(not available)', file=sys.stderr)
@@ -485,6 +501,14 @@ def inspect_candidate(directory, started, index_sha):
            'scan': {'scanner': 'trivy', 'version': (directory / 'scan/version.txt').read_text().strip(),
                     'target': expected_ref + '@' + info['manifestDigest'], 'report': scan, 'exceptions': []},
            'startedAt': started, 'finishedAt': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    # Refresh the projection just before the gate evaluates the same hashed
+    # metadata; preserve it even if the gate blocks the candidate.
+    raw_meta = (directory / 'build/server-image.metadata.json').read_bytes()
+    require(sha(raw_meta) == meta['sha256'], 'Build metadata changed before verification')
+    report = G['strict_json']((directory.parent / 'candidate-digest-diagnostics.json').read_bytes())
+    report.update(provenance=provenance_diagnostic(G['strict_json'](raw_meta), commit),
+                  checkpoint='gate-inspection')
+    write_candidate_diagnostics(directory, report)
     errors = []
     def check(ok, message):
         if not ok:
@@ -499,6 +523,10 @@ def inspect_candidate(directory, started, index_sha):
     # Do not echo arbitrary provenance/scan fields into public job logs.
     # The first diagnostic clause describes the failed check without its value.
     safe_errors = [': '.join(e.split(': ', 2)[:2]) for e in blockers]
+    report['candidateGate'] = {'blocked':bool(blockers), 'blockerCount':len(blockers),
+                               'criticalReviewRequired':bool(review)}
+    write_candidate_diagnostics(directory, report)
+    print_frontend_diagnostic(report['provenance'])
     require(not blockers, 'Candidate provenance/scan invalid: ' + '; '.join(safe_errors))
     for e in review:
         ids = re.findall(r'\bCVE-[0-9]{4}-[0-9]{4,12}\b', e)
