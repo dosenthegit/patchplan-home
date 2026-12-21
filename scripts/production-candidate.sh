@@ -13,6 +13,7 @@ candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 tag="$candidate:commit-$GITHUB_SHA-run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
 python3 -I scripts/release-gate.py release-packages --pubkey "$PRODUCTION_PUBKEY" --scope signing
 export BUILDX_METADATA_PROVENANCE=max BUILDX_GIT_INFO=true BUILDX_GIT_CHECK_DIRTY=true
+docker buildx version
 docker buildx build --platform linux/amd64 --provenance=mode=max \
   --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$PRODUCTION_PUBKEY" \
   --metadata-file "$evidence/build/server-image.metadata.json" \

@@ -73,6 +73,14 @@ jobs:
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset REGISTRY_TOKEN
           bash scripts/production-candidate.sh
+      - name: Keep safe digest diagnostics even when the candidate fails
+        if: ${{ always() && (steps.candidate.outcome == 'success' || steps.candidate.outcome == 'failure') }}
+        uses: actions/upload-artifact@v5
+        with:
+          name: k37-candidate-digest-diagnostics-NOT-RELEASE-APPROVED
+          path: ${{ runner.temp }}/patchplan-k37/candidate-digest-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Attest the privately staged candidate digest
         uses: actions/attest-build-provenance@v3
         with:

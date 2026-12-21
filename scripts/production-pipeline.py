@@ -144,17 +144,113 @@ def select_manifest(raw):
     return choices[0]['digest']
 
 
+# K37.2 diagnostics are deliberately a fixed-schema projection. Raw metadata,
+# annotations, image config, registry errors and environment variables may contain
+# sensitive data and must never be copied into a public Actions artifact.
+_DIAGNOSTIC_MEDIA_TYPES = G['MANIFEST_TYPES'] | G['INDEX_TYPES'] | {
+    'application/vnd.oci.image.config.v1+json',
+    'application/vnd.docker.container.image.v1+json',
+    'application/vnd.oci.artifact.manifest.v1+json',
+}
+
+
+def diagnostic_digest(obj, key):
+    if not isinstance(obj, dict) or key not in obj:
+        return {'state': 'missing', 'digest': None}
+    value = obj[key]
+    valid = isinstance(value, str) and DIGEST.fullmatch(value)
+    return {'state': 'valid' if valid else 'invalid', 'digest': value if valid else None}
+
+
+def diagnostic_descriptor(obj):
+    if not isinstance(obj, dict):
+        return {'state': 'missing' if obj is None else 'invalid'}
+    media = obj.get('mediaType')
+    size = obj.get('size')
+    result = {'state': 'object', 'digest': diagnostic_digest(obj, 'digest'),
+              'mediaType': media if isinstance(media, str) and media in _DIAGNOSTIC_MEDIA_TYPES else None,
+              'size': size if type(size) is int and 0 <= size <= 2**53 - 1 else None}
+    platform = obj.get('platform')
+    if isinstance(platform, dict):
+        os_name, architecture = platform.get('os'), platform.get('architecture')
+        result['platform'] = {'os': os_name if os_name in ('linux', 'windows', 'unknown') else None,
+                              'architecture': architecture if architecture in ('amd64', 'arm64', 'unknown') else None}
+    annotations = obj.get('annotations')
+    if isinstance(annotations, dict):
+        result['attestationManifest'] = annotations.get('vnd.docker.reference.type') == 'attestation-manifest'
+        result['attestationSubject'] = diagnostic_digest(annotations, 'vnd.docker.reference.digest')
+    return result
+
+
+def diagnostic_metadata(raw, meta):
+    metadata = meta if isinstance(meta, dict) else {}
+    provenance = metadata.get('buildx.build.provenance')
+    # Record presence/shape, not the content of provenance or warnings.
+    return {'sha256': 'sha256:' + sha(raw), 'isObject': isinstance(meta, dict),
+            'outputDigest': diagnostic_digest(metadata, 'containerimage.digest'),
+            'configDigest': diagnostic_digest(metadata, 'containerimage.config.digest'),
+            'descriptor': diagnostic_descriptor(metadata.get('containerimage.descriptor')),
+            'provenancePresent': 'buildx.build.provenance' in metadata,
+            'provenanceIsObject': isinstance(provenance, dict),
+            'provenanceHasInvocation': isinstance(provenance, dict) and 'invocation' in provenance,
+            'provenanceHasBuildDefinition': isinstance(provenance, dict) and 'buildDefinition' in provenance}
+
+
+def diagnostic_document(raw, doc):
+    # raw_manifest has already verified the exact bytes against a registry digest.
+    result = diagnostic_descriptor(doc)
+    result['verifiedSha256'] = 'sha256:' + sha(raw)
+    if isinstance(doc, dict):
+        manifests = doc.get('manifests')
+        if isinstance(manifests, list):
+            result['manifestCount'] = len(manifests)
+            result['manifests'] = [diagnostic_descriptor(item) for item in manifests[:16]]
+            result['manifestsTruncated'] = len(manifests) > 16
+        if 'config' in doc:
+            result['config'] = diagnostic_descriptor(doc['config'])
+    return result
+
+
+def write_candidate_diagnostics(directory, report):
+    # Separate from normal evidence. Upload only this exact, sanitized file.
+    path = directory.parent / 'candidate-digest-diagnostics.json'
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(report, sort_keys=True, indent=2) + '\n')
+    temporary.replace(path)
+
+
 def candidate_manifest(directory):
     repo, commit = checkout()
     ref = 'ghcr.io/' + repo.lower() + '-candidate'
-    meta = json.loads((directory / 'build/server-image.metadata.json').read_text())
+    metadata_raw = (directory / 'build/server-image.metadata.json').read_bytes()
+    meta = json.loads(metadata_raw)
+    report = {'schemaVersion': 1, 'diagnosticOnly': True, 'releaseApproved': False,
+              'commit': commit, 'checkpoint': 'metadata-read',
+              'metadata': diagnostic_metadata(metadata_raw, meta)}
+    write_candidate_diagnostics(directory, report)
+    expected = report['metadata']['configDigest']
+    print('K37 diagnostic: Buildx metadata config digest:', expected['state'],
+          expected['digest'] or '(not available)', file=sys.stderr)
     index = meta.get('containerimage.digest', '')
     require(DIGEST.fullmatch(index), 'Buildx did not record an output digest')
     top = raw_manifest(ref + '@' + index, index)
+    report.update(checkpoint='index-verified', index=diagnostic_document(top, json.loads(top)))
+    write_candidate_diagnostics(directory, report)
     sub = select_manifest(top)
     require(sub is not None, 'Expected OCI index with BuildKit provenance')
     raw = raw_manifest(ref + '@' + sub, sub)
-    config = json.loads(raw).get('config', {}).get('digest')
+    manifest = json.loads(raw)
+    actual = diagnostic_digest(manifest.get('config') if isinstance(manifest, dict) else None, 'digest')
+    report.update(checkpoint='manifest-verified', manifest=diagnostic_document(raw, manifest),
+                  selectedManifestDigest=sub,
+                  configDigestMatches=expected['state'] == 'valid' and actual['state'] == 'valid'
+                  and expected['digest'] == actual['digest'])
+    write_candidate_diagnostics(directory, report)
+    print('K37 diagnostic: Registry index digest:', index, file=sys.stderr)
+    print('K37 diagnostic: Registry selected manifest digest:', sub, file=sys.stderr)
+    print('K37 diagnostic: Registry manifest config digest:', actual['state'],
+          actual['digest'] or '(not available)', file=sys.stderr)
+    config = manifest.get('config', {}).get('digest')
     require(DIGEST.fullmatch(config or '') and meta.get('containerimage.config.digest') == config,
             'Build metadata and image config digest differ')
     (directory / 'image').mkdir(exist_ok=True)

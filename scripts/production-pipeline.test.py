@@ -1,5 +1,7 @@
 """K37 regression fixtures. No registry, release credentials, native evidence or publication."""
 import base64
+import contextlib
+import io
 import datetime as dt
 import hashlib
 import json
@@ -102,6 +104,79 @@ def core(work):
     print('PASS: independent key roles, exact CI/pinned baseline, registry privacy, digest validation, safe private evidence extraction')
 
 
+def digest_diagnostics(work):
+    # Model actual Buildx OCI index + provenance attestation output, using locally
+    # generated digests and no registry, signing key or real deployment values.
+    cfg = {'mediaType': 'application/vnd.oci.image.config.v1+json', 'digest': D3, 'size': 913}
+    manifest_type = 'application/vnd.oci.image.manifest.v1+json'
+    index_type = 'application/vnd.oci.image.index.v1+json'
+    secret_marker = 'SYNTHETIC-PRIVATE-VALUE-MUST-NOT-BE-EXPORTED'
+    manifest = json.dumps({'schemaVersion': 2, 'mediaType': manifest_type, 'config': cfg,
+                          'layers': [], 'annotations': {'fixture': secret_marker}}).encode()
+    manifest_digest = 'sha256:' + hashlib.sha256(manifest).hexdigest()
+    index_doc = {'schemaVersion': 2, 'mediaType': index_type, 'manifests': [
+        {'mediaType': manifest_type, 'digest': manifest_digest, 'size': len(manifest),
+         'platform': {'os': 'linux', 'architecture': 'amd64', 'os.version': secret_marker}},
+        {'mediaType': manifest_type, 'digest': D2, 'size': 512,
+         'platform': {'os': 'unknown', 'architecture': 'unknown'},
+         'annotations': {'vnd.docker.reference.type': 'attestation-manifest',
+                         'vnd.docker.reference.digest': manifest_digest, 'private': secret_marker}}]}
+    index = json.dumps(index_doc).encode()
+    index_digest = 'sha256:' + hashlib.sha256(index).hexdigest()
+    meta = {'containerimage.digest': index_digest, 'containerimage.config.digest': D3,
+            'containerimage.descriptor': {'mediaType': index_type, 'digest': index_digest, 'size': len(index),
+                                          'annotations': {'private': secret_marker}},
+            'buildx.build.provenance': {'invocation': {'parameters': {'fixture': secret_marker}}},
+            secret_marker: secret_marker}
+    ref = 'ghcr.io/' + REPO + '-candidate'
+    def run(label, metadata, state, matches, tamper_index=False):
+        folder = work / label / 'candidate-metadata'
+        (folder / 'build').mkdir(parents=True)
+        (folder / 'build/server-image.metadata.json').write_text(json.dumps(metadata))
+        def output(*args):
+            assert args[:4] == ('docker', 'buildx', 'imagetools', 'inspect')
+            assert args[4] == '--raw'
+            if args[5] == ref + '@' + index_digest:
+                return index + (b'altered' if tamper_index else b'\n')
+            assert args[5] == ref + '@' + manifest_digest
+            return manifest
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(M, {'checkout': lambda: (REPO, COMMIT), 'output': output}), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            if tamper_index:
+                reject(lambda: P['candidate_manifest'](folder), 'Registry manifest bytes differ')
+            elif matches:
+                P['candidate_manifest'](folder)
+            else:
+                reject(lambda: P['candidate_manifest'](folder), 'Build metadata and image config digest differ')
+        report_bytes = (folder.parent / 'candidate-digest-diagnostics.json').read_text()
+        assert secret_marker not in report_bytes + stdout.getvalue() + stderr.getvalue()
+        report = json.loads(report_bytes)
+        assert report['diagnosticOnly'] and not report['releaseApproved'] and report['commit'] == COMMIT
+        assert report['metadata']['configDigest']['state'] == state
+        assert report['metadata']['outputDigest']['digest'] == index_digest
+        if tamper_index:
+            assert report['checkpoint'] == 'metadata-read' and 'index' not in report
+        else:
+            assert report['checkpoint'] == 'manifest-verified'
+            assert report['index']['verifiedSha256'] == index_digest
+            assert report['index']['manifests'][1]['attestationSubject']['digest'] == manifest_digest
+            assert report['manifest']['verifiedSha256'] == manifest_digest
+            assert report['manifest']['config']['digest']['digest'] == D3
+            assert report['configDigestMatches'] is matches
+        assert (folder / 'candidate.json').is_file() is matches
+        assert (folder / 'image/manifest.json').is_file() is matches
+        assert stdout.getvalue().strip() == (ref + '@' + manifest_digest if matches else '')
+    run('matching', meta, 'valid', True)
+    missing = dict(meta); del missing['containerimage.config.digest']
+    run('missing', missing, 'missing', False)
+    run('mismatch', dict(meta, **{'containerimage.config.digest': D1}), 'valid', False)
+    run('invalid', dict(meta, **{'containerimage.config.digest': secret_marker}), 'invalid', False)
+    run('invalid-type', dict(meta, **{'containerimage.config.digest': {'private': secret_marker}}), 'invalid', False)
+    run('tampered-index', meta, 'valid', False, tamper_index=True)
+    print('PASS: digest diagnostics survive strict rejection, expose only allowlisted fields, and never approve a rejected candidate')
+
+
 def promotion(work):
     packages=work/'packages'; packages.mkdir()
     evidence=work/'evidence'; evidence.mkdir()
@@ -193,6 +268,11 @@ def static():
         assert workflow.index('Set runner-local Docker configuration path') < workflow.index('uses: actions/checkout')
     ci = (ROOT/'.github/workflows/ci.yml').read_text()
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
+    diagnostics = wf.split('- name: Keep safe digest diagnostics even when the candidate fails', 1)[1].split('      - name:', 1)[0]
+    assert 'always()' in diagnostics and "steps.candidate.outcome == 'failure'" in diagnostics
+    assert 'path: ${{ runner.temp }}/patchplan-k37/candidate-digest-diagnostics.json' in diagnostics
+    assert 'candidate-metadata/' not in diagnostics and 'release-packages' not in diagnostics
+    assert wf.index('Keep safe digest diagnostics') < wf.index('Attest the privately staged candidate digest') < wf.index('Remove local private material')
     assert 'private-evidence' in pub and 'secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN' in pub
     assert not any(s in wf+pub for s in ('continue-on-error','|| true','set +e'))
     sign=(ROOT/'scripts/production-sign.sh').read_text()
@@ -209,6 +289,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,promotion,publication_order):
+        for func in (core,digest_diagnostics,promotion,publication_order):
             d=root/func.__name__;d.mkdir();func(d)
     static()

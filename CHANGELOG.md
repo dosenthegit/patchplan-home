@@ -2,6 +2,7 @@
 
 Server 3.3.0, package release 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- K37.2 diagnostic: retain a fixed-schema, non-secret digest/descriptor report before the strict candidate digest gate; make the report available even on candidate failure. No acceptance or publication checks changed.
 - K37.1: initialize runner-local Docker configuration in a step, not job-level expressions; validate every workflow with pinned actionlint in mandatory CI. No runtime or signing-policy changes.
 - K37: pin all external Dockerfile images to the digests resolved in the green RC5 Lab run. Add separate private production-candidate and gate-controlled production-publish workflows, independent key roles, verified exact-commit CI/candidate attestations, digest-bound Trivy scan, protected evidence retrieval and no-overwrite publication. No agent, Guard, server or acceptance-rule change.
 
