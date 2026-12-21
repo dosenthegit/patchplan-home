@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -363,5 +364,33 @@ func TestLongRunningInstallIsNeverCancelledByDeadline(t *testing.T) {
 	}
 	if f.installs != 1 || len(f.reports) != 1 || f.reports[0].State != "installed" || holdCode(t, e) != "" {
 		t.Fatalf("long installation: installs %d, reports %+v, hold %q", f.installs, f.reports, holdCode(t, e))
+	}
+}
+
+func TestRejectedArchiveIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name, state string, age time.Duration) {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(`{"result":{"state":"`+state+`"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("rejected-unknown.json", "unknown", 1000*time.Hour)
+	for i := 0; i < 60; i++ {
+		put(fmt.Sprintf("rejected-%02d.json", i), "action", time.Duration(i)*time.Hour)
+	}
+	pruneRejected(dir, 50)
+	left, _ := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
+	if len(left) != 51 {
+		t.Fatalf("kept %d files", len(left))
+	}
+	for _, name := range []string{"rejected-unknown.json", "rejected-00.json", "rejected-49.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("removed %s", name)
+		}
 	}
 }

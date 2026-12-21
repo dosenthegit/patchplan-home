@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -232,6 +233,37 @@ func readExecutorResult(dir, id string) (*result, bool) {
 		return &r.Result, true
 	}
 	return nil, false
+}
+
+const keepRejected = 50
+
+// pruneRejected bounds the archive of rejected results. The server decides how many results it
+// rejects and up to 256 KiB of what each contains, so without a limit a compromised server could
+// fill the disk even of an Inventory only host. Unknown outcomes are never removed: they carry a
+// local hold that stops new claims, so the server cannot multiply them.
+func pruneRejected(dir string, keep int) {
+	type archived struct {
+		path string
+		mod  time.Time
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
+	if err != nil || len(matches) <= keep {
+		return
+	}
+	var files []archived
+	for _, path := range matches {
+		b, err := readPrivate(path, 4<<20)
+		if err != nil || strings.Contains(string(b), `"state":"unknown"`) {
+			continue
+		}
+		if st, err := os.Lstat(path); err == nil {
+			files = append(files, archived{path, st.ModTime()})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	for i := keep; i < len(files); i++ {
+		_ = os.Remove(files[i].path)
+	}
 }
 
 func clearCompleted(dir string) {

@@ -509,6 +509,11 @@ function Publish-Result([hashtable]$Entry) {
             Move-Item -LiteralPath $journal -Destination $destination
             Write-StateFile (Join-Path $directory 'diagnostic.json') (@{id=$Entry.id;status=$status;state=[string]$payload.state} | ConvertTo-Json -Compress)
             Write-RunnerLog 'result-rejected' @{status=$status;job=$Entry.id}
+            # As in the Go engine: the server decides how many results it rejects, so keep the newest 50.
+            # Unknown outcomes are never removed; their local hold stops new claims.
+            @(Get-ChildItem -LiteralPath (Split-Path $journal) -Filter 'rejected-*.json' -File |
+                Where-Object { -not (Select-String -LiteralPath $_.FullName -Pattern '"state":\s*"unknown"' -Quiet) } |
+                Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 50) | Remove-Item -Force -ErrorAction SilentlyContinue
             return $true
         }
         Write-RunnerLog 'result-undelivered' @{status=$status;job=$Entry.id}

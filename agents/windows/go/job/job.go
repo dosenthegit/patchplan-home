@@ -337,6 +337,7 @@ func (e Engine) publish(ctx context.Context, current *entry) error {
 				return err
 			}
 			writeDiagnostic(e.dir(), Diagnostic{ID: result.ID, Status: status, State: result.State})
+			pruneRejected(e.dir(), keepRejected)
 			return nil
 		case "auth":
 			return fmt.Errorf("%w: HTTP %d, check the agent token", ErrUndelivered, status)

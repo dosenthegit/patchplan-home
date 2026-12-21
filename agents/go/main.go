@@ -922,6 +922,7 @@ func (a *agent) deliver(path string,e journal) (delivery,error) {
 			writeDiagnostic(dir,deliveryDiagnostic{ID:e.ID,Status:status,State:e.Result.State})
 			fmt.Fprintln(os.Stderr,"PPH_RESULT_REJECTED: HTTP",status,"job",e.ID,"archived as",filepath.Base(archive))
 			if err:=os.Remove(path); err!=nil { return retryLater,err }
+			pruneRejected(dir,keepRejected)
 			clearCompleted(dir)
 			return rejected,nil
 		case authProblem:

@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -121,6 +123,35 @@ func ReadDiagnostic(dir string) *Diagnostic {
 		return nil
 	}
 	return &d
+}
+
+const keepRejected = 50
+
+// pruneRejected bounds the archive of rejected results, as on Linux: the server controls how many
+// there are and most of their contents. Unknown outcomes are kept; their hold stops new claims.
+func pruneRejected(dir string, keep int) {
+	type archived struct {
+		path string
+		mod  time.Time
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
+	if err != nil || len(matches) <= keep {
+		return
+	}
+	var files []archived
+	for _, path := range matches {
+		b, err := readLimited(path, 4<<20)
+		if err != nil || strings.Contains(string(b), `"state":"unknown"`) {
+			continue
+		}
+		if st, err := os.Lstat(path); err == nil {
+			files = append(files, archived{path, st.ModTime()})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
+	for i := keep; i < len(files); i++ {
+		_ = os.Remove(files[i].path)
+	}
 }
 
 // quarantine keeps an unreadable journal unchanged under a new name and sets a hold.
