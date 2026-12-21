@@ -716,6 +716,51 @@ def evidence_tests(rel, good):
           'evidence after a Dockerfile or source change, a Dockerfile outside the commit, an unpinned Dockerfile and synthetic evidence')
 
 
+def reuse_tests(rel, good):
+    repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c'*64 + '\n')
+    for name in ('scripts/risk-release.py', 'release/risk-policy.json', 'release/trust-roots.json'):
+        shutil.copy2(ROOT/name, repo/name)
+    git(repo,'add','-A');git(repo,'commit','-qm','K38 fixture policy')
+    old, old_sha, old_tree = repo_state(repo)
+    (repo/'README.md').write_text('Synthetic documentation change\n')
+    git(repo,'add','-A');git(repo,'commit','-qm','documentation only')
+    new, new_sha, new_tree = repo_state(repo)
+    _, refs = G['check_dockerfile']((repo/'Dockerfile').read_text())
+    owner = rel.keys['owner']
+    seed = os.urandom(32)
+    pub = RF['public_b64'](seed)
+    prior = AF['documents'](good, old, refs, synthetic=False, dockerfile_sha256=old_sha, source_tree=old_tree, pubkey=owner)
+    fresh = AF['documents'](good, new, refs, synthetic=False, dockerfile_sha256=new_sha, source_tree=new_tree, pubkey=owner)
+    mixed = copy.deepcopy(prior)
+    mixed['server-image'] = fresh['server-image']
+    evidence = rel.work/'k38-mixed'
+    AF['write'](evidence,mixed,seed)
+    def cli(commit=new):
+        return subprocess.run([sys.executable,'-I',str(repo/'scripts/release-gate.py'),str(good),'--pubkey',owner,
+            '--dockerfile',str(repo/'Dockerfile'),'--evidence',str(evidence),'--evidence-pubkey',pub,'--git-commit',commit],
+            capture_output=True,text=True,cwd=repo)
+    r=cli()
+    assert r.returncode==0,r.stdout+r.stderr
+    # Substitution of an old signed document must preserve the tested package hashes.
+    bad=copy.deepcopy(mixed);bad['debian-12'][0]['artifacts'][0]['sha256']='0'*64
+    AF['write'](evidence,bad,seed)
+    assert 'artifact hash does not match' in cli().stdout
+    bad=copy.deepcopy(mixed);bad['debian-12'][0]['synthetic']=True
+    AF['write'](evidence,bad,seed)
+    assert 'synthetic test fixture' in cli().stdout
+    bad=copy.deepcopy(mixed);bad['debian-12'][0]['startedAt']='2020-01-01T00:00:00Z'
+    AF['write'](evidence,bad,seed)
+    assert 'prior evidence requires fresh' in cli().stdout
+    AF['write'](evidence,prior,seed)
+    assert 'Evidence server-image: evidence is for another release' in cli().stdout
+    AF['write'](evidence,mixed,seed)
+    # A change in the security boundary cannot use the old platform reports.
+    (repo/'server.mjs').write_text('// synthetic changed boundary\n')
+    git(repo,'add','-A');git(repo,'commit','-qm','unknown source change')
+    assert 'prior evidence requires fresh' in cli(git(repo,'rev-parse','HEAD')).stdout
+    print('PASS: K38 full gate with signed ancestor evidence, package mismatches, synthetic/stale evidence, server and unknown-change refusal')
+
+
 def main():
     work = Path(tempfile.mkdtemp(prefix='gate-', dir=os.path.expanduser('~')))
     os.chmod(work, 0o700)
@@ -724,6 +769,7 @@ def main():
         good = release_set_tests(rel)
         dockerfile_tests()
         evidence_tests(rel, good)
+        reuse_tests(rel, good)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

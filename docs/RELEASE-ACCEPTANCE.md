@@ -1,5 +1,7 @@
 # Patchplan Home – release acceptance and evidence (K-01, K-03, K-06, K-12, K-13)
 
+K38: see [risk-based release acceptance](RISK-BASED-RELEASE.md) for the conditional reuse of original signed native documents and automated candidate observations. The complete catalogue remains mandatory for the first baseline.
+
 Applies only to Patchplan Home Edition. This document describes what `scripts/release-gate.py` requires before approving a release and how evidence is produced and verified. **3.3.0 is still NOT RELEASE-APPROVED.** K37 pins the Dockerfile and adds a protected GitHub production workflow. Actual production signing, digest-bound build/scan and signed native evidence remain outstanding. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md). The full gate below remains mandatory and unchanged.
 
 ## 1. Two gate levels

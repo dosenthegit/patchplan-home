@@ -46,6 +46,7 @@ jobs:
           bash -n scripts/build-scanner.sh
           bash -n scripts/node-base-review.sh
           python3 -I scripts/security-hardening.test.py
+          python3 -I scripts/risk-release.test.py
       - name: Python suites
         run: |
           set -e

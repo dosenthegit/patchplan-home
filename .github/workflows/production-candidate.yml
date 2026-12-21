@@ -105,6 +105,17 @@ jobs:
             ${{ runner.temp }}/patchplan-k37/candidate-metadata/scan/server-image.trivy.json
           if-no-files-found: error
           retention-days: 30
+      - name: Attest generated candidate observations
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/patchplan-k37/observations/observations.json
+      - name: Export candidate observations for independent review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k38-candidate-observations
+          path: ${{ runner.temp }}/patchplan-k37/observations/
+          if-no-files-found: error
+          retention-days: 30
       - name: Remove local private material and registry credentials
         if: always()
         run: |

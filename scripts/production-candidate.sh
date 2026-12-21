@@ -53,6 +53,7 @@ actual_index=$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --entrypoint sha256sum "$ref" /app/home-packages/RELEASE-INDEX.json | cut -d' ' -f1)
 test "$actual_index" = "$index_sha"
 python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha"
+python3 -I scripts/candidate-observations.py emit "$evidence" "$work/ci" "$work/observations" "$started" "$GITHUB_RUN_ID" "$CI_RUN_ID"
 # Metadata contains only build information and a dependency scan. Never upload
 # signed release-input/, keys, Docker credentials or native test evidence here.
 python3 - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"

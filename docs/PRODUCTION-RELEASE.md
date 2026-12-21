@@ -1,5 +1,7 @@
 # Patchplan Home 3.3.0 – production release pipeline (K37)
 
+K38: see [risk-based release acceptance](RISK-BASED-RELEASE.md) for the conditional reuse of original signed native documents and automated candidate observations. The complete catalogue remains mandatory for the first baseline.
+
 See [K37.10 scanner rebuild and candidate checks](../VERIFICATION-K37.10.md) for the current review procedure.
 
 See [K37.7 security hardening and verification](../VERIFICATION-K37.7.md) for the runtime changes, scanner review and remaining checks.

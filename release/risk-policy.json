@@ -1,0 +1,8 @@
+{
+  "schema": "patchplan-home-risk-policy-v1",
+  "baseline": "Complete signed native evidence per platform",
+  "reuse": "Original signed platform document and logs, unchanged required artifacts, ancestral commit, maximum age 365 days",
+  "server": "Fresh evidence for every candidate",
+  "unknown": "Full acceptance",
+  "decision": "No automatic approval or CVE exception"
+}

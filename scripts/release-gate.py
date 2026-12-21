@@ -412,11 +412,18 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
         check(doc['schema'] == req['evidenceSchema'] and doc['product'] == 'patchplan-home' and doc['edition'] == 'home', where + ': not Home acceptance evidence')
         check(doc['synthetic'] is False, where + ': synthetic test fixture evidence can never be release acceptance')
         rel = doc['release']
-        check(isinstance(rel, dict) and rel == {'serverVersion': expected['serverVersion'], 'agentVersion': expected['agentVersion'],
-                                                'guardVersion': expected['guardVersion'], 'apiVersion': expected['apiVersion'],
-                                                'gitCommit': expected['gitCommit'], 'releaseIndexSha256': index_sha,
-                                                'dockerfileSha256': expected['dockerfileSha256']},
-              where + ': evidence is for another release, commit, Dockerfile or release index')
+        binding = {'serverVersion': expected['serverVersion'], 'agentVersion': expected['agentVersion'],
+                   'guardVersion': expected['guardVersion'], 'apiVersion': expected['apiVersion'],
+                   'gitCommit': expected['gitCommit'], 'releaseIndexSha256': index_sha,
+                   'dockerfileSha256': expected['dockerfileSha256']}
+        if isinstance(rel, dict) and rel.get('gitCommit') != expected['gitCommit'] and platform['family'] != 'server':
+            try:
+                policy = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))
+                binding = policy['reused_release'](doc, platform, expected, index_sha, now)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                # Leave current binding in place. The normal mismatch check fails closed.
+                check(False, where + ': prior evidence requires fresh acceptance or verified unchanged scope')
+        check(isinstance(rel, dict) and rel == binding, where + ': evidence is for another release, commit, Dockerfile or release index')
         src = doc['source']
         ok_src = isinstance(src, dict) and set(src) == {'kind', 'id', 'url', 'operator', 'attestation'} and src['kind'] in req['sourceKinds'] \
             and isinstance(src['id'], str) and 3 <= len(src['id']) <= 200 and isinstance(src['operator'], str) and src['operator'].strip()
@@ -491,8 +498,12 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                 f = directory / log
                 data = f.read_bytes() if f.is_file() and not f.is_symlink() else b''
                 check(data and hashlib.sha256(data).hexdigest() == t['logSha256'], label + ': log missing or altered')
-                check(expected['gitCommit'].encode() in data and ('TEST ' + str(t['id'])).encode() in data and b'RESULT PASS' in data,
+                check(binding['gitCommit'].encode() in data and ('TEST ' + str(t['id'])).encode() in data and b'RESULT PASS' in data,
                       label + ': log is not bound to this commit and test (header and RESULT line required)')
+                if binding['gitCommit'] != expected['gitCommit']:
+                    lines = set(data.decode('utf-8', 'replace').splitlines())
+                    check(all(line in lines for line in ('COMMIT '+binding['gitCommit'], 'PLATFORM '+pid,
+                        'TEST '+str(t['id']), 'RESULT PASS')), label + ': reused evidence log identity mismatch')
                 if bound_images:
                     lines = set(data.decode('utf-8', 'replace').splitlines())
                     check(any(isinstance(i, str) and 'IMAGE ' + i in lines for i in bound_images),
