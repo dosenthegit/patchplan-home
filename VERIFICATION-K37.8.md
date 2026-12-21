@@ -1,9 +1,8 @@
-# K37.8 existing candidate review
+# K37.8.1 existing candidate review
 
-Create branch `review/k37-8` from commit `831743e9f50775e5724ff0bdfd6fd5184d313ff7`.
-Overlay this snapshot in a clean checkout and push the branch. Keep main at
-the original candidate commit. The push triggers K37.8 existing candidate
-review. Use Re-run jobs on that run if necessary. Normal CI may run its own
+Continue on the existing `review/k37-8` branch. Overlay this snapshot in a clean checkout
+and push that branch to trigger K37.8.1. Keep main at the frozen candidate commit.
+Use Re-run jobs on that run if necessary. Normal CI may run its own
 test builds independently. This workflow never rebuilds or starts the candidate.
 Do not merge the review branch before promoting the frozen candidate. A new
 main commit requires new CI and candidate evidence under the existing policy.
@@ -31,3 +30,13 @@ This review does not refresh the original scan, replace native evidence or
 approve publication. Keep the report separate from the signed evidence tree.
 Local tests use synthetic files and mocked registry calls. Live GHCR access
 and the actual archive outcome require GitHub Actions.
+
+K37.8.1 requires exactly one 83-byte ASCII text file matching both SHA-256
+fingerprints recorded by K37.8. It must lack archive magic and MiniZip
+indicators. The file remains subject to regular content scanning and is
+reported separately from decoded GZIP archives. Other invalid GZIP files
+still block completion. The normal candidate scanner has no classifier.
+The bounded second pass checks Debian package lists for the exact path.
+Unlisted or unavailable ownership is inconclusive. The alternatives flag
+only identifies a path and header pattern. Neither observation establishes
+provenance. No exception or release approval is granted.

@@ -187,7 +187,7 @@ def review_archive(kind, data, r, depth=1, path=''):
         r['archiveFailures'][kind] += 1
 
 
-def inspect_tar(stream):
+def inspect_tar(stream, classify=None):
     r = result('completed')
     used = 0
     with tarfile.open(fileobj=stream, mode='r|') as t:
@@ -203,6 +203,8 @@ def inspect_tar(stream):
             with t.extractfile(m) as f:
                 prefix = f.read(512)
                 kind = archive_type(m.name, prefix)
+                if kind == "gzip" and classify and classify(m, prefix):
+                    kind = None
                 if kind and m.size <= MAX_ZIP:
                     data = prefix + f.read()
                     r['fileContentIndicators'] += any(s in data for s in SYMBOLS)
@@ -219,7 +221,7 @@ def inspect_tar(stream):
     return r
 
 
-def review_image(ref, local_id, temp_dir, run=subprocess.run):
+def review_image(ref, local_id, temp_dir, run=subprocess.run, inspector=inspect_tar):
     # Create without ever starting. No mounts, no network, no pulls. Inspect
     # only identity and mounts, export to an anonymous runner-local file.
     cid = None
@@ -243,7 +245,7 @@ def review_image(ref, local_id, temp_dir, run=subprocess.run):
                 r['limitReached'] = True
                 return r
             f.seek(0)
-            r = inspect_tar(f)
+            r = inspector(f)
     except (OSError, ValueError, TypeError, UnicodeError, EOFError, tarfile.TarError, subprocess.SubprocessError):
         pass
     finally:

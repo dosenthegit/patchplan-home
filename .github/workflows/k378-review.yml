@@ -1,4 +1,4 @@
-name: K37.8 existing candidate review
+name: K37.8.1 existing candidate review
 on:
   push:
     branches: [review/k37-8]
