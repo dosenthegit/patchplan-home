@@ -4,6 +4,10 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## K37.6 follow-up
+
+Local regression tests cover constrained named-context options, the actual candidate inspector and full gate, rejected variants, safe output, and a bounded static MiniZip review using a synthetic tar/ZIP and mocked stopped-container lifecycle. Ordinary CI and the protected candidate builder run a real synthetic BuildKit probe. The supplied K37.5 run does not establish K37.6 success. The required Go-dependent tests, actual Docker/BuildKit execution and native acceptance remain outstanding; no mandatory test is removed. See [VERIFICATION-K37.6.md](VERIFICATION-K37.6.md).
+
 ## K37.5 follow-up
 
 Local regression cases exercise SLSA v0.2/v1 frontend parameters, missing/malformed arguments, bounded public-name diagnostics, private-looking keys/values, actual candidate gate failures and retained diagnostics, and unchanged full-gate rejection. The exact K37.5 candidate metadata and native tests must still be obtained in GitHub and on the required platforms. No mandatory acceptance requirement is removed. See [VERIFICATION-K37.5.md](VERIFICATION-K37.5.md).

@@ -37,7 +37,7 @@ jobs:
       - name: Bash release script syntax
         run: |
           set -euo pipefail
-          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh; do
+          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh; do
             bash -n "$script"
           done
       - name: Python suites
@@ -47,6 +47,8 @@ jobs:
           python3 -I scripts/check-shared-sources.py
           python3 -I scripts/check-git-files.py
           python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
+      - name: Verify actual BuildKit named-context provenance (synthetic, no signing)
+        run: bash scripts/check-buildkit-provenance.sh
       - name: Installation flows in a chroot (Linux, fixture Guard/runtime)
         run: sudo python3 -I scripts/home-setup-isolated.test.py
       - name: Image (all suites run inside the build)
@@ -58,7 +60,7 @@ jobs:
       - name: Start the final development image as UID 1000
         run: bash scripts/image-runtime-smoke.sh patchplan-home:ci build
       - name: Keep the development image metadata
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: dev-image-metadata, path: dev-image-metadata.json, if-no-files-found: error}
       - name: Build signed prebuilt regression image (disposable CI key only)
         # Reproduce umask 077 and use the real Go binaries and signer. This is
@@ -67,7 +69,7 @@ jobs:
       - name: Start the final signed prebuilt regression image as UID 1000
         run: bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt
       - name: Keep the signed regression image metadata
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: signed-test-image-metadata, path: signed-test-image-metadata.json, if-no-files-found: error}
   migration-323:
     # K-02: PASS only for the baseline whose SHA-256 is pinned in release/baseline-3.2.3.json and a
@@ -86,7 +88,7 @@ jobs:
         run: sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json
       - name: Keep the migration result and log
         if: always()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: migration-323, path: 'migration-result.json*', if-no-files-found: error}
   windows:
     runs-on: windows-latest
@@ -157,8 +159,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with: {name: migration-323}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: migration-323, digest-mismatch: error}
       - name: CI results for this commit
         run: |
           set -e
@@ -172,5 +174,5 @@ jobs:
           PY
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with: {subject-path: ci-results.json}
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: ci-results, path: ci-results.json, if-no-files-found: error}

@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## K37.6 — constrained metadata and deeper CVE review
+
+K37.5 identified one rejected BuildKit option and withheld the other. K37.6 accepts only an exact reviewed pair bound to the single signed local input; the hypothesised second name must be confirmed by real runner probes before signing. CVE-2023-45853 remains under independent critical review, with added static image/ZIP indicators. Artifact Actions are updated to verified commit pins. RC5 runtime, trust roots and all mandatory acceptance requirements remain unchanged. See [VERIFICATION-K37.6.md](VERIFICATION-K37.6.md).
+
 ## K37.5 — automatic safe provenance diagnostics
 
 The supplied K37.4 candidate passed clean-source, named-input, OCI identity, strict runtime smoke and digest-bound scan checks, then failed on an unrecognised frontend parameter. K37.5 reports recognised public option labels that are rejected by the unchanged release policy, and a count of all withheld names. The same classification is used by the full gate. The existing candidate workflow runs the diagnostic automatically, using its own Buildx metadata; no personal access token or separate registry request is needed. The CVE review and final acceptance remain outstanding. See [VERIFICATION-K37.5.md](VERIFICATION-K37.5.md).

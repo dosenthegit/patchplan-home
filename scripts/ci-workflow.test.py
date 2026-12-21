@@ -120,7 +120,7 @@ def main():
     assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
     assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
     assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
-    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': '330a01c490aca151604b8cf639adc76d48f6c5d4', 'download-artifact': '634f93cb2916e3fdff6788551b99b062d0335ce0', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
+    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
     for action, commit in pins.items():
         assert set(re.findall(r'actions/' + action + r'@([^\s]+)', wf)) == {commit}, action
     assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)', wf))

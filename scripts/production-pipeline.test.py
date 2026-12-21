@@ -10,6 +10,7 @@ from pathlib import Path
 import runpy
 import stat
 import subprocess
+import tarfile
 import tempfile
 from unittest.mock import patch
 import zipfile
@@ -172,7 +173,7 @@ def frontend_diagnostics(work):
         (*private_names, 'frontend.caps', 'image-resolve-mode'))
     expected = {'argumentsPresent': True, 'unexpectedCount': 10,
                 'unexpectedPublicNames': ['frontend.caps', 'image-resolve-mode'],
-                'withheldCount': 8}
+                'withheldCount': 8, 'namedInputOptions':{'frontend.caps':'invalid-value','sharedkey:localdir:release-input':'absent'}}
     # Both supported SLSA forms, with identical gate/diagnostic classification.
     for provenance in (
         {'invocation': {'parameters': {'args': args}}},
@@ -190,7 +191,8 @@ def frontend_diagnostics(work):
                  {'buildx.build.provenance': {'invocation': {'parameters': {'args': []}}}}):
         d = P['provenance_diagnostic'](meta, COMMIT)['frontendParameters']
         assert d == {'argumentsPresent':False,'unexpectedCount':None,
-                     'unexpectedPublicNames':[],'withheldCount':None}
+                     'unexpectedPublicNames':[],'withheldCount':None,
+                     'namedInputOptions':{'frontend.caps':'absent','sharedkey:localdir:release-input':'absent'}}
     assert gm['frontend_parameter_diagnostic']({},policy)['unexpectedCount'] == 0
     # More than 32 public names, plus arbitrary keys, cannot inflate the export.
     lots = {k: marker for k in gm['_PUBLIC_FRONTEND_DIAGNOSTIC_NAMES']}
@@ -200,7 +202,74 @@ def frontend_diagnostics(work):
     assert d['unexpectedCount'] == len(gm['unexpected_frontend_parameters'](lots, policy))
     assert d['withheldCount'] == d['unexpectedCount'] - 32
     assert marker not in json.dumps(d)
+    shared = 'sharedkey:localdir:release-input'
+    pair = {'frontend.caps':'moby.buildkit.frontend.contexts+forward',
+            shared:'release-input:'+'a1'*8, 'context:release-input':'local:release-input'}
+    assert gm['unexpected_frontend_parameters'](pair, policy) == []
+    assert set(gm['named_input_option_states'](pair).values()) == {'accepted'}
+    probe = runpy.run_path(str(ROOT/'scripts/check-buildkit-provenance.py'))
+    def check_probe(a):
+        return probe['verify_probe']({'buildx.build.provenance':{'invocation':{
+            'configSource':{'entryPoint':'Dockerfile'},'parameters':{'args':a,
+            'locals':[{'name':'context'},{'name':'dockerfile'},{'name':'release-input'}]}}}})
+    assert check_probe(pair)
+    for k,v in (('frontend.caps','extra'),(shared,'private-directory:'+ 'a1'*8),
+                (shared,'release-input:'+'A1'*8),(shared,'release-input:'+'a1'*9),
+                ('context:release-input','local:another'),(shared,{})):
+        bad = dict(pair, **{k:v})
+        assert gm['unexpected_frontend_parameters'](bad,policy)
+        assert not check_probe(bad)
+    assert not check_probe({'context:release-input':'local:release-input'})
+    assert not check_probe(dict(pair, **{'sharedkey:localdir:unknown':'unknown:'+'a1'*8}))
+    print('PASS: K37.6 constrained paired named-context parameters and BuildKit probe fixtures')
     print('PASS: K37.5 frontend diagnostic projection, both SLSA forms, redaction, bounded output and shared strict classification')
+
+
+def minizip_review(work):
+    mini = P['MINIZIP']
+    raw = io.BytesIO()
+    zipped = io.BytesIO()
+    marker = 'fixture-private-name.invalid'
+    with zipfile.ZipFile(zipped,'w') as z:
+        z.writestr(marker+'/pyminizip.so', b'unzOpenCurrentFile')
+        z.writestr('nested.zip', b'PKfixture')
+    with tarfile.open(fileobj=raw,mode='w') as t:
+        for name,data in ((marker+'/minizip.so',b'zipOpenNewFileInZip'),
+                          ('library',b'x'*(mini['CHUNK']-8)+b'zipOpenNewFileInZip'),
+                          ('package.zip',zipped.getvalue()),('compressed.gz',b'fixture')):
+            m=tarfile.TarInfo(name);m.size=len(data);t.addfile(m,io.BytesIO(data))
+    raw.seek(0)
+    r=mini['inspect_tar'](raw)
+    assert r['status']=='partial' and r['regularFilesChecked']==4
+    assert r['fileNameIndicators']==1 and r['fileContentIndicators']>=2
+    assert r['zipArchivesChecked']==1 and r['zipNameIndicators']==1
+    assert r['zipContentIndicators']==1 and r['unexaminedArchives']==2
+    assert not r['absenceProven'] and not r['automaticException']
+    assert marker not in json.dumps(r)
+    cid='e'*64
+    calls=[]
+    def mock_run(args, **kw):
+        calls.append(args)
+        assert args[0]=='docker' and args[1] not in ('run','start')
+        if args[1]=='create':
+            assert '--pull' in args and 'never' in args and '--network' in args and 'none' in args
+            assert '--read-only' in args and '--cap-drop' in args
+            out=cid.encode()
+        elif args[1]=='container':
+            out=json.dumps({'image':D1,'mounts':[]}).encode()
+        elif args[1]=='export':
+            kw['stdout'].write(raw.getvalue());out=b''
+        elif args[1]=='rm':
+            assert args[-1]==cid;out=b''
+        else:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args,0,stdout=out)
+    assert mini['review_image']('fixture.invalid/image@'+D2,D1,work,mock_run)==r
+    assert [a[1] for a in calls]==['create','container','export','rm']
+    calls.clear()
+    assert mini['review_image']('fixture.invalid/image@'+D2,D3,work,mock_run)['status']=='failed'
+    assert [a[1] for a in calls]==['create','container','rm']
+    print('PASS: MiniZip indicators, chunk boundaries, bundled ZIP detection, bounded no-execution exact identity review and redaction')
 
 
 def digest_diagnostics(work):
@@ -273,7 +342,8 @@ def digest_diagnostics(work):
     d=json.loads((stopped.parent/'candidate-digest-diagnostics.json').read_text())
     assert d['checkpoint']=='metadata-read' and d['provenance']['frontendParameters']=={
         'argumentsPresent':True,'unexpectedCount':2,
-        'unexpectedPublicNames':['frontend.caps'],'withheldCount':1}
+        'unexpectedPublicNames':['frontend.caps'],'withheldCount':1,
+        'namedInputOptions':{'frontend.caps':'invalid-value','sharedkey:localdir:release-input':'absent'}}
 
     run('tampered-manifest',meta,'valid',False,False,'Registry manifest bytes differ',registry=lambda *a:index if a[-1].endswith(index_digest) else manifest+b'altered')
     gm=P['G']
@@ -359,6 +429,12 @@ def digest_diagnostics(work):
                        'output':lambda *args:tree.encode()}):
         P['inspect_candidate'](absent,started,'f'*64)
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is False
+        paired = json.loads(json.dumps(md))
+        paired['buildx.build.provenance']['invocation']['parameters']['args'].update({
+            'frontend.caps':'moby.buildkit.frontend.contexts+forward',
+            'sharedkey:localdir:release-input':'release-input:'+'a1'*8})
+        path.write_text(json.dumps(paired))
+        P['inspect_candidate'](absent,started,'f'*64)
         # The real candidate gate blocks a known-but-unapproved frontend option
         # and a private-looking key. The failure artifact survives without raw
         # names/values, and the same check remains mandatory on publication.
@@ -375,7 +451,8 @@ def digest_diagnostics(work):
         assert d['candidateGate']['blockerCount']==1
         assert d['provenance']['frontendParameters']=={
             'argumentsPresent':True,'unexpectedCount':2,
-            'unexpectedPublicNames':['frontend.caps'],'withheldCount':1}
+            'unexpectedPublicNames':['frontend.caps'],'withheldCount':1,
+        'namedInputOptions':{'frontend.caps':'invalid-value','sharedkey:localdir:release-input':'absent'}}
         assert not d['releaseApproved'] and 'frontend.caps' in stderr.getvalue()
         assert marker not in raw+stderr.getvalue() and 'fixture-private-name.invalid' not in raw+stderr.getvalue()
         path.write_text(json.dumps(md))
@@ -396,13 +473,14 @@ def digest_diagnostics(work):
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
         critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib1g',InstalledVersion='1:1.2.13.dfsg-1',Title=marker)
         dst.write_text(json.dumps(critical))
-        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n')}):
+        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n'), 'MINIZIP':dict(P['MINIZIP'],review_image=lambda *a:P['MINIZIP']['result']('completed'))}):
             P['scan_diagnostics'](absent)
         diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
         diag=json.loads(diag_raw)['scanReview']
         assert marker not in diag_raw and diag['identityMatches'] and diag['debianInventoryVerified']
         assert diag['criticalFindings'][0]['PkgName']=='zlib1g'
         assert diag['relevantInstalledPackages']['minizip'] is None
+        assert diag['miniZipReview']['status']=='completed' and not diag['miniZipReview']['automaticException']
 
         assert json.loads((absent/'candidate.json').read_text())['releaseApproved'] is False
         dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
@@ -536,11 +614,17 @@ def static():
     assert 'BUILDX_METADATA_PROVENANCE=max' in candidate and '--provenance=mode=max' in candidate
     assert '--image-src remote' in candidate and 'private-candidate' in candidate
     assert 'BUILDX_GIT_CHECK_DIRTY=true' in candidate and 'BUILDX_GIT_INFO=true' in candidate
-    assert '--build-context "release-input=$work/release-packages"' in candidate
+    assert '--build-context "release-input=$work/release-input"' in candidate
     assert 'PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha"' in candidate
     assert 'clean-build-source "$evidence" before' in candidate and 'clean-build-source "$evidence" after' in candidate
-    assert '"$work/bin-home" "$work/release-packages"' in sign
+    assert '"$work/bin-home" "$work/release-input"' in sign
     assert 'scan-diagnostics "$evidence"' in candidate
+    assert wf.index('Verify actual BuildKit named-context provenance before signing') < wf.index('Sign release packages using the protected production key')
+    assert 'bash scripts/check-buildkit-provenance.sh existing' in wf
+    assert 'bash scripts/check-buildkit-provenance.sh' in ci
+    probe = (ROOT/'scripts/check-buildkit-provenance.sh').read_text()
+    assert '--push' not in probe and 'docker login' not in probe and '--provenance=mode=max' in probe
+    assert '--build-context "release-input=$work/release-input"' in probe
     assert candidate.index('candidate-manifest') < candidate.index('docker pull --platform linux/amd64') < candidate.index('verify-candidate-config') < candidate.index('image-runtime-smoke.sh') < candidate.index('--image-src remote') < candidate.index('inspect-candidate')
     assert 'install -y --no-install-recommends skopeo' in wf
     assert 'production-pipeline; do' in (ROOT/'.github/workflows/ci.yml').read_text()
@@ -552,6 +636,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,publication_order):
+        for func in (core,frontend_diagnostics,minizip_review,digest_diagnostics,promotion,publication_order):
             d=root/func.__name__;d.mkdir();func(d)
     static()

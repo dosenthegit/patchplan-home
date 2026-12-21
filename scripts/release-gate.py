@@ -678,7 +678,7 @@ def _provenance(meta):
 # Only fixed public BuildKit/Buildx option labels may be printed. Keep the
 # acceptance policy independently defined in acceptance-requirements.json.
 _PUBLIC_FRONTEND_DIAGNOSTIC_NAMES = frozenset({
-    'frontend', 'frontend.caps', 'requestid', 'image-resolve-mode',
+    'frontend', 'frontend.caps', 'sharedkey:localdir:release-input', 'requestid', 'image-resolve-mode',
     'force-network-mode', 'network', 'network-mode', 'security-mode',
     'multi-platform', 'cache-imports', 'cache-from', 'cache-to',
     'contextkey', 'dockerfilekey', 'local-sessionid', 'local:context',
@@ -700,22 +700,59 @@ _PUBLIC_FRONTEND_DIAGNOSTIC_NAMES = frozenset({
 })
 
 
+# Buildx passes the named-context forwarding capability and associates a local
+# directory's basename with its 8-byte randomly generated builder node ID.
+# The production checkout stages the signed files in a directory whose
+# basename equals the single permitted context name. These are not new
+# unconstrained allowlist entries. Reject every other capability/value/key.
+_NAMED_INPUT_CAPS = 'moby.buildkit.frontend.contexts+forward'
+_NAMED_INPUT_SHARED_KEY = 'sharedkey:localdir:release-input'
+_NAMED_INPUT_OPTIONS = ('frontend.caps', _NAMED_INPUT_SHARED_KEY)
+
+
+def named_input_option_states(args):
+    """Only fixed labels and match states; never reveal supplied values."""
+    args = args if isinstance(args, dict) else {}
+    caps = args.get('frontend.caps')
+    shared = args.get(_NAMED_INPUT_SHARED_KEY)
+    context = args.get('context:release-input') == 'local:release-input'
+    pair = all(k in args for k in _NAMED_INPUT_OPTIONS)
+    valid = {
+        'frontend.caps': isinstance(caps, str) and caps == _NAMED_INPUT_CAPS,
+        _NAMED_INPUT_SHARED_KEY: isinstance(shared, str)
+            and re.fullmatch(r'release-input:[0-9a-f]{16}', shared) is not None,
+    }
+    # Keep both absent compatible with the original metadata shape. If one is
+    # present, require the pair, exact capability, exact basename/ID grammar
+    # and correct local context. Local-mount inventory, source commit, package
+    # index hash and image/scan bindings remain mandatory in the full gate.
+    accepted = bool(context and pair and all(valid.values()))
+    return {k: ('absent' if k not in args else
+                'accepted' if accepted else
+                'invalid-value' if not valid[k] else 'invalid-binding')
+            for k in _NAMED_INPUT_OPTIONS}
+
+
 def unexpected_frontend_parameters(args, policy):
     """The same strict classification is used by diagnostics and the gate."""
+    states = named_input_option_states(args)
     return sorted(k for k in args
-                  if not k.startswith(('build-arg:', 'context:', 'input:', 'input-metadata:'))
-                  and k not in policy['allowedFrontendParameters'])
+                  if (states[k] != 'accepted' if k in states else
+                      not k.startswith(('build-arg:', 'context:', 'input:', 'input-metadata:'))
+                      and k not in policy['allowedFrontendParameters']))
 
 
 def frontend_parameter_diagnostic(args, policy):
     """Bounded, names-only projection. No values or arbitrary keys leave it."""
     if not isinstance(args, dict):
         return {'argumentsPresent': False, 'unexpectedCount': None,
-                'unexpectedPublicNames': [], 'withheldCount': None}
+                'unexpectedPublicNames': [], 'withheldCount': None,
+                'namedInputOptions': named_input_option_states(args)}
     unexpected = unexpected_frontend_parameters(args, policy)
     public = sorted(set(unexpected) & _PUBLIC_FRONTEND_DIAGNOSTIC_NAMES)[:32]
     return {'argumentsPresent': True, 'unexpectedCount': len(unexpected),
-            'unexpectedPublicNames': public, 'withheldCount': len(unexpected) - len(public)}
+            'unexpectedPublicNames': public, 'withheldCount': len(unexpected) - len(public),
+            'namedInputOptions': named_input_option_states(args)}
 
 
 def _report_time(value):

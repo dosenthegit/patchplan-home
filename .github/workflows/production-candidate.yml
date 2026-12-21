@@ -60,6 +60,8 @@ jobs:
           cid=$(docker create patchplan-k37-go)
           trap 'docker rm "$cid" >/dev/null' EXIT
           docker cp "$cid":/out "$work/bin-home"
+      - name: Verify actual BuildKit named-context provenance before signing
+        run: bash scripts/check-buildkit-provenance.sh existing
       - name: Sign release packages using the protected production key
         env:
           PRODUCTION_KEY: ${{ secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY }}
@@ -77,7 +79,7 @@ jobs:
           bash scripts/production-candidate.sh
       - name: Keep safe digest diagnostics even when the candidate fails
         if: ${{ always() && (steps.candidate.outcome == 'success' || steps.candidate.outcome == 'failure') }}
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: k37-candidate-digest-diagnostics-NOT-RELEASE-APPROVED
           path: ${{ runner.temp }}/patchplan-k37/candidate-digest-diagnostics.json
@@ -90,7 +92,7 @@ jobs:
           subject-digest: ${{ steps.candidate.outputs.subject_digest }}
           push-to-registry: false
       - name: Export non-secret candidate evidence inputs only
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: k37-candidate-metadata-NOT-RELEASE-APPROVED
           path: |

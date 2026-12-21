@@ -430,6 +430,15 @@ def evidence_tests(rel, good):
             docs=server(lambda s,d: s['build']['buildArgs'].__setitem__('PATCHPLAN_RELEASE_INDEX_SHA256','0'*64)))
     refused('signed input evidence differs', 'additional build contexts are not allowed',
             docs=server(lambda s,d: s['build']['buildContexts'].__setitem__('release-input','0'*64)))
+    named_pair = {'frontend.caps':'moby.buildkit.frontend.contexts+forward',
+                  'sharedkey:localdir:release-input':'release-input:'+'a1'*8}
+    assert run(prov_args(lambda a:a.update(named_pair))) == []
+    refused('paired capability altered', 'unrecognised build parameters',
+            docs=prov_args(lambda a:a.update(named_pair, **{'frontend.caps':'moby.buildkit.frontend.contexts+forward,extra'})))
+    refused('paired shared key altered', 'unrecognised build parameters',
+            docs=prov_args(lambda a:a.update(named_pair, **{'sharedkey:localdir:release-input':'another:'+ 'a1'*8})))
+    refused('extra shared key', 'additional names withheld: 1',
+            docs=prov_args(lambda a:a.update(named_pair, **{'sharedkey:localdir:another':'another:'+ 'a1'*8})))
     refused('provenance param', 'unrecognised build parameters: frontend.caps',
             docs=prov_args(lambda a: a.__setitem__('frontend.caps', 'x')))
     refused('private-looking provenance param', 'additional names withheld: 1',

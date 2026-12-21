@@ -16,6 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 G = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
 V = G['load_verifier']()
+MINIZIP = runpy.run_path(str(ROOT / 'scripts/minizip-review.py'))
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
 COMMIT = re.compile(r'[a-f0-9]{40}')
@@ -292,7 +293,7 @@ def scan_diagnostics(directory):
     """Export a bounded CVE/package projection even when provenance blocks approval.
     Neither raw image config, registry credentials, nor full scanner output is exported.
     """
-    info, image, _ = candidate_image(directory)
+    info, image, config = candidate_image(directory)
     report = G['strict_json']((directory / 'scan/server-image.trivy.json').read_bytes())
     md = report.get('Metadata') or {}
     identity = (report.get('ArtifactName') == image['ref'] and md.get('ImageID') == image['imageId']
@@ -319,7 +320,7 @@ def scan_diagnostics(directory):
             findings.append(item)
     # Query the exact immutable, independently verified pulled image with no
     # network, write access or capabilities. Missing packages are explicit.
-    packages = ('zlib1g','zlib1g-dev','minizip','libminizip1','libminizip-dev')
+    packages = ('zlib1g','zlib1g-dev','minizip','libminizip1','libminizip-dev','python3-pyminizip')
     installed = {name:None for name in packages}
     inventory_ok = False
     if identity and info.get('configVerified') is True:
@@ -327,19 +328,30 @@ def scan_diagnostics(directory):
             raw = cmd('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
                       '--security-opt','no-new-privileges:true','--entrypoint','/usr/bin/dpkg-query',
                       image['ref'],'-W','-f=${Package}\t${Version}\t${db:Status-Abbrev}\n',
-                      capture=True,stderr=subprocess.PIPE).stdout
+                      capture=True,stderr=subprocess.PIPE,timeout=60).stdout
             for line in raw.decode('utf-8').splitlines():
                 cols=line.split('\t')
                 if len(cols)==3 and cols[0] in installed and cols[2].startswith('ii'):
                     installed[cols[0]]=field(cols[1], r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')
             inventory_ok = True
-        except (OSError,ValueError,subprocess.CalledProcessError):
+        except (OSError,ValueError,subprocess.SubprocessError):
             pass
+    review = MINIZIP['result']('not-required')
+    if any(f['id'] == 'CVE-2023-45853' for f in findings):
+        review = MINIZIP['result']('identity-not-verified')
+        if identity and info.get('configVerified') is True:
+            try:
+                receipt = G['strict_json']((directory / G['CONFIG_VERIFICATION_FILE']).read_bytes())
+                if G['verify_config_receipt'](receipt, image, info['commit'], config['size']):
+                    review = MINIZIP['review_image'](image['ref'], receipt['localId'], directory.parent)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
     path = directory.parent / 'candidate-digest-diagnostics.json'
     diag = G['strict_json'](path.read_bytes())
     diag['scanReview']={'identityMatches':identity,'criticalCount':len(findings),
         'criticalFindings':findings[:64],'truncated':len(findings)>64,
-        'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {}}
+        'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {},
+        'miniZipReview':review}
     write_candidate_diagnostics(directory,diag)
 
 

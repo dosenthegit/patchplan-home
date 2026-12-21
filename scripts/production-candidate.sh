@@ -12,16 +12,17 @@ started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 tag="$candidate:commit-$GITHUB_SHA-run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
 test ! -e release-packages
-test -d "$work/release-packages"
+test -d "$work/release-input"
+test ! -L "$work/release-input"
 case "$(realpath "$work")/" in "$(pwd -P)/"*) exit 1 ;; esac
-python3 -I scripts/release-gate.py "$work/release-packages" --pubkey "$PRODUCTION_PUBKEY" --scope signing
-index_sha=$(sha256sum "$work/release-packages/RELEASE-INDEX.json" | cut -d' ' -f1)
+python3 -I scripts/release-gate.py "$work/release-input" --pubkey "$PRODUCTION_PUBKEY" --scope signing
+index_sha=$(sha256sum "$work/release-input/RELEASE-INDEX.json" | cut -d' ' -f1)
 python3 -I scripts/production-pipeline.py clean-build-source "$evidence" before
 
 export BUILDX_METADATA_PROVENANCE=max BUILDX_GIT_INFO=true BUILDX_GIT_CHECK_DIRTY=true
 docker buildx version
 docker buildx build --platform linux/amd64 --provenance=mode=max \
-  --build-context "release-input=$work/release-packages" \
+  --build-context "release-input=$work/release-input" \
   --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$PRODUCTION_PUBKEY" \
   --build-arg PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha" \
   --metadata-file "$evidence/build/server-image.metadata.json" \
@@ -54,7 +55,7 @@ actual_index=$(docker run --rm --network none --read-only --cap-drop ALL \
 test "$actual_index" = "$index_sha"
 python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha"
 # Metadata contains only build information and a dependency scan. Never upload
-# release-packages/, keys, Docker credentials or native test evidence here.
+# signed release-input/, keys, Docker credentials or native test evidence here.
 python3 - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"
 import json,sys
 d=json.load(open(sys.argv[1]))
