@@ -4,6 +4,10 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## K37.3 follow-up
+
+The K37.2 ordinary CI passed Linux, Windows (both PowerShell editions), pinned 3.2.3 migration and release readiness. The real candidate diagnostic reached the verified OCI manifest but showed `containerimage.config.digest` absent in Buildx metadata. K37.3 checks the complete verified OCI chain, independently hashed registry config and exact local pull, an evidence-hashed receipt and exact Trivy target. Local synthetic regressions pass; actual K37.3 CI, candidate build, scan, native evidence and promotion are still pending. See [VERIFICATION-K37.3.md](VERIFICATION-K37.3.md). No native acceptance requirement has been removed.
+
 ## K37 update
 
 The pipeline has local regression fixtures for CI/attestation checks, private staging and evidence validation, independent keys, stale scans, exact candidate identity and fail-closed publication ordering. The existing full release gate regression tests pass with a pinned Dockerfile. See [VERIFICATION-K37.md](VERIFICATION-K37.md). Actual production signing, private registry staging, BuildKit provenance, Trivy report and publication require GitHub testing; none is inferred from fixtures.

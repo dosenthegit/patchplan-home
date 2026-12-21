@@ -45,13 +45,15 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
     index = _canon({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': [
         {'mediaType': 'application/vnd.oci.image.manifest.v1+json', 'digest': manifest_digest, 'size': len(manifest), 'platform': {'os': os_, 'architecture': arch}},
         {'mediaType': 'application/vnd.oci.image.manifest.v1+json', 'digest': 'sha256:' + 'a' * 64, 'size': 1,
-         'platform': {'os': 'unknown', 'architecture': 'unknown'}, 'annotations': {'vnd.docker.reference.type': 'attestation-manifest'}}]})
+         'platform': {'os': 'unknown', 'architecture': 'unknown'}, 'annotations': {'vnd.docker.reference.type': 'attestation-manifest',
+                         'vnd.docker.reference.digest': manifest_digest}}]})
     index_digest = 'sha256:' + hashlib.sha256(index).hexdigest()
     args = build_args if build_args is not None else {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pubkey}
     base = [{'ref': r.split('@')[0], 'digest': r.split('@')[1]} for r in sorted(external_images)]
     metadata = _canon({
         'SYNTHETIC': 'TEST FIXTURE build metadata, not a real build',
         'containerimage.digest': index_digest, 'containerimage.config.digest': image_id,
+        'containerimage.descriptor': {'mediaType': 'application/vnd.oci.image.index.v1+json', 'digest': index_digest, 'size': len(index)},
         'buildx.build.provenance': {
             'buildType': 'https://mobyproject.org/buildkit@v1',
             'materials': [{'uri': 'pkg:docker/' + b['ref'] + '?platform=linux%2Famd64', 'digest': {'sha256': b['digest'].split(':')[1]}} for b in base],

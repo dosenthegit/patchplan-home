@@ -504,6 +504,130 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
 SHA256_REF = re.compile(r'sha256:[a-f0-9]{64}')
 MANIFEST_TYPES = {'application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'}
 INDEX_TYPES = {'application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'}
+CONFIG_TYPES = {'application/vnd.oci.image.config.v1+json', 'application/vnd.docker.container.image.v1+json'}
+OCI_INDEX = 'application/vnd.oci.image.index.v1+json'
+CONFIG_VERIFICATION_FILE = 'image/config-verification.json'
+CONFIG_VERIFICATION_METHOD = 'registry-raw-config-and-local-manifest-pull'
+
+
+def strict_json(raw):
+    # Reject duplicate names rather than interpreting ambiguous digest declarations.
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('Duplicate JSON object member in image evidence')
+            result[key] = value
+        return result
+    def reject_constant(_):
+        raise ValueError('Invalid JSON constant in image evidence')
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+
+
+def full_digest(value):
+    return isinstance(value, str) and SHA256_REF.fullmatch(value) is not None
+
+
+def descriptor_valid(desc, media_types):
+    return (isinstance(desc, dict) and isinstance(desc.get('mediaType'), str)
+            and desc['mediaType'] in media_types and full_digest(desc.get('digest'))
+            and type(desc.get('size')) is int and desc['size'] > 0)
+
+
+def image_binding(meta, manifest_raw, index_raw, image):
+    """Verify original bytes and Buildx metadata; return config descriptor and binding mode.
+
+    An absent config field is permitted ONLY for a verified OCI index with its
+    BuildKit attestation descriptor(s) linked to the selected platform manifest.
+    This is a provisional binding until a verified config/pull receipt and scan
+    are checked. Present malformed or mismatched values are never a fallback.
+    """
+    def need(ok, message):
+        if not ok:
+            raise ValueError(message)
+    def digest(raw):
+        return 'sha256:' + hashlib.sha256(raw).hexdigest()
+    manifest_digest, index_digest, image_id = (image[k] for k in ('manifestDigest', 'indexDigest', 'imageId'))
+    need(all(full_digest(d) for d in (manifest_digest, image_id)) and
+         (index_digest is None or full_digest(index_digest)), 'image digests must be full sha256 digests')
+    need(len({manifest_digest, image_id, index_digest} - {None}) == (3 if index_digest else 2),
+         'OCI manifest digest, index digest and local image ID must be distinct values')
+    need(isinstance(meta, dict), 'build metadata is not a JSON object')
+    need(digest(manifest_raw) == manifest_digest, 'OCI image manifest missing or altered')
+    manifest = strict_json(manifest_raw)
+    need(isinstance(manifest, dict) and manifest.get('schemaVersion') == 2 and
+         manifest.get('mediaType') in MANIFEST_TYPES and descriptor_valid(manifest.get('config'), CONFIG_TYPES)
+         and manifest['config']['digest'] == image_id, 'the image manifest does not reference this image ID (config digest) or has an invalid config descriptor')
+    config = manifest['config']
+    top = manifest
+    top_raw = manifest_raw
+    entries = []
+    if index_digest is not None:
+        need(index_raw is not None and digest(index_raw) == index_digest, 'OCI image index missing or altered')
+        top = strict_json(index_raw)
+        top_raw = index_raw
+        os_, arch = image['platform'].split('/')
+        valid_index = (isinstance(top, dict) and top.get('schemaVersion') == 2 and
+                       top.get('mediaType') in INDEX_TYPES and isinstance(top.get('manifests'), list))
+        need(valid_index, 'invalid OCI image index')
+        entries = top['manifests']
+        need(all(descriptor_valid(m, MANIFEST_TYPES) and isinstance(m.get('platform'), dict) for m in entries),
+             'invalid OCI image index manifest descriptor')
+        choices = [m for m in entries if m['platform'].get('os') == os_ and m['platform'].get('architecture') == arch]
+        need(len(choices) == 1 and choices[0]['digest'] == manifest_digest,
+             'the image index does not list exactly this manifest for ' + image['platform'])
+        need(choices[0]['size'] == len(manifest_raw) and choices[0]['mediaType'] == manifest['mediaType'],
+             'OCI index selected manifest descriptor size or media type differs')
+    else:
+        need(index_raw is None, 'index file without index digest')
+    need(meta.get('containerimage.digest') == (index_digest or manifest_digest),
+         'build metadata names another image (containerimage.digest)')
+    descriptor = meta.get('containerimage.descriptor')
+    if 'containerimage.descriptor' in meta:
+        need(descriptor_valid(descriptor, INDEX_TYPES | MANIFEST_TYPES) and
+             descriptor['digest'] == (index_digest or manifest_digest) and descriptor['mediaType'] == top['mediaType']
+             and descriptor['size'] == len(top_raw), 'Buildx output descriptor does not match verified bytes')
+    if 'containerimage.config.digest' in meta:
+        need(meta['containerimage.config.digest'] == image_id,
+             'build metadata names another image ID (containerimage.config.digest)')
+        return config, 'metadata'
+    need(index_digest is not None and top['mediaType'] == OCI_INDEX and 'containerimage.descriptor' in meta,
+         'missing Buildx config digest requires a verified OCI index and output descriptor')
+    # An index produced by the single-platform provenance build may have other
+    # entries ONLY for BuildKit attestations referencing the selected manifest.
+    # This verifies the structural link, not the attestation signature; the
+    # normal provenance and signed evidence/GitHub attestation gates still run.
+    others = [m for m in entries if m['digest'] != manifest_digest]
+    need(len(others) >= 1 and len({m['digest'] for m in entries}) == len(entries),
+         'missing Buildx config digest requires distinct linked attestation manifests')
+    for m in others:
+        ann = m.get('annotations')
+        need(m['platform'].get('os') == 'unknown' and m['platform'].get('architecture') == 'unknown'
+             and isinstance(ann, dict) and ann.get('vnd.docker.reference.type') == 'attestation-manifest'
+             and ann.get('vnd.docker.reference.digest') == manifest_digest,
+             'missing Buildx config digest requires a linked BuildKit attestation for the selected manifest')
+    prov = meta.get('buildx.build.provenance')
+    need(isinstance(prov, dict) and (isinstance(prov.get('invocation'), dict) or
+         isinstance(prov.get('buildDefinition'), dict)), 'missing Buildx config digest requires BuildKit provenance')
+    return config, 'verified-index'
+
+
+def config_receipt(image, commit, config_size, local_id):
+    return {'schemaVersion': 1, 'method': CONFIG_VERIFICATION_METHOD, 'commit': commit,
+            'ref': image['ref'].split('@')[0] + '@' + image['manifestDigest'],
+            'indexDigest': image['indexDigest'], 'manifestDigest': image['manifestDigest'],
+            'imageId': image['imageId'], 'platform': image['platform'], 'configSize': config_size,
+            'localId': local_id}
+
+
+def verify_config_receipt(receipt, image, commit, config_size):
+    # Containerd image stores can report the exact platform manifest as .Id.
+    # Never substitute that value for the OCI config digest. The raw registry
+    # config must separately have been hashed; the local ID can identify either.
+    return (isinstance(receipt, dict) and type(receipt.get('schemaVersion')) is int
+            and type(receipt.get('configSize')) is int and receipt.get('localId') in
+            (image['imageId'], image['manifestDigest']) and
+            receipt == config_receipt(image, commit, config_size, receipt['localId']))
 EVIDENCE_FILE = re.compile(r'(build|scan|image)/[A-Za-z0-9._-]+')
 
 
@@ -515,14 +639,14 @@ def _evidence_file(directory, ref, where, what, check):
         return None
     f = directory / ref['file']
     data = f.read_bytes() if f.is_file() and not f.is_symlink() else None
-    if not check(data is not None and hashlib.sha256(data).hexdigest() == ref['sha256'], where + ': ' + what + ' missing or altered'):
+    if not check(bool(data) and hashlib.sha256(data).hexdigest() == ref['sha256'], where + ': ' + what + ' missing or altered'):
         return None
     return data
 
 
 def _json(data, where, what, check):
     try:
-        value = json.loads(data)
+        value = strict_json(data)
     except (ValueError, UnicodeDecodeError):
         value = None
     check(isinstance(value, dict), where + ': ' + what + ' is not a JSON object')
@@ -566,7 +690,8 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
     build, image, scan = doc['build'], doc['image'], doc['scan']
     ok = check(isinstance(build, dict) and set(build) == {'dockerfile', 'dockerfileSha256', 'sourceTree', 'target', 'platform', 'buildArgs',
                                                           'buildContexts', 'baseImages', 'metadata'}, where + ': build record required (K-13)')
-    ok = check(isinstance(image, dict) and set(image) == {'ref', 'indexDigest', 'indexFile', 'manifestDigest', 'manifestFile', 'imageId', 'platform'},
+    image_fields = {'ref', 'indexDigest', 'indexFile', 'manifestDigest', 'manifestFile', 'imageId', 'platform'}
+    ok = check(isinstance(image, dict) and set(image) in (image_fields, image_fields | {'configVerification'}),
                where + ': image record required (OCI index digest, manifest digest and image ID are distinct fields)') and ok
     ok = check(isinstance(scan, dict) and set(scan) == {'scanner', 'version', 'target', 'report', 'exceptions'},
                where + ': scan record required (K-13)') and ok
@@ -600,30 +725,32 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
           where + ': image reference must name the approved digest (a tag is never approved): ' + str(ref))
     manifest_raw = _evidence_file(directory, {'file': image['manifestFile'], 'sha256': manifest_digest.split(':')[1]}, where, 'OCI image manifest', check) \
         if isinstance(image['manifestFile'], str) else check(False, where + ': OCI image manifest file required')
-    if manifest_raw:
-        manifest = _json(manifest_raw, where, 'image manifest', check)
-        if manifest:
-            check(manifest.get('mediaType') in MANIFEST_TYPES and isinstance(manifest.get('config'), dict) and manifest['config'].get('digest') == image_id,
-                  where + ': the image manifest does not reference this image ID (config digest)')
+    index_raw = None
     if index_digest is not None:
         index_raw = _evidence_file(directory, {'file': image['indexFile'], 'sha256': index_digest.split(':')[1]}, where, 'OCI image index', check) \
             if isinstance(image['indexFile'], str) else check(False, where + ': OCI image index file required with an index digest')
-        if index_raw:
-            index = _json(index_raw, where, 'image index', check)
-            os_, arch = policy['platform'].split('/')
-            entries = [m for m in (index or {}).get('manifests', []) if isinstance(m, dict) and (m.get('platform') or {}).get('os') == os_
-                       and (m.get('platform') or {}).get('architecture') == arch]
-            check(index and index.get('mediaType') in INDEX_TYPES and len(entries) == 1 and entries[0].get('digest') == manifest_digest,
-                  where + ': the image index does not list exactly this manifest for ' + policy['platform'])
     else:
         check(image['indexFile'] is None, where + ': index file without index digest')
-    # Build metadata (buildx --metadata-file) and provenance
+    # Use the same byte/digest rules as the production candidate. Absence of the
+    # Buildx config field is not itself approval; require independently verified
+    # registry config and exact local pull evidence for the narrow OCI case.
     meta_raw = _evidence_file(directory, build['metadata'], where, 'build metadata', check)
     meta = _json(meta_raw, where, 'build metadata', check) if meta_raw else None
-    if meta:
-        check(meta.get('containerimage.digest') == (index_digest or manifest_digest),
-              where + ': build metadata names another image (containerimage.digest)')
-        check(meta.get('containerimage.config.digest') == image_id, where + ': build metadata names another image ID (containerimage.config.digest)')
+    if meta is not None and manifest_raw and (index_digest is None or index_raw):
+        try:
+            config, binding = image_binding(meta, manifest_raw, index_raw, image)
+        except (ValueError, TypeError, KeyError) as exc:
+            check(False, where + ': ' + str(exc))
+        else:
+            if binding == 'verified-index' or 'configVerification' in image:
+                receipt_ref = image.get('configVerification')
+                if check(isinstance(receipt_ref, dict) and receipt_ref.get('file') == CONFIG_VERIFICATION_FILE,
+                         where + ': verified registry config and local pull receipt required'):
+                    receipt_raw = _evidence_file(directory, receipt_ref, where, 'config verification receipt', check)
+                    receipt = _json(receipt_raw, where, 'config verification receipt', check) if receipt_raw else None
+                    check(verify_config_receipt(receipt, image, expected['gitCommit'], config['size']),
+                          where + ': config verification receipt does not bind this commit, image, config size and local pull')
+    if meta is not None:
         prov = _provenance(meta)
         if check(prov is not None, where + ': build metadata has no BuildKit provenance (build with --provenance=mode=min or max)'):
             check(prov['entry'] == policy['dockerfile'], where + ': provenance shows another Dockerfile: ' + str(prov['entry']))
@@ -650,14 +777,14 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
                   where + ': base images resolved by the build differ from the pinned digests')
     # Scan: exactly the approved image, during the evidence period, blocking findings only with a written exception
     check(scan['scanner'] == policy['scanner'] and isinstance(scan['version'], str) and scan['version'].strip(), where + ': scanner and version required')
-    check(isinstance(scan['target'], str) and scan['target'].endswith('@' + manifest_digest), where + ': scan target is not the approved image manifest digest')
+    check(isinstance(ref, str) and isinstance(scan['target'], str) and scan['target'] == ref.split('@')[0] + '@' + manifest_digest, where + ': scan target is not the approved image manifest digest')
     report_raw = _evidence_file(directory, scan['report'], where, 'scan report', check)
     report = _json(report_raw, where, 'scan report', check) if report_raw else None
-    if report:
+    if report is not None:
         md = report.get('Metadata') if isinstance(report.get('Metadata'), dict) else {}
-        digests = {str(r).split('@')[-1] for r in md.get('RepoDigests') or []}
+        digests = md.get('RepoDigests')
         check(report.get('SchemaVersion') == 2 and report.get('ArtifactType') == 'container_image' and report.get('ArtifactName') == scan['target']
-              and md.get('ImageID') == image_id and manifest_digest in digests,
+              and md.get('ImageID') == image_id and isinstance(digests, list) and scan['target'] in digests,
               where + ': the scan report covers another image (ArtifactName, ImageID and RepoDigests must be the approved image)')
         try:
             created = _report_time(report.get('CreatedAt'))

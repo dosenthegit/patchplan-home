@@ -84,6 +84,7 @@ logs/<platform>/<test>.log raw log for each test case
 attestations/<file>        attestation bundle for CI evidence
 build/<file>.json          server-image: buildx --metadata-file with BuildKit provenance
 image/<file>.json          server-image: OCI manifest and, if pushed, OCI index (raw bytes)
+image/config-verification.json  K37.3: config and local pull verification receipt (not raw config)
 scan/<file>.json           server-image: Trivy report (JSON) for exact approved image
 ```
 
@@ -138,9 +139,10 @@ The gate approves a server image only when the entire chain appears in one signe
 | Dockerfile → evidence | Every document has release.dockerfileSha256. build.dockerfile must be Dockerfile; build.dockerfileSha256 must match commit hash; build.sourceTree must be commit's Git tree. Changed Dockerfile or source means new commit; previous evidence rejected. |
 | Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt and PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt;, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts empty: external contexts forbidden. |
 | Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, no context:/input: parameters or additional local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
-| Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (config digest, local image ID) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); containerimage.config.digest must equal image ID. |
+| Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (OCI config digest, not necessarily Docker local .Id) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); a present containerimage.config.digest must exactly equal imageId. If absent, only a verified OCI index with matching output descriptor, linked BuildKit attestation descriptors and the signed config verification receipt is accepted (K37.3). Present invalid/mismatched values fail. |
 | Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
-| Image → scan | scan.target ends with @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = image ID, manifest digest in Metadata.RepoDigests. CreatedAt within evidence period. Every CRITICAL vulnerability requires written exception (scan.exceptions, at least 20 characters); exceptions for nonexistent findings rejected. |
+| Config verification | Production candidates include image.configVerification, the SHA-256 file reference to image/config-verification.json. The receipt binds commit, immutable reference, index, manifest, actual raw registry config digest/size, platform and verified local identity. Production promotion independently repeats the registry config and local pull checks. No raw registry config is needed in evidence. |
+| Image → scan | scan.target is the exact repository and @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = config digest, exact scan target in Metadata.RepoDigests. CreatedAt within evidence period. Every CRITICAL vulnerability requires written exception (scan.exceptions, at least 20 characters); exceptions for nonexistent findings rejected. |
 | Build → tests | Every server-image log contains IMAGE &lt;digest&gt; for approved image. |
 
 Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
@@ -167,9 +169,9 @@ python3 -I scripts/acceptance-evidence.py assemble --dir evidence --platform ser
   --base-image "<ref>"@sha256:"<digest>" ...
 ```
 
-With containerd image storage, docker image inspect may show manifest or index digest as Id. Always use manifest config.digest as imageId; assemble does this automatically.
+For production use the protected [K37.3 candidate workflow](PRODUCTION-RELEASE.md) and its unchanged evidence files, rather than a manual build. Include `image/config-verification.json` (auto-detected by `assemble`, or explicitly `--image-config-verification image/config-verification.json`). The missing metadata config digest path requires the receipt. Production promotion requires it even when the metadata config digest is present. With containerd image storage, Docker may report a manifest or index digest as its local ID; `imageId` is always the OCI config digest. K37.3 hashes config bytes retrieved with Skopeo and validates the actual pulled manifest reference; only the config or exact selected manifest is accepted as local `.Id`, never the index. The receipt is independently rechecked at promotion, not treated as an unsigned approval. A Trivy report exported by the production workflow excludes only `Metadata.ImageConfig` to avoid exposing environment/history; all results and other fields remain intact.
 
-Limitation: buildx metadata and provenance parsing was tested against synthetic fixtures matching documented SLSA v0.2 and v1 structure, not against a real buildx build; no Docker daemon or registry access in the development environment. The first real release build may reveal different field placement. The gate then fails closed and the check must be adjusted and reviewed, never removed.
+Limitation: K37.2 real diagnostics established the missing-field shape; K37.3 regression tests reconstruct it with synthetic bytes and exercise the full offline gate. Actual registry/config fetch, Docker runtime smoke, Trivy and promotion on the K37.3 commit still require GitHub testing. The gate fails closed for any unexpected structure; do not remove checks.
 
 ### 4.5 Synthetic fixtures
 

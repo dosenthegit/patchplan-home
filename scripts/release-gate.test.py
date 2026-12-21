@@ -441,6 +441,59 @@ def evidence_tests(rel, good):
             mutate_dir=lambda d: (d / 'build/server-image.metadata.json').write_bytes(b'{}'))
     refused('metadata other image', 'build metadata names another image', docs=meta(lambda m: m.__setitem__('containerimage.digest', 'sha256:' + '5' * 64)))
     refused('metadata other image id', 'build metadata names another image ID', docs=meta(lambda m: m.__setitem__('containerimage.config.digest', 'sha256:' + '5' * 64)))
+    # K37.3: the observed OCI index export omits the config metadata field.
+    # The checked raw chain and the signed config/pull receipt are both required.
+    missing_config = meta(lambda m: m.pop('containerimage.config.digest'))
+    refused('missing config with no actual verification receipt', 'verified registry config and local pull receipt required', docs=missing_config)
+    verified = copy.deepcopy(missing_config)
+    vdoc, _, vfiles = verified[S]
+    receipt_path = G['CONFIG_VERIFICATION_FILE']
+    config_size = json.loads(vfiles['image/manifest.json'])['config']['size']
+    receipt = G['config_receipt'](vdoc['image'], commit, config_size, vdoc['image']['imageId'])
+    vfiles[receipt_path] = canon(receipt)
+    vdoc['image']['configVerification'] = {'file': receipt_path, 'sha256': hashlib.sha256(vfiles[receipt_path]).hexdigest()}
+    assert run(verified) == [], run(verified)
+
+    def receipt_change(**fields):
+        d = copy.deepcopy(verified)
+        files = d[S][2]
+        files[receipt_path] = canon(dict(receipt, **fields))
+        d[S][0]['image']['configVerification']['sha256'] = hashlib.sha256(files[receipt_path]).hexdigest()
+        return d
+    # Containerd-reported manifest ID is different from OCI config ID, but the
+    # signed receipt still binds the independently verified config digest.
+    assert run(receipt_change(localId=vdoc['image']['manifestDigest'])) == []
+    for key, value in (('localId', vdoc['image']['indexDigest']), ('imageId', 'sha256:' + '8'*64),
+                       ('commit', 'b'*40), ('platform', 'linux/arm64'), ('configSize', config_size+1),
+                       ('indexDigest', 'sha256:'+'5'*64), ('manifestDigest', 'sha256:'+'5'*64),
+                       ('schemaVersion', True), ('method', 'unverified')):
+        refused('wrong config receipt '+key, 'config verification receipt does not bind', docs=receipt_change(**{key:value}))
+    refused('config receipt bytes changed', 'config verification receipt missing or altered', docs=verified,
+            mutate_dir=lambda d: (d / receipt_path).write_bytes(b'{}'))
+    for value in (None, '', False, {}, 'sha256:'+'b'*64):
+        def invalid_with_receipt(doc, val=value):
+            md = json.loads(doc[S][2]['build/server-image.metadata.json'])
+            md['containerimage.config.digest'] = val
+            doc[S][2]['build/server-image.metadata.json'] = canon(md)
+            AF['rehash'](doc)
+        bad = copy.deepcopy(verified); invalid_with_receipt(bad)
+        refused('present invalid/conflicting config with receipt', 'build metadata names another image ID', docs=bad)
+    for change in (None, {'digest': 'sha256:'+'7'*64}, {'size': 1}, {'mediaType': 'application/octet-stream'}):
+        def invalid_descriptor(doc, value=change):
+            md = json.loads(doc[S][2]['build/server-image.metadata.json'])
+            if value is None:
+                md.pop('containerimage.descriptor')
+            else:
+                md['containerimage.descriptor'].update(value)
+            doc[S][2]['build/server-image.metadata.json'] = canon(md)
+            AF['rehash'](doc)
+        bad = copy.deepcopy(verified); invalid_descriptor(bad)
+        refused('missing/incorrect Buildx descriptor', 'output descriptor', docs=bad)
+    bad = copy.deepcopy(verified)
+    r = json.loads(bad[S][2]['scan/server-image.trivy.json']); r['Metadata']['ImageID'] = vdoc['image']['manifestDigest']
+    bad[S][2]['scan/server-image.trivy.json'] = canon(r); AF['rehash'](bad)
+    refused('missing metadata config, scan covers wrong config', 'the scan report covers another image', docs=bad)
+    print('PASS: K37.3 narrow missing-config binding, signed receipt, containerd identity, and fail-closed invalid/mismatched values')
     refused('missing image digest', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('manifestDigest', None)))
     refused('missing image ID', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('imageId', '')))
     refused('image ID equals manifest', 'must be distinct values', docs=server(lambda s, d: s['image'].__setitem__('imageId', s['image']['manifestDigest'])))
@@ -462,6 +515,9 @@ def evidence_tests(rel, good):
     refused('scan of another digest', 'the scan report covers another image', docs=report(lambda r: r['Metadata'].__setitem__('RepoDigests', ['registry.invalid/patchplan-home@sha256:' + '6' * 64])))
     refused('scan report altered', 'scan report missing or altered', docs=base_docs, mutate_dir=lambda d: (d / 'scan/server-image.trivy.json').write_bytes(b'{}'))
     refused('stale scan', 'stale scan', docs=report(lambda r: r.__setitem__('CreatedAt', '2026-11-01T00:00:00Z')))
+    refused('empty scan object', 'the scan report covers another image', docs=report(lambda r: r.clear()))
+    empty_scan = copy.deepcopy(base_docs); empty_scan[S][2]['scan/server-image.trivy.json'] = b''; AF['rehash'](empty_scan)
+    refused('empty scan bytes with matching hash', 'scan report missing or altered', docs=empty_scan)
     refused('missing results', 'missing or malformed scan Results', docs=report(lambda r: r.pop('Results')))
     refused('empty results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [])))
     refused('malformed results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [{}])))
@@ -558,9 +614,17 @@ def evidence_tests(rel, good):
                        '--build-arg', 'PATCHPLAN_PACKAGES=prebuilt', '--build-arg', 'PATCHPLAN_RELEASE_PUBKEY=' + owner_key]
     (d / 'attestations').mkdir(exist_ok=True)
     (d / 'attestations/server-image.sigstore.json').write_bytes(base_docs[S][2]['attestations/server-image.sigstore.json'])
+    # Real candidate handoff: fixed receipt path is automatically included in the signed document.
+    build_file = d / 'build/server-image.metadata.json'
+    md = json.loads(build_file.read_bytes()); md.pop('containerimage.config.digest')
+    build_file.write_bytes(canon(md))
+    receipt = G['config_receipt'](sdoc['image'], commit,
+        json.loads(sfiles['image/manifest.json'])['config']['size'], sdoc['image']['imageId'])
+    (d / G['CONFIG_VERIFICATION_FILE']).write_bytes(canon(receipt))
     r = subprocess.run(assemble + [x for b in externals for x in ('--base-image', b)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     raw = (d / (S + '.json')).read_bytes()
+    assert json.loads(raw)['image']['configVerification']['file'] == G['CONFIG_VERIFICATION_FILE']
     (d / (S + '.json.sig')).write_bytes(base64.b64encode(RF['sign'](seed, raw)) + b'\n')
     failures = []
     G['verify_evidence'](d, V['parse_public_key'](acceptance), owner_pub, V, expected, entries, index_raw, externals,

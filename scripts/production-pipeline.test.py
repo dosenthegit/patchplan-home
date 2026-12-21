@@ -104,16 +104,19 @@ def core(work):
     print('PASS: independent key roles, exact CI/pinned baseline, registry privacy, digest validation, safe private evidence extraction')
 
 
-def digest_diagnostics(work):
-    # Model actual Buildx OCI index + provenance attestation output, using locally
-    # generated digests and no registry, signing key or real deployment values.
-    cfg = {'mediaType': 'application/vnd.oci.image.config.v1+json', 'digest': D3, 'size': 913}
+def oci_fixture():
+    # Recreate the actual K37.2 shape using synthetic bytes and calculated hashes.
+    # The marker is intentionally private-looking fixture data, never a secret.
+    secret_marker = 'SYNTHETIC-PRIVATE-VALUE-MUST-NOT-BE-EXPORTED'
     manifest_type = 'application/vnd.oci.image.manifest.v1+json'
     index_type = 'application/vnd.oci.image.index.v1+json'
-    secret_marker = 'SYNTHETIC-PRIVATE-VALUE-MUST-NOT-BE-EXPORTED'
-    manifest = json.dumps({'schemaVersion': 2, 'mediaType': manifest_type, 'config': cfg,
-                          'layers': [], 'annotations': {'fixture': secret_marker}}).encode()
-    manifest_digest = 'sha256:' + hashlib.sha256(manifest).hexdigest()
+    def raw(obj): return json.dumps(obj, sort_keys=True).encode()
+    def digest(b): return 'sha256:' + hashlib.sha256(b).hexdigest()
+    cfg_raw = raw({'os':'linux','architecture':'amd64','config':{'Env':[secret_marker]}})
+    cfg = {'mediaType': 'application/vnd.oci.image.config.v1+json', 'digest': digest(cfg_raw), 'size': len(cfg_raw)}
+    manifest = raw({'schemaVersion': 2, 'mediaType': manifest_type, 'config': cfg,
+                    'layers': [], 'annotations': {'fixture': secret_marker}})
+    manifest_digest = digest(manifest)
     index_doc = {'schemaVersion': 2, 'mediaType': index_type, 'manifests': [
         {'mediaType': manifest_type, 'digest': manifest_digest, 'size': len(manifest),
          'platform': {'os': 'linux', 'architecture': 'amd64', 'os.version': secret_marker}},
@@ -121,91 +124,216 @@ def digest_diagnostics(work):
          'platform': {'os': 'unknown', 'architecture': 'unknown'},
          'annotations': {'vnd.docker.reference.type': 'attestation-manifest',
                          'vnd.docker.reference.digest': manifest_digest, 'private': secret_marker}}]}
-    index = json.dumps(index_doc).encode()
-    index_digest = 'sha256:' + hashlib.sha256(index).hexdigest()
-    meta = {'containerimage.digest': index_digest, 'containerimage.config.digest': D3,
+    index = raw(index_doc)
+    index_digest = digest(index)
+    meta = {'containerimage.digest': index_digest, 'containerimage.config.digest': cfg['digest'],
             'containerimage.descriptor': {'mediaType': index_type, 'digest': index_digest, 'size': len(index),
                                           'annotations': {'private': secret_marker}},
             'buildx.build.provenance': {'invocation': {'parameters': {'fixture': secret_marker}}},
             secret_marker: secret_marker}
-    ref = 'ghcr.io/' + REPO + '-candidate'
-    def run(label, metadata, state, matches, tamper_index=False):
-        folder = work / label / 'candidate-metadata'
-        (folder / 'build').mkdir(parents=True)
-        (folder / 'build/server-image.metadata.json').write_text(json.dumps(metadata))
-        def output(*args):
-            assert args[:4] == ('docker', 'buildx', 'imagetools', 'inspect')
-            assert args[4] == '--raw'
-            if args[5] == ref + '@' + index_digest:
-                return index + (b'altered' if tamper_index else b'\n')
-            assert args[5] == ref + '@' + manifest_digest
-            return manifest
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.dict(M, {'checkout': lambda: (REPO, COMMIT), 'output': output}), \
-             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            if tamper_index:
-                reject(lambda: P['candidate_manifest'](folder), 'Registry manifest bytes differ')
-            elif matches:
-                P['candidate_manifest'](folder)
+    image = {'ref':'ghcr.io/'+REPO+'-candidate@'+manifest_digest, 'indexDigest':index_digest,
+             'manifestDigest':manifest_digest, 'imageId':cfg['digest'], 'platform':'linux/amd64'}
+    return cfg_raw, cfg, manifest, index, meta, image, secret_marker
+
+
+def digest_diagnostics(work):
+    cfg_raw, cfg, manifest, index, meta, image, marker = oci_fixture()
+    ref = image['ref'].split('@')[0]
+    index_digest, manifest_digest = image['indexDigest'], image['manifestDigest']
+    auth = work/'docker'; auth.mkdir(); (auth/'config.json').write_text('{}')
+    def registry_output(*args):
+        assert args[:5] == ('docker','buildx','imagetools','inspect','--raw')
+        if args[5] == ref+'@'+index_digest:
+            return index+b'\n'
+        assert args[5] == image['ref']
+        return manifest
+    def local_identity(**changes):
+        return dict({'localId':cfg['digest'],'os':'linux','architecture':'amd64','repoDigests':[image['ref']]}, **changes)
+    def commands(config_bytes=cfg_raw, identity=None):
+        def executed(*args, **kw):
+            assert kw.get('capture') and kw.get('stderr') == subprocess.PIPE
+            if args[0]=='skopeo':
+                assert args[1:] == ('inspect','--authfile',str(auth/'config.json'),'--config','--raw','docker://'+image['ref'])
+                data=config_bytes
             else:
-                reject(lambda: P['candidate_manifest'](folder), 'Build metadata and image config digest differ')
-        report_bytes = (folder.parent / 'candidate-digest-diagnostics.json').read_text()
-        assert secret_marker not in report_bytes + stdout.getvalue() + stderr.getvalue()
-        report = json.loads(report_bytes)
-        assert report['diagnosticOnly'] and not report['releaseApproved'] and report['commit'] == COMMIT
-        assert report['metadata']['configDigest']['state'] == state
-        assert report['metadata']['outputDigest']['digest'] == index_digest
-        if tamper_index:
-            assert report['checkpoint'] == 'metadata-read' and 'index' not in report
-        else:
-            assert report['checkpoint'] == 'manifest-verified'
-            assert report['index']['verifiedSha256'] == index_digest
-            assert report['index']['manifests'][1]['attestationSubject']['digest'] == manifest_digest
-            assert report['manifest']['verifiedSha256'] == manifest_digest
-            assert report['manifest']['config']['digest']['digest'] == D3
+                assert args[:4]==('docker','image','inspect','--format') and args[-1]==image['ref']
+                data=json.dumps(local_identity() if identity is None else identity).encode()
+            return subprocess.CompletedProcess(args,0,data,b'')
+        return executed
+    def run(label, metadata, state, accepted, matches, needle=None, registry=registry_output):
+        folder=work/label/'candidate-metadata'
+        (folder/'build').mkdir(parents=True)
+        (folder/'build/server-image.metadata.json').write_text(json.dumps(metadata))
+        stdout,stderr=io.StringIO(),io.StringIO()
+        with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'output':registry}), \
+             contextlib.redirect_stdout(stdout),contextlib.redirect_stderr(stderr):
+            if accepted:
+                P['candidate_manifest'](folder)
+                candidate=json.loads((folder/'candidate.json').read_text())
+                assert candidate['configVerified'] is False and candidate['releaseApproved'] is False
+                assert candidate['configDigestSource'] == ('metadata' if matches else 'verified-index')
+            else:
+                reject(lambda:P['candidate_manifest'](folder),needle)
+        report_bytes=(folder.parent/'candidate-digest-diagnostics.json').read_text()
+        assert marker not in report_bytes+stdout.getvalue()+stderr.getvalue()
+        report=json.loads(report_bytes)
+        assert report['diagnosticOnly'] and not report['releaseApproved'] and report['commit']==COMMIT
+        assert report['metadata']['configDigest']['state']==state
+        assert report['metadata']['outputDigest']['digest']==index_digest
+        if registry==registry_output:
+            assert report['checkpoint']=='manifest-verified'
+            assert report['index']['verifiedSha256']==index_digest
+            assert report['index']['manifests'][1]['attestationSubject']['digest']==manifest_digest
+            assert report['manifest']['verifiedSha256']==manifest_digest
+            assert report['manifest']['config']['digest']['digest']==cfg['digest']
             assert report['configDigestMatches'] is matches
-        assert (folder / 'candidate.json').is_file() is matches
-        assert (folder / 'image/manifest.json').is_file() is matches
-        assert stdout.getvalue().strip() == (ref + '@' + manifest_digest if matches else '')
-    run('matching', meta, 'valid', True)
-    missing = dict(meta); del missing['containerimage.config.digest']
-    run('missing', missing, 'missing', False)
-    run('mismatch', dict(meta, **{'containerimage.config.digest': D1}), 'valid', False)
-    run('invalid', dict(meta, **{'containerimage.config.digest': secret_marker}), 'invalid', False)
-    run('invalid-type', dict(meta, **{'containerimage.config.digest': {'private': secret_marker}}), 'invalid', False)
-    run('tampered-index', meta, 'valid', False, tamper_index=True)
-    print('PASS: digest diagnostics survive strict rejection, expose only allowlisted fields, and never approve a rejected candidate')
+        assert (folder/'candidate.json').is_file() is accepted
+        assert not (folder/P['G']['CONFIG_VERIFICATION_FILE']).exists()
+        assert stdout.getvalue().strip()==(image['ref'] if accepted else '')
+        return folder
+    matching=run('matching',meta,'valid',True,True)
+    missing=dict(meta); del missing['containerimage.config.digest']
+    absent=run('missing',missing,'missing',True,False)
+    run('mismatch',dict(meta,**{'containerimage.config.digest':D1}),'valid',False,False,'build metadata names another image ID')
+    for i,invalid in enumerate((marker, {'private':marker}, None, '', False)):
+        run('invalid-'+str(i),dict(meta,**{'containerimage.config.digest':invalid}),'invalid',False,False,'build metadata names another image ID')
+    run('tampered-index',meta,'valid',False,False,'Registry manifest bytes differ',registry=lambda *_: index+b'altered')
+    run('tampered-manifest',meta,'valid',False,False,'Registry manifest bytes differ',registry=lambda *a:index if a[-1].endswith(index_digest) else manifest+b'altered')
+    gm=P['G']
+    def binding(md=missing, ix=index, manifest_bytes=manifest, img=image):
+        return gm['image_binding'](md,manifest_bytes,ix,img)
+    assert binding()[1]=='verified-index'
+    for field in ('containerimage.descriptor','buildx.build.provenance'):
+        bad=dict(missing);bad.pop(field)
+        reject(lambda:binding(bad),'requires')
+    for value in (None, {}, dict(meta['containerimage.descriptor'],digest=D1),
+                  dict(meta['containerimage.descriptor'],size=1)):
+        reject(lambda:binding(dict(missing,**{'containerimage.descriptor':value})),'output descriptor')
+    # Recompute the index/metadata digests around malformed but hash-consistent content.
+    def index_mutation(fn):
+        obj=json.loads(index);fn(obj);raw=json.dumps(obj,sort_keys=True).encode()
+        new_index='sha256:'+hashlib.sha256(raw).hexdigest()
+        md=dict(missing,**{'containerimage.digest':new_index,'containerimage.descriptor':
+                dict(missing['containerimage.descriptor'],digest=new_index,size=len(raw))})
+        return lambda:binding(md,raw,img=dict(image,indexDigest=new_index))
+    reject(index_mutation(lambda x:x['manifests'].append(x['manifests'][0])),'exactly this manifest')
+    reject(index_mutation(lambda x:x['manifests'].pop()),'linked attestation')
+    reject(index_mutation(lambda x:x['manifests'][1]['annotations'].__setitem__('vnd.docker.reference.digest',D1)),'linked BuildKit attestation')
+    reject(index_mutation(lambda x:x['manifests'][0].__setitem__('size',1)),'size or media type differs')
+    reject(index_mutation(lambda x:x['manifests'][1]['platform'].__setitem__('architecture','arm64')),'linked BuildKit attestation')
+    # A missing field on a direct/single manifest output cannot use this path.
+    direct=dict(missing,**{'containerimage.digest':manifest_digest,'containerimage.descriptor':
+                {'mediaType':json.loads(manifest)['mediaType'],'digest':manifest_digest,'size':len(manifest)}})
+    reject(lambda:binding(direct,None,img=dict(image,indexDigest=None)),'requires a verified OCI index')
+    reject(lambda:gm['strict_json'](b'{"digest":"first","digest":"second"}'),'Duplicate JSON')
+    # A manifest reference with an invalid config descriptor is never a config binding.
+    wrong_cfg=json.loads(manifest);wrong_cfg['config']['mediaType']='application/octet-stream'
+    wrong_raw=json.dumps(wrong_cfg).encode()
+    reject(lambda:binding(missing,index,wrong_raw,dict(image,manifestDigest='sha256:'+hashlib.sha256(wrong_raw).hexdigest())), 'invalid config descriptor')
+    # The real config identity operation: byte hash and size independently checked,
+    # then exact local manifest reference, platform and store-specific ID verified.
+    with patch.dict(os.environ,{'DOCKER_CONFIG':str(auth)}), patch.dict(M,{'checkout':lambda:(REPO,COMMIT)}):
+        for bad in (cfg_raw+b'\n', bytes([cfg_raw[0]^1])+cfg_raw[1:]):
+            with patch.dict(M,{'cmd':commands(config_bytes=bad)}):
+                reject(lambda:P['verify_candidate_config'](absent),'config blob size or SHA-256 differs')
+        for bad in (local_identity(localId=D1),local_identity(localId=index_digest),local_identity(os='windows'),
+                    local_identity(architecture='arm64'),local_identity(repoDigests=[ref+'@'+index_digest])):
+            with patch.dict(M,{'cmd':commands(identity=bad)}):
+                reject(lambda:P['verify_candidate_config'](absent),'Pulled image platform')
+        assert not (absent/gm['CONFIG_VERIFICATION_FILE']).exists()
+        assert json.loads((absent/'candidate.json').read_text())['configVerified'] is False
+        for folder,identity in ((matching,local_identity()),(absent,local_identity(localId=manifest_digest))):
+            with patch.dict(M,{'cmd':commands(identity=identity)}):
+                P['verify_candidate_config'](folder)
+            receipt_raw=(folder/gm['CONFIG_VERIFICATION_FILE']).read_text()
+            diagnostic=(folder.parent/'candidate-digest-diagnostics.json').read_text()
+            assert marker not in receipt_raw+diagnostic
+            receipt=json.loads(receipt_raw);assert gm['verify_config_receipt'](receipt,image,COMMIT,cfg['size'])
+            candidate=json.loads((folder/'candidate.json').read_text())
+            assert candidate['configVerified'] is True and candidate['releaseApproved'] is False
+            assert json.loads(diagnostic)['checkpoint']=='config-verified'
+            assert receipt['imageId']==cfg['digest'] and receipt['localId']==identity['localId']
+            assert not (folder/'image/config.json').exists()
+    # Exercise the actual candidate inspector (not a stub) with a complete,
+    # synthetic provenance/scan and the verified receipt from the preceding test.
+    pub = base64.b64encode(bytes([1])*32).decode()
+    _,images=gm['check_dockerfile']((ROOT/'Dockerfile').read_text())
+    tree='e'*40
+    path=absent/'build/server-image.metadata.json'
+    md=json.loads(path.read_bytes()); md['buildx.build.provenance']={
+        'materials':[{'uri':'pkg:docker/'+r.split('@')[0],'digest':{'sha256':r.split('@sha256:')[1]}} for r in images],
+        'invocation':{'configSource':{'entryPoint':'Dockerfile'},'parameters':{'args':{
+            'build-arg:PATCHPLAN_PACKAGES':'prebuilt','build-arg:PATCHPLAN_RELEASE_PUBKEY':pub},
+            'locals':[{'name':'context'},{'name':'dockerfile'}]}},
+        'metadata':{'https://mobyproject.org/buildkit@v1#metadata':{'vcs':{'revision':COMMIT}}}}
+    path.write_text(json.dumps(md))
+    started=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    rep={'SchemaVersion':2,'CreatedAt':started,'ArtifactName':image['ref'],'ArtifactType':'container_image',
+         'Metadata':{'ImageID':image['imageId'],'RepoDigests':[image['ref']],'ImageConfig':{'Env':[marker]}},
+         'Results':[{'Target':'fixture','Class':'os-pkgs','Type':'alpine','Vulnerabilities':[{'VulnerabilityID':'CVE-0000-0001','Severity':'HIGH'}]}]}
+    scan_dir=absent/'scan';scan_dir.mkdir(); (scan_dir/'version.txt').write_text('fixture')
+    src=work/'raw-scan.json';dst=scan_dir/'server-image.trivy.json'
+    src.write_text(json.dumps(rep));P['export_scan'](src,dst)
+    exported=json.loads(dst.read_bytes())
+    expected=json.loads(src.read_bytes());expected['Metadata'].pop('ImageConfig')
+    assert exported==expected and marker not in dst.read_text()
+    with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'keys':lambda:(pub,'accept','lab'),
+                       'output':lambda *args:tree.encode()}):
+        P['inspect_candidate'](absent,started)
+        assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is False
+        for bad in (dict(exported['Metadata'],ImageID=manifest_digest),
+                    dict(exported['Metadata'],RepoDigests=['registry.invalid/other@'+manifest_digest])):
+            dst.write_text(json.dumps(dict(exported,Metadata=bad)))
+            reject(lambda:P['inspect_candidate'](absent,started),'scan report covers another image')
+        critical=json.loads(json.dumps(exported));critical['Results'][0]['Vulnerabilities'][0]['Severity']='CRITICAL'
+        dst.write_text(json.dumps(critical));P['inspect_candidate'](absent,started)
+        assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
+        assert json.loads((absent/'candidate.json').read_text())['releaseApproved'] is False
+        dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
+        reject(lambda:P['inspect_candidate'](absent,started),'config verification receipt does not bind')
+    print('PASS: actual candidate inspector, exact scan identity and all findings retained; raw image config excluded from public scan evidence')
+    print('PASS: K37.2 OCI index regression; missing-only path, exact registry bytes, raw config, local pull, safe diagnostics, malformed/mismatch refusal')
 
 
 def promotion(work):
     packages=work/'packages'; packages.mkdir()
     evidence=work/'evidence'; evidence.mkdir()
-    staging='ghcr.io/'+REPO+'-candidate'
+    cfg_raw,cfg,manifest,index,meta,img,_=oci_fixture()
+    meta.pop('containerimage.config.digest')
+    img['configVerification']={'file':P['G']['CONFIG_VERIFICATION_FILE'],'sha256':'0'*64}  # mocked full gate below
     now=dt.datetime.now(dt.timezone.utc)
-    img={'indexDigest':D1,'manifestDigest':D2,'imageId':D3,'ref':staging+'@'+D2}
-    doc={'image':img,'scan':{'target':img['ref'],'report':{'file':'scan/report.json'}}}
+    doc={'build':{'metadata':{'file':'build/metadata.json'}},'image':img,'scan':{'target':img['ref'],'report':{'file':'scan/report.json'}}}
+    (evidence/'build').mkdir(); (evidence/'build/metadata.json').write_text(json.dumps(meta))
     (evidence/'scan').mkdir()
     (evidence/'server-image.json').write_text(json.dumps(doc))
-    report=evidence/'scan/report.json'
-    report.write_text(json.dumps({'CreatedAt':now.isoformat()}))
-    calls=[]
+    report=evidence/'scan/report.json';report.write_text(json.dumps({'CreatedAt':now.isoformat()}))
+    calls=[];checks=[]
     def gate(args,**kw):
         calls.append(args)
         assert '--scope' not in args and '--evidence' in args and '--evidence-pubkey' in args
         return subprocess.CompletedProcess(args,0,b'fixture gate output',b'')
+    def verify(image,commit,config):
+        assert image==img and commit==COMMIT and config==cfg
+        checks.append(image['ref'])
     mocks={'checkout':lambda:(REPO,COMMIT),'keys':lambda:('pub','accept','lab'),
-           'raw_manifest':lambda ref,digest: b'{}' if digest==D1 else json.dumps({'config':{'digest':D3}}).encode(),
-           'select_manifest':lambda _:D2}
+           'raw_manifest':lambda ref,digest:index if digest==img['indexDigest'] else manifest,
+           'verify_config_and_local':verify}
     with patch.dict(M,mocks):
         with patch('subprocess.run',side_effect=gate):
-            P['promotion_preflight'](evidence,packages,D1)
-            reject(lambda:P['promotion_preflight'](evidence,packages,D2),'selected private candidate')
+            P['promotion_preflight'](evidence,packages,img['indexDigest'])
+            reject(lambda:P['promotion_preflight'](evidence,packages,D1),'selected private candidate')
             report.write_text(json.dumps({'CreatedAt':(now-dt.timedelta(days=8)).isoformat()}))
-            reject(lambda:P['promotion_preflight'](evidence,packages,D1),'older than seven')
+            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'older than seven')
+            report.write_text(json.dumps({'CreatedAt':now.isoformat()}))
+            with patch.dict(M,{'verify_config_and_local':lambda *a: (_ for _ in ()).throw(ValueError('config blob differs'))}):
+                reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'config blob differs')
+            no_receipt=json.loads(json.dumps(doc));no_receipt['image'].pop('configVerification')
+            (evidence/'server-image.json').write_text(json.dumps(no_receipt))
+            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'requires signed config verification receipt')
         with patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,b'private gate diagnostic',b'')):
-            reject(lambda:P['promotion_preflight'](evidence,packages,D1),'Full release gate refused')
-    assert len(calls)==3
-    print('PASS: full gate required before candidate approval; wrong digest, stale scan and gate failure refused')
+            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'Full release gate refused')
+    assert len(calls)==5 and checks==[img['ref']]
+    print('PASS: full gate and independent config verification required before candidate approval; wrong digest, stale scan and gate failure refused')
 
 
 def publication_order(work):
@@ -259,7 +387,10 @@ def static():
     assert 'workflow_dispatch:' in wf and 'workflow_dispatch:' in pub and 'pull_request:' not in wf+pub
     assert 'environment: production-signing' in wf and 'environment: production-publish' in pub
     assert wf.count('secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY')==1 and 'PATCHPLAN_PRODUCTION_RELEASE_KEY' not in pub
-    assert 'path: ${{ runner.temp }}/patchplan-k37/candidate-metadata/' in wf
+    export = wf.split('- name: Export non-secret candidate evidence inputs only',1)[1].split('      - name:',1)[0]
+    expected_paths = {'candidate.json','build/server-image.metadata.json','image/index.json','image/manifest.json','image/config-verification.json','scan/version.txt','scan/server-image.trivy.json'}
+    assert {line.split('candidate-metadata/',1)[1].strip() for line in export.splitlines() if 'candidate-metadata/' in line} == expected_paths
+    assert 'server-image.trivy.raw.json' not in export
     for workflow, suffix in ((wf, 'docker'), (pub, 'publish-docker')):
         job_env = workflow.split('    env:\n', 1)[1].split('    steps:\n', 1)[0]
         assert 'runner.' not in job_env and 'DOCKER_CONFIG:' not in job_env
@@ -280,6 +411,8 @@ def static():
     assert 'unset PRODUCTION_KEY' in sign and 'docker ' not in sign.lower().split('set -euo pipefail',1)[1]
     assert 'BUILDX_METADATA_PROVENANCE=max' in candidate and '--provenance=mode=max' in candidate
     assert '--image-src remote' in candidate and 'private-candidate' in candidate
+    assert candidate.index('candidate-manifest') < candidate.index('docker pull --platform linux/amd64') < candidate.index('verify-candidate-config') < candidate.index('image-runtime-smoke.sh') < candidate.index('--image-src remote') < candidate.index('inspect-candidate')
+    assert 'install -y --no-install-recommends skopeo' in wf
     assert 'production-pipeline; do' in (ROOT/'.github/workflows/ci.yml').read_text()
     failures,refs=P['G']['check_dockerfile']((ROOT/'Dockerfile').read_text())
     assert not failures and len(refs)==4,failures

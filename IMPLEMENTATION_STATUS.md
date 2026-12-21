@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## K37.3 – production candidate digest verification
+
+K37.2 exposed an absent Buildx config digest on a valid provenance-bearing OCI index. K37.3 distinguishes absence from invalid/mismatched metadata, verifies exact index and platform manifest bytes and the original config blob, checks the local pull, binds the receipt into server-image acceptance evidence, and rechecks the registry/config/local identity before production promotion. The scan remains bound to the exact platform manifest and config. RC5 application/agent/Guard code and all mandatory acceptance requirements are unchanged. See [VERIFICATION-K37.3.md](VERIFICATION-K37.3.md). The new commit requires ordinary CI, candidate workflow and full release acceptance.
+
 ## K37 – production release infrastructure
 
 RC5 application and agent code is frozen after green CI and the operator-reported 10/10 practical K36 tests. All external Dockerfile references now use the digests observed in the RC5 Lab build. Separate protected GitHub workflows sign and privately stage a candidate, verify CI/build attestations, scan the exact digest and publish only after the existing full release gate accepts the independently signed native evidence. See [production release procedure](docs/PRODUCTION-RELEASE.md) and [VERIFICATION-K37.md](VERIFICATION-K37.md). Actual GitHub production workflow execution and final acceptance remain outstanding.
@@ -98,7 +102,7 @@ Changed/new files: git diff --stat 6fdfe66 HEAD and section 5 per finding in CRO
 | Governing specification | IMPLEMENTATION.md identical to attachment; specification takes precedence over reports |
 | Evidence | reports/Claude-review.docx (2026-12-19), reports/ChatGPT-review.docx (cross-review 5.2) |
 | Edition | Home only, no Enterprise infrastructure/code. security.mjs and agent-download.mjs required reachability review before removal (H-14/N-12). |
-| Original working copy | /home/claude/v330/repo, Git main. Ignored node_modules installed via npm ci --ignore-scripts. |
+| Original working copy | workspace/v330/repo, Git main. Ignored node_modules installed via npm ci --ignore-scripts. |
 
 ## Resume in a new session
 
@@ -248,7 +252,7 @@ Historical tests executed on 2026-12-19; see TEST-MATRIX.md for final original-r
 | 6d full regression | Guard vet/test, signer, Linux alt.mod vet/test, Windows Go, Node 113/113, Python home-build/online(10)/enrollment/policy/legacy package managers/release-verify PASS | Unit/integration |
 | 6d chroot with/without 3.2.3 | PASS 7/5 sections incl migration 3.1.11→3.2.0 rollback, offline repair/uninstall, signed 3.2.0→3.2.1 | Fixture chroot, no real managers/systemd |
 | Windows Go test, GOOS=windows vet/build | 12 job tests PASS; binary built | Platform-independent unit, adapter cross-compiled |
-| psbrace.py (/home/claude/work) | All .ps1 incl baseline okay | Structure heuristic only; PowerShell BLOCKED |
+| psbrace.py (workspace/work) | All .ps1 incl baseline okay | Structure heuristic only; PowerShell BLOCKED |
 | Stage 7 regression | Node 113/113, home-build/online/enrollment/policy, shared and Git checks PASS | Unit/integration |
 | Stage 9 Node | 125/125 (network 6, login 4, DST 1, restore revoke 1 new) | Unit/integration |
 | Chroot with/without baseline | PASS 8/6 sections, rollback and upgrade crash | Chroot |

@@ -64,6 +64,8 @@ jobs:
         env:
           PRODUCTION_KEY: ${{ secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY }}
         run: bash scripts/production-sign.sh
+      - name: Install raw registry config verification tool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
       - name: Build, push privately, smoke-test and scan the exact candidate
         id: candidate
         env:
@@ -91,7 +93,14 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: k37-candidate-metadata-NOT-RELEASE-APPROVED
-          path: ${{ runner.temp }}/patchplan-k37/candidate-metadata/
+          path: |
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/candidate.json
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/build/server-image.metadata.json
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/image/index.json
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/image/manifest.json
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/image/config-verification.json
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/scan/version.txt
+            ${{ runner.temp }}/patchplan-k37/candidate-metadata/scan/server-image.trivy.json
           if-no-files-found: error
           retention-days: 30
       - name: Remove local private material and registry credentials

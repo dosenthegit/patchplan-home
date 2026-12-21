@@ -22,6 +22,7 @@ docker buildx build --platform linux/amd64 --provenance=mode=max \
 python3 -I scripts/production-pipeline.py private-candidate
 ref=$(python3 -I scripts/production-pipeline.py candidate-manifest "$evidence")
 docker pull --platform linux/amd64 "$ref"
+python3 -I scripts/production-pipeline.py verify-candidate-config "$evidence"
 bash scripts/image-runtime-smoke.sh "$ref" prebuilt
 # Use the same digest-pinned Trivy distribution as the runtime image. A fresh
 # cache gets current vulnerability DBs; Trivy findings are evaluated by the gate.
@@ -35,7 +36,8 @@ docker rm "$cid" >/dev/null
 trap - EXIT
 "$work/trivy" --version > "$evidence/scan/version.txt"
 "$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
-  --scanners vuln --format json --exit-code 0 --output "$evidence/scan/server-image.trivy.json" "$ref"
+  --scanners vuln --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
+python3 -I scripts/production-pipeline.py export-scan "$work/server-image.trivy.raw.json" "$evidence/scan/server-image.trivy.json"
 python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started"
 # Metadata contains only build information and a dependency scan. Never upload
 # release-packages/, keys, Docker credentials or native test evidence here.

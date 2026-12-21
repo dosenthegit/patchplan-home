@@ -133,7 +133,8 @@ def raw_manifest(ref, digest):
 
 
 def select_manifest(raw):
-    doc = json.loads(raw)
+    doc = G['strict_json'](raw)
+    require(isinstance(doc, dict), 'Invalid image index')
     if doc.get('mediaType') in G['MANIFEST_TYPES']:
         return None
     require(doc.get('mediaType') in G['INDEX_TYPES'], 'Unknown image media type')
@@ -223,7 +224,8 @@ def candidate_manifest(directory):
     repo, commit = checkout()
     ref = 'ghcr.io/' + repo.lower() + '-candidate'
     metadata_raw = (directory / 'build/server-image.metadata.json').read_bytes()
-    meta = json.loads(metadata_raw)
+    meta = G['strict_json'](metadata_raw)
+    require(isinstance(meta, dict), 'Buildx metadata is not an object')
     report = {'schemaVersion': 1, 'diagnosticOnly': True, 'releaseApproved': False,
               'commit': commit, 'checkpoint': 'metadata-read',
               'metadata': diagnostic_metadata(metadata_raw, meta)}
@@ -232,14 +234,14 @@ def candidate_manifest(directory):
     print('K37 diagnostic: Buildx metadata config digest:', expected['state'],
           expected['digest'] or '(not available)', file=sys.stderr)
     index = meta.get('containerimage.digest', '')
-    require(DIGEST.fullmatch(index), 'Buildx did not record an output digest')
+    require(G['full_digest'](index), 'Buildx did not record an output digest')
     top = raw_manifest(ref + '@' + index, index)
-    report.update(checkpoint='index-verified', index=diagnostic_document(top, json.loads(top)))
+    report.update(checkpoint='index-verified', index=diagnostic_document(top, G['strict_json'](top)))
     write_candidate_diagnostics(directory, report)
     sub = select_manifest(top)
     require(sub is not None, 'Expected OCI index with BuildKit provenance')
     raw = raw_manifest(ref + '@' + sub, sub)
-    manifest = json.loads(raw)
+    manifest = G['strict_json'](raw)
     actual = diagnostic_digest(manifest.get('config') if isinstance(manifest, dict) else None, 'digest')
     report.update(checkpoint='manifest-verified', manifest=diagnostic_document(raw, manifest),
                   selectedManifestDigest=sub,
@@ -250,27 +252,113 @@ def candidate_manifest(directory):
     print('K37 diagnostic: Registry selected manifest digest:', sub, file=sys.stderr)
     print('K37 diagnostic: Registry manifest config digest:', actual['state'],
           actual['digest'] or '(not available)', file=sys.stderr)
-    config = manifest.get('config', {}).get('digest')
-    require(DIGEST.fullmatch(config or '') and meta.get('containerimage.config.digest') == config,
-            'Build metadata and image config digest differ')
+    config = actual['digest']
+    image = dict(ref=ref + '@' + sub, indexDigest=index, manifestDigest=sub,
+                 imageId=config, platform='linux/amd64')
+    _, binding = G['image_binding'](meta, raw, top, image)
+    report.update(configDigestSource=binding, configVerified=False)
+    write_candidate_diagnostics(directory, report)
     (directory / 'image').mkdir(exist_ok=True)
     (directory / 'image/index.json').write_bytes(top)
     (directory / 'image/manifest.json').write_bytes(raw)
-    data = dict(commit=commit, ref=ref, indexDigest=index, manifestDigest=sub, imageId=config)
+    data = dict(commit=commit, ref=ref, indexDigest=index, manifestDigest=sub, imageId=config,
+                configDigestSource=binding, configVerified=False, releaseApproved=False)
     (directory / 'candidate.json').write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
     print(ref + '@' + sub)
+
+
+def candidate_image(directory):
+    repo, commit = checkout()
+    info = G['strict_json']((directory / 'candidate.json').read_bytes())
+    expected_ref = 'ghcr.io/' + repo.lower() + '-candidate'
+    require(info['commit'] == commit and info['ref'] == expected_ref and info.get('releaseApproved') is False,
+            'Wrong candidate')
+    image = {'ref': expected_ref + '@' + info['manifestDigest'], 'indexDigest': info['indexDigest'],
+             'indexFile': 'image/index.json', 'manifestDigest': info['manifestDigest'],
+             'manifestFile': 'image/manifest.json', 'imageId': info['imageId'], 'platform': 'linux/amd64'}
+    metadata = G['strict_json']((directory / 'build/server-image.metadata.json').read_bytes())
+    config, binding = G['image_binding'](metadata, (directory / image['manifestFile']).read_bytes(),
+                                        (directory / image['indexFile']).read_bytes(), image)
+    require(info['configDigestSource'] == binding, 'Candidate config digest source differs')
+    return info, image, config
+
+
+def verify_config_and_local(image, commit, config):
+    """Hash the actual registry config blob and check the exact pulled platform image.
+
+    Skopeo --config --raw returns ConfigBlob bytes, not a JSON reserialization.
+    Raw config can include environment/history; never print or persist it. The
+    runner-local Docker login authfile is reused without exposing its contents.
+    """
+    ref = image['ref']
+    require(ref.endswith('@' + image['manifestDigest']) and G['descriptor_valid'](config, G['CONFIG_TYPES'])
+            and config['digest'] == image['imageId'], 'Invalid config verification target')
+    auth = Path(os.environ['DOCKER_CONFIG']) / 'config.json'
+    require(auth.is_file(), 'Missing runner-local registry authentication')
+    raw = cmd('skopeo', 'inspect', '--authfile', str(auth), '--config', '--raw', 'docker://' + ref,
+              capture=True, stderr=subprocess.PIPE).stdout
+    require(len(raw) == config['size'] and 'sha256:' + sha(raw) == image['imageId'],
+            'Registry config blob size or SHA-256 differs from the verified manifest')
+    config_doc = G['strict_json'](raw)
+    require(isinstance(config_doc, dict) and config_doc.get('os') == 'linux' and
+            config_doc.get('architecture') == 'amd64' and image['platform'] == 'linux/amd64',
+            'Registry config platform differs from the selected manifest')
+    # Inspect only the pulled digest reference and the four identity fields.
+    # Some Docker containerd stores use the platform manifest as .Id. A known
+    # manifest ID is accepted ONLY alongside the independently hashed config;
+    # never report a manifest/index digest as the OCI config ID in evidence.
+    fmt = '{"localId":{{json .Id}},"os":{{json .Os}},"architecture":{{json .Architecture}},"repoDigests":{{json .RepoDigests}}}'
+    local = G['strict_json'](cmd('docker', 'image', 'inspect', '--format', fmt, ref,
+                               capture=True, stderr=subprocess.PIPE).stdout)
+    require(isinstance(local, dict) and local.get('os') == 'linux' and local.get('architecture') == 'amd64'
+            and isinstance(local.get('repoDigests'), list) and ref in local['repoDigests']
+            and local.get('localId') in (image['imageId'], image['manifestDigest']),
+            'Pulled image platform, immutable reference or local ID differs from verified manifest/config')
+    return G['config_receipt'](image, commit, len(raw), local['localId'])
+
+
+def verify_candidate_config(directory):
+    info, image, config = candidate_image(directory)
+    receipt = verify_config_and_local(image, info['commit'], config)
+    path = directory / G['CONFIG_VERIFICATION_FILE']
+    path.write_text(json.dumps(receipt, sort_keys=True, indent=2) + '\n')
+    info['configVerified'] = True
+    (directory / 'candidate.json').write_text(json.dumps(info, sort_keys=True, indent=2) + '\n')
+    report = G['strict_json']((directory.parent / 'candidate-digest-diagnostics.json').read_bytes())
+    report.update(checkpoint='config-verified', configVerified=True, localId=receipt['localId'],
+                  configBlobSha256=receipt['imageId'], configBlobSize=receipt['configSize'])
+    write_candidate_diagnostics(directory, report)
+    print('PASS: registry config bytes and local digest-pinned image identity verified')
 
 
 def artifact_ref(directory, name):
     return {'file': name, 'sha256': sha((directory / name).read_bytes())}
 
 
+
+def export_scan(raw_path, destination):
+    """Keep every scan result and identity field; do not export raw image config.
+
+    Trivy JSON may carry Metadata.ImageConfig (including environment/history).
+    It is not needed by the release gate and stays runner-local only. No finding,
+    package, severity, report identity, or timestamp may be filtered here.
+    """
+    report = G['strict_json'](raw_path.read_bytes())
+    require(isinstance(report, dict) and isinstance(report.get('Metadata'), dict)
+            and isinstance(report.get('Results'), list), 'Malformed scan report')
+    report['Metadata'].pop('ImageConfig', None)
+    with destination.open('x') as out:
+        json.dump(report, out, sort_keys=True, indent=2)
+        out.write('\n')
+
+
 def inspect_candidate(directory, started):
-    repo, commit = checkout()
+    info, image, config = candidate_image(directory)
+    commit = info['commit']
+    expected_ref = info['ref']
     pub, _, _ = keys()
-    info = json.loads((directory / 'candidate.json').read_text())
-    expected_ref = 'ghcr.io/' + repo.lower() + '-candidate'
-    require(info['commit'] == commit and info['ref'] == expected_ref, 'Wrong candidate')
+    require(info.get('configVerified') is True, 'Candidate config has not been independently verified')
+    image['configVerification'] = artifact_ref(directory, G['CONFIG_VERIFICATION_FILE'])
     failures, images = G['check_dockerfile']((ROOT / 'Dockerfile').read_text())
     require(not failures, 'Dockerfile pinning failed')
     meta = artifact_ref(directory, 'build/server-image.metadata.json')
@@ -282,9 +370,7 @@ def inspect_candidate(directory, started):
                      'buildArgs': {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pub},
                      'buildContexts': {}, 'baseImages': [{'ref': x.split('@')[0], 'digest': x.split('@')[1]} for x in images],
                      'metadata': meta},
-           'image': {'ref': expected_ref + '@' + info['manifestDigest'], 'indexDigest': info['indexDigest'],
-                     'indexFile': 'image/index.json', 'manifestDigest': info['manifestDigest'],
-                     'manifestFile': 'image/manifest.json', 'imageId': info['imageId'], 'platform': 'linux/amd64'},
+           'image': image,
            'scan': {'scanner': 'trivy', 'version': (directory / 'scan/version.txt').read_text().strip(),
                     'target': expected_ref + '@' + info['manifestDigest'], 'report': scan, 'exceptions': []},
            'startedAt': started, 'finishedAt': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%SZ')}
@@ -304,6 +390,9 @@ def inspect_candidate(directory, started):
     info['criticalReviewRequired'] = bool(review)
     info['releaseApproved'] = False
     (directory / 'candidate.json').write_text(json.dumps(info, sort_keys=True, indent=2) + '\n')
+    report = G['strict_json']((directory.parent / 'candidate-digest-diagnostics.json').read_bytes())
+    report.update(checkpoint='scan-verified', scanIdentityVerified=True)
+    write_candidate_diagnostics(directory, report)
     print('Candidate build/scan bound to exact digest; NOT RELEASE-APPROVED')
 
 
@@ -384,8 +473,16 @@ def promotion_preflight(evidence, packages, candidate_index):
     top = raw_manifest(staging + '@' + candidate_index, candidate_index)
     require(select_manifest(top) == img['manifestDigest'], 'Registry candidate differs from accepted manifest')
     raw = raw_manifest(img['ref'], img['manifestDigest'])
-    require(json.loads(raw)['config']['digest'] == img['imageId'], 'Registry config differs from signed evidence')
-    print('PASS: full release gate, selected registry index, exact manifest/config, and fresh scan')
+    # The full signed gate checked the same raw files, config receipt and scan.
+    # Independently re-verify the registry bytes and the actual local pull on
+    # this protected runner. An offline receipt alone cannot authorize copying.
+    meta = G['strict_json']((evidence / doc['build']['metadata']['file']).read_bytes())
+    config, _ = G['image_binding'](meta, raw, top, img)
+    require(isinstance(img.get('configVerification'), dict) and
+            img['configVerification'].get('file') == G['CONFIG_VERIFICATION_FILE'],
+            'Production promotion requires signed config verification receipt')
+    verify_config_and_local(img, commit, config)
+    print('PASS: full release gate, selected registry index, exact manifest/config, local pull, and fresh scan')
 
 
 def resolve_index(index):
@@ -440,7 +537,9 @@ def main():
     ci = sub.add_parser('verify-ci'); ci.add_argument('run'); ci.add_argument('directory', type=Path)
     sub.add_parser('private-candidate')
     m = sub.add_parser('candidate-manifest'); m.add_argument('directory', type=Path)
+    m = sub.add_parser('verify-candidate-config'); m.add_argument('directory', type=Path)
     m = sub.add_parser('inspect-candidate'); m.add_argument('directory', type=Path); m.add_argument('started')
+    m = sub.add_parser('export-scan'); m.add_argument('raw', type=Path); m.add_argument('destination', type=Path)
     ex = sub.add_parser('private-evidence'); ex.add_argument('repo'); ex.add_argument('artifact')
     ex.add_argument('archive', type=Path); ex.add_argument('directory', type=Path)
     pr = sub.add_parser('approve'); pr.add_argument('evidence', type=Path); pr.add_argument('packages', type=Path)
@@ -453,7 +552,9 @@ def main():
     elif a.operation == 'verify-ci': verify_ci(a.run, a.directory)
     elif a.operation == 'private-candidate': private_candidate()
     elif a.operation == 'candidate-manifest': candidate_manifest(a.directory)
+    elif a.operation == 'verify-candidate-config': verify_candidate_config(a.directory)
     elif a.operation == 'inspect-candidate': inspect_candidate(a.directory, a.started)
+    elif a.operation == 'export-scan': export_scan(a.raw, a.destination)
     elif a.operation == 'private-evidence': private_evidence(a.repo, a.artifact, a.archive, a.directory)
     elif a.operation == 'approve': promotion_preflight(a.evidence, a.packages, a.index)
     elif a.operation == 'no-release-tag': no_release_tag()

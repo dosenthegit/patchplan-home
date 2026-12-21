@@ -17,6 +17,7 @@
               --build-metadata build/<f>.json (buildx --metadata-file, with --provenance=mode=min)
               --image-manifest image/<f>.json and --image-index image/<f>.json (raw bytes from
                   docker buildx imagetools inspect --raw <ref>@<digest>; no index if none was pushed)
+              --image-config-verification image/config-verification.json (K37.3 candidate receipt)
               --scan-report scan/<f>.json (trivy image --format json <ref>@<manifest digest>)
             and --image-ref <repo>@sha256:<digest>, --scan-version, --build-arg NAME=VALUE (each
             effective build argument), --base-image <ref>@sha256:<digest> (each resolved base
@@ -135,6 +136,16 @@ def assemble(args):
         image = {'ref': args.image_ref, 'indexDigest': index_digest, 'indexFile': args.image_index,
                  'manifestDigest': 'sha256:' + hashlib.sha256(manifest_raw).hexdigest(), 'manifestFile': args.image_manifest,
                  'imageId': json.loads(manifest_raw)['config']['digest'], 'platform': policy['platform']}
+        receipt = args.image_config_verification
+        # Auto-detect the fixed K37.3 candidate receipt for existing assembly commands.
+        if receipt is None and (d / 'image/config-verification.json').is_file():
+            receipt = 'image/config-verification.json'
+        if receipt is not None:
+            if receipt != 'image/config-verification.json':
+                raise SystemExit('Config verification receipt must be image/config-verification.json')
+            image['configVerification'] = ref(receipt)[1]
+        if 'containerimage.config.digest' not in json.loads((d / args.build_metadata).read_bytes()) and receipt is None:
+            raise SystemExit('Buildx config digest absent: verified registry config and local pull receipt required')
         scan = {'scanner': policy['scanner'], 'version': args.scan_version, 'target': json.loads((d / args.scan_report).read_bytes()).get('ArtifactName'),
                 'report': ref(args.scan_report)[1], 'exceptions': [{'id': e.split('=', 1)[0], 'reason': e.split('=', 1)[1]} for e in args.scan_exception]}
     attestation = None
@@ -178,6 +189,7 @@ def main(argv):
     a.add_argument('--repo', help='git checkout holding --commit (default: this checkout)')
     a.add_argument('--image-ref'); a.add_argument('--base-image', action='append', default=[])
     a.add_argument('--build-metadata'); a.add_argument('--image-manifest'); a.add_argument('--image-index')
+    a.add_argument('--image-config-verification');
     a.add_argument('--scan-report'); a.add_argument('--scan-version')
     a.add_argument('--build-arg', action='append', default=[]); a.add_argument('--scan-exception', action='append', default=[])
     args = ap.parse_args(argv)
