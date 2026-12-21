@@ -483,6 +483,7 @@
   "blockingSeverities": [
    "CRITICAL"
   ],
+  "exceptionMaxDays": 30,
   "buildArgs": {
    "PATCHPLAN_PACKAGES": "prebuilt",
    "PATCHPLAN_RELEASE_INDEX_SHA256": "$release-index-sha256",

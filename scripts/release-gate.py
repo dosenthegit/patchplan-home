@@ -469,7 +469,7 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                 check(len(wanted) == 1 and wanted[0] in names, where + ': tested artifact missing: ' + need)
         bound_images = []
         if platform['family'] == 'server':
-            bound_images = verify_server_image(doc, directory, where, dict(expected, releaseIndexSha256=index_sha), external_images, req['serverImage'], V, check) or [None]
+            bound_images = verify_server_image(doc, directory, where, dict(expected, releaseIndexSha256=index_sha), external_images, req['serverImage'], V, check, now) or [None]
             if bound_images != [None]:
                 approved.append((doc['image']['ref'], doc['image']['manifestDigest'], doc['image']['imageId']))
         else:
@@ -776,7 +776,36 @@ def _report_time(value):
     return datetime.datetime.fromisoformat(m.group(1) + frac + ('+00:00' if m.group(3) == 'Z' else m.group(3)))
 
 
-def verify_server_image(doc, directory, where, expected, external_images, policy, V, check):
+def verify_scan_exceptions(exceptions, where, policy, check, now):
+    """K38: signed waivers name their scope, approver and validity period; expired ones never count.
+
+    Returns the covered (CVE, package, installed version) findings, or None if any waiver is invalid."""
+    fields = {'id', 'package', 'installedVersion', 'reason', 'approver', 'approvedAt', 'expiresAt'}
+    if not check(isinstance(exceptions, list) and all(isinstance(e, dict) and set(e) == fields and all(isinstance(v, str) for v in e.values())
+                                                      for e in exceptions),
+                 where + ': scan exceptions need id, package, installedVersion, reason, approver, approvedAt and expiresAt'):
+        return None
+    ok = True
+    for e in exceptions:
+        name = where + ': scan exception ' + e['id'][:40]
+        ok = check(re.fullmatch(r'CVE-\d{4}-\d{4,12}', e['id']) and e['package'].strip() and e['installedVersion'].strip()
+                   and '*' not in e['package'] + e['installedVersion'], name + ': exact CVE, package and installed version required (no general exception)') and ok
+        ok = check(len(e['reason'].strip()) >= 20 and len(e['approver'].strip()) >= 3, name + ': written reason and named approver required') and ok
+        try:
+            approved, expires = _parse_time(e['approvedAt']), _parse_time(e['expiresAt'])
+        except ValueError as exc:
+            ok = check(False, name + ': ' + str(exc))
+            continue
+        ok = check(approved <= now + datetime.timedelta(minutes=5) and approved < expires
+                   and expires - approved <= datetime.timedelta(days=policy['exceptionMaxDays']),
+                   name + ': validity period must start now or earlier and last at most ' + str(policy['exceptionMaxDays']) + ' days') and ok
+        ok = check(now < expires, name + ': expired ' + e['expiresAt']) and ok
+    listed = [(e['id'], e['package'], e['installedVersion']) for e in exceptions]
+    ok = check(len(listed) == len(set(listed)), where + ': duplicate scan exception') and ok
+    return listed if ok else None
+
+
+def verify_server_image(doc, directory, where, expected, external_images, policy, V, check, now=None):
     """K-13: commit -> Dockerfile -> build configuration -> image -> scan, all bound in one signed document.
 
     Returns the digests a server-image test log must name (manifest digest and, if any, index digest)."""
@@ -902,17 +931,18 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
                 for v in r['Vulnerabilities'])) for r in results)
         check(valid_results, where + ': missing or malformed scan Results')
         check(valid_results and any(r['Class'] == 'os-pkgs' for r in results), where + ': missing OS package scan result')
-        blocking = sorted({v['VulnerabilityID'] for r in results for v in r.get('Vulnerabilities') or []
+        # A waiver covers one CVE in one installed package version. The same CVE in another package,
+        # or in another version, is a new finding and stays blocking.
+        def finding(v):
+            return tuple(str(v.get(k) or '') for k in ('VulnerabilityID', 'PkgName', 'InstalledVersion'))
+        blocking = sorted({finding(v) for r in results for v in r.get('Vulnerabilities') or []
                            if v['Severity'] in policy['blockingSeverities']}) if valid_results else []
-        exc = scan['exceptions']
-        if check(isinstance(exc, list) and all(isinstance(e, dict) and set(e) == {'id', 'reason'} and isinstance(e['reason'], str)
-                                               and len(e['reason'].strip()) >= 20 for e in exc), where + ': scan exceptions need an id and a written reason'):
-            listed = [e['id'] for e in exc]
-            check(len(listed) == len(set(listed)), where + ': duplicate scan exception')
-            missing = [v for v in blocking if v not in listed]
+        listed = verify_scan_exceptions(scan['exceptions'], where, policy, check, now or datetime.datetime.now(datetime.timezone.utc))
+        if listed is not None:
+            missing = sorted({v[0] for v in blocking if v not in listed})
             check(not missing, where + ': unresolved ' + '/'.join(policy['blockingSeverities']) + ' findings without a written exception: ' + ', '.join(missing))
-            stale = [x for x in listed if x not in blocking]
-            check(not stale, where + ': scan exceptions for findings not in the report: ' + ', '.join(map(str, stale)))
+            stale = sorted({x[0] for x in listed if x not in blocking})
+            check(not stale, where + ': scan exceptions for findings not in the report: ' + ', '.join(stale))
     return [manifest_digest] + ([index_digest] if index_digest else [])
 
 

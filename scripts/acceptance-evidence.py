@@ -21,7 +21,8 @@
               --scan-report scan/<f>.json (trivy image --format json <ref>@<manifest digest>)
             and --image-ref <repo>@sha256:<digest>, --scan-version, --build-arg NAME=VALUE (each
             effective build argument), --base-image <ref>@sha256:<digest> (each resolved base
-            image) and --scan-exception ID=reason for each accepted CRITICAL finding.
+            image) and, for accepted CRITICAL findings only, --scan-exceptions <file>.json: a list of
+            {id, package, installedVersion, reason, approver, approvedAt, expiresAt} (at most 30 days).
 
 A command's exit status decides PASS or FAIL; a manual result is the tester's observation and is
 reviewed by the release owner before signing. Nothing here signs: the owner signs the assembled
@@ -147,7 +148,7 @@ def assemble(args):
         if 'containerimage.config.digest' not in json.loads((d / args.build_metadata).read_bytes()) and receipt is None:
             raise SystemExit('Buildx config digest absent: verified registry config and local pull receipt required')
         scan = {'scanner': policy['scanner'], 'version': args.scan_version, 'target': json.loads((d / args.scan_report).read_bytes()).get('ArtifactName'),
-                'report': ref(args.scan_report)[1], 'exceptions': [{'id': e.split('=', 1)[0], 'reason': e.split('=', 1)[1]} for e in args.scan_exception]}
+                'report': ref(args.scan_report)[1], 'exceptions': json.loads(Path(args.scan_exceptions).read_text()) if args.scan_exceptions else []}
     attestation = None
     if args.source_kind == 'ci':
         bundle = d / args.attestation
@@ -191,7 +192,7 @@ def main(argv):
     a.add_argument('--build-metadata'); a.add_argument('--image-manifest'); a.add_argument('--image-index')
     a.add_argument('--image-config-verification');
     a.add_argument('--scan-report'); a.add_argument('--scan-version')
-    a.add_argument('--build-arg', action='append', default=[]); a.add_argument('--scan-exception', action='append', default=[])
+    a.add_argument('--build-arg', action='append', default=[]); a.add_argument('--scan-exceptions', help='JSON list of reviewed, time-limited waivers')
     args = ap.parse_args(argv)
     if args.cmd == 'record':
         if args.command and args.command[0] == '--':

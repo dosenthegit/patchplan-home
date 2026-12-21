@@ -543,15 +543,31 @@ def evidence_tests(rel, good):
     refused('malformed vulnerabilities', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0].__setitem__('Vulnerabilities', {})))
     refused('invalid severity', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0]['Vulnerabilities'][0].__setitem__('Severity', 'critical')))
     refused('missing OS scan', 'missing OS package scan result', docs=report(lambda r: r['Results'][0].__setitem__('Class', 'lang-pkgs')))
-    critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL'}))
+    critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0'}))
     refused('critical finding', 'findings without a written exception: CVE-0000-0002', docs=critical)
-    excepted = copy.deepcopy(critical)
-    excepted[S][0]['scan']['exceptions'] = [{'id': 'CVE-0000-0002', 'reason': 'SYNTHETIC: not reachable, the package is not used at runtime'}]
-    assert run(excepted) == [], run(excepted)
-    refused('short exception reason', 'need an id and a written reason',
-            docs=server(lambda s, d: s['scan'].__setitem__('exceptions', [{'id': 'CVE-0000-0002', 'reason': 'ok'}])))
-    refused('stale exception', 'scan exceptions for findings not in the report: CVE-0000-0009',
-            docs=server(lambda s, d: s['scan'].__setitem__('exceptions', [{'id': 'CVE-0000-0009', 'reason': 'SYNTHETIC: written reason for the exception'}])))
+    # K38: a waiver is scoped, approved and time-limited; anything else blocks the release.
+    stamp = lambda days: (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    waiver = {'id': 'CVE-0000-0002', 'package': 'fixture', 'installedVersion': '1.0', 'approver': 'SYNTHETIC FIXTURE',
+              'reason': 'SYNTHETIC: not reachable, the package is not used at runtime', 'approvedAt': stamp(-1), 'expiresAt': stamp(20)}
+
+    def waived(*waivers, docs=critical):
+        d = copy.deepcopy(docs); d[S][0]['scan']['exceptions'] = list(waivers); return d
+    assert run(waived(waiver)) == [], run(waived(waiver))
+    refused('expired waiver', 'CVE-0000-0002: expired', docs=waived(dict(waiver, approvedAt=stamp(-20), expiresAt=stamp(-1))))
+    refused('waiver without expiry', 'scan exceptions need id, package', docs=waived({'id': 'CVE-0000-0002', 'reason': waiver['reason']}))
+    refused('waiver too long', 'validity period', docs=waived(dict(waiver, expiresAt=stamp(60))))
+    refused('waiver not yet approved', 'validity period', docs=waived(dict(waiver, approvedAt=stamp(2))))
+    refused('waiver without approver', 'named approver', docs=waived(dict(waiver, approver=' ')))
+    refused('short waiver reason', 'written reason', docs=waived(dict(waiver, reason='ok')))
+    refused('general CVE waiver', 'no general exception', docs=waived(dict(waiver, id='*')))
+    refused('general package waiver', 'no general exception', docs=waived(dict(waiver, package='*')))
+    refused('waiver for another version', 'findings without a written exception: CVE-0000-0002', docs=waived(dict(waiver, installedVersion='0.9')))
+    refused('duplicate waiver', 'duplicate scan exception', docs=waived(waiver, waiver))
+    other_package = report(lambda r: r['Results'][0]['Vulnerabilities'].extend(
+        {'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': n, 'InstalledVersion': '1.0'} for n in ('fixture', 'second')))
+    refused('waiver hides the same CVE in a second package', 'findings without a written exception: CVE-0000-0002', docs=waived(waiver, docs=other_package))
+    refused('stale exception', 'scan exceptions for findings not in the report: CVE-0000-0009', docs=waived(dict(waiver, id='CVE-0000-0009'), docs=base_docs))
+    print('PASS: K38 scan waivers: exact scope, named approver, at most 30 days; expired, general, unapproved and second-package waivers refused')
     refused('no scanner version', 'scanner and version required', docs=server(lambda s, d: s['scan'].__setitem__('version', '')))
 
     def earlier_build(s, d):  # every log names the image of another (earlier) build
