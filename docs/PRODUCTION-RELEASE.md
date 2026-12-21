@@ -1,5 +1,7 @@
 # Patchplan Home 3.3.0 – production release pipeline (K37)
 
+See [K37.10 scanner rebuild and candidate checks](../VERIFICATION-K37.10.md) for the current review procedure.
+
 See [K37.7 security hardening and verification](../VERIFICATION-K37.7.md) for the runtime changes, scanner review and remaining checks.
 
 

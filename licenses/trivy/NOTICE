@@ -2,3 +2,6 @@ Trivy
 Copyright 2019-2020 Aqua Security Software Ltd.
 
 This product includes software developed by Aqua Security (https://aquasec.com).
+
+Patchplan Home rebuilds Trivy v0.77.0 with Go 1.27.5 and golang.org/x/net
+v0.64.0. This modified build is maintained by Patchplan contributors.

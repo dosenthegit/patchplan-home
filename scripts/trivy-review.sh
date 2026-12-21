@@ -24,7 +24,9 @@ digest=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Dige
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
 proposed="$tag@$digest"
 echo "Proposed reference for independent publisher and compatibility review: $proposed"
-for name in current proposed; do
+docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/current" .
+go version -m "$work/current/trivy" > "$work/current.modules"
+for name in proposed; do
   ref=${!name}
   docker pull --platform linux/amd64 "$ref" >/dev/null
   cid=$(docker create --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --entrypoint /bin/false "$ref")

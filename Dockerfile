@@ -137,10 +137,17 @@ RUN unexpected="$(find /packages -mindepth 1 ! -type f -print)" && test -z "$une
 
 FROM ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
 
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS patched-scanner
+COPY scripts/build-scanner.sh /tmp/build-scanner.sh
+RUN bash /tmp/build-scanner.sh
+
+FROM scratch AS scanner-export
+COPY --from=patched-scanner /out/trivy /trivy
+
 FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
+COPY --from=patched-scanner /out/trivy /usr/local/bin/trivy
 COPY LICENSE /app/LICENSE
 COPY licenses/trivy/ /app/licenses/trivy/
 COPY --from=trivy /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/patchplan-trivy-ca.pem

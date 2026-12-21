@@ -55,6 +55,7 @@ for attempt in {1..90}; do
 done
 test "$healthy" = true
 docker exec "$container" node healthcheck.mjs
+docker exec "$container" /usr/local/bin/trivy sbom --help >/dev/null
 
 # Check every public file, exact ownership/modes and sealed contents as UID 1000.
 # Verify the expected package mode independently of the image tag.

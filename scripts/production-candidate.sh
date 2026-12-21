@@ -34,19 +34,18 @@ ref=$(python3 -I scripts/production-pipeline.py candidate-manifest "$evidence")
 docker pull --platform linux/amd64 "$ref"
 python3 -I scripts/production-pipeline.py verify-candidate-config "$evidence"
 bash scripts/image-runtime-smoke.sh "$ref" prebuilt
-# Use the same digest-pinned Trivy distribution as the runtime image. A fresh
-# cache gets current vulnerability DBs; Trivy findings are evaluated by the gate.
-scanner=$(sed -n 's/^FROM \([^ ]*\) AS trivy$/\1/p' Dockerfile)
-test -n "$scanner"
-docker pull --platform linux/amd64 "$scanner"
-cid=$(docker create "$scanner")
-trap 'docker rm "$cid" >/dev/null' EXIT
-docker cp "$cid":/usr/local/bin/trivy "$work/trivy"
-docker rm "$cid" >/dev/null
-trap - EXIT
+# Export the isolated scanner stage, never execute a binary taken from the candidate on the runner.
+docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" .
+test -f "$work/scanner/trivy" && test ! -L "$work/scanner/trivy"
+mv "$work/scanner/trivy" "$work/trivy"
+expected=$(sha256sum "$work/trivy" | cut -d' ' -f1)
+actual=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --entrypoint sha256sum "$ref" /usr/local/bin/trivy | cut -d' ' -f1)
+test "$actual" = "$expected"
 "$work/trivy" --version > "$evidence/scan/version.txt"
+printf "Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, SHA256 %s\n" "$expected" >> "$evidence/scan/version.txt"
 "$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
-  --scanners vuln --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
+  --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
 python3 -I scripts/production-pipeline.py export-scan "$work/server-image.trivy.raw.json" "$evidence/scan/server-image.trivy.json"
 python3 -I scripts/production-pipeline.py scan-diagnostics "$evidence"
 # Recheck the index actually delivered by the exact pulled image.

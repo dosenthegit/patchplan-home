@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 G = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
 V = G['load_verifier']()
 MINIZIP = runpy.run_path(str(ROOT / 'scripts/minizip-review.py'))
+POLICY = runpy.run_path(str(ROOT / 'scripts/scanner-policy.py'))
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
 COMMIT = re.compile(r'[a-f0-9]{40}')
@@ -363,7 +364,7 @@ def scan_diagnostics(directory):
             try:
                 receipt = G['strict_json']((directory / G['CONFIG_VERIFICATION_FILE']).read_bytes())
                 if G['verify_config_receipt'](receipt, image, info['commit'], config['size']):
-                    review = MINIZIP['review_image'](image['ref'], receipt['localId'], directory.parent)
+                    review = MINIZIP['review_image'](image['ref'], receipt['localId'], directory.parent, inspector=POLICY['inspect_frozen'])
             except (OSError, ValueError, KeyError, TypeError):
                 pass
     path = directory.parent / 'candidate-digest-diagnostics.json'
@@ -374,7 +375,13 @@ def scan_diagnostics(directory):
         'criticalFindings':findings[:64],'truncated':len(findings)>64,
         'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {},
         'miniZipReview':review}
+    comparison = POLICY['compare'](report)
+    diag['comparisonK3771'] = comparison
+    comparison['archiveRequirementMet'] = (not comparison['requiresIndependentReview'] or
+        (inventory_ok and POLICY['review_ok'](review,installed)))
     write_candidate_diagnostics(directory,diag)
+    require(identity and info.get('configVerified') is True and comparison['passed']
+            and comparison['archiveRequirementMet'], 'K37.10 candidate review failed. Inspect comparisonK3771.')
 
 
 def candidate_manifest(directory):
@@ -648,6 +655,7 @@ def promotion_preflight(evidence, packages, candidate_index):
     report = json.loads((evidence / doc['scan']['report']['file']).read_text())
     age = dt.datetime.now(dt.timezone.utc) - G['_report_time'](report['CreatedAt'])
     require(dt.timedelta(minutes=-5) <= age <= dt.timedelta(days=7), 'Scan older than seven days or future-dated; rescan and re-sign')
+    require(POLICY['compare'](report)['passed'], 'K37.10 scanner policy failed at promotion')
     # Bind packages extracted from the private candidate AND its frozen index.
     top = raw_manifest(staging + '@' + candidate_index, candidate_index)
     require(select_manifest(top) == img['manifestDigest'], 'Registry candidate differs from accepted manifest')

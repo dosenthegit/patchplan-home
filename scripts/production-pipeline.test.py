@@ -471,10 +471,13 @@ def digest_diagnostics(work):
         reject(lambda:P['inspect_candidate'](absent,started,'a'*64),'build arguments differ')
         P['inspect_candidate'](absent,started,'f'*64)
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
+        dst.write_text(json.dumps(dict(exported,Results=covered())))
+        P['scan_diagnostics'](absent)
         critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib1g',InstalledVersion='1:1.2.13.dfsg-1',Title=marker)
+        critical['Results'].extend(covered())
         dst.write_text(json.dumps(critical))
-        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n'), 'MINIZIP':dict(P['MINIZIP'],review_image=lambda *a:P['MINIZIP']['result']('completed'))}):
-            P['scan_diagnostics'](absent)
+        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n'), 'MINIZIP':dict(P['MINIZIP'],review_image=lambda *a,**kw:P['MINIZIP']['result']('completed'))}):
+            reject(lambda:P['scan_diagnostics'](absent),'K37.10 candidate review failed')
         diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
         diag=json.loads(diag_raw)['scanReview']
         assert marker not in diag_raw and diag['identityMatches'] and diag['debianInventoryVerified']
@@ -489,6 +492,13 @@ def digest_diagnostics(work):
     print('PASS: K37.2 OCI index regression; missing-only path, exact registry bytes, raw config, local pull, safe diagnostics, malformed/mismatch refusal')
 
 
+def covered():
+    return [{'Type':'debian','Class':'os-pkgs','Packages':[{'Name':'zlib1g'}]},
+            {'Type':'node-pkg','Packages':[{'Name':'pdf-lib'}]},
+            {'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
+             'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}]}]
+
+
 def promotion(work):
     packages=work/'packages'; packages.mkdir()
     evidence=work/'evidence'; evidence.mkdir()
@@ -500,7 +510,7 @@ def promotion(work):
     (evidence/'build').mkdir(); (evidence/'build/metadata.json').write_text(json.dumps(meta))
     (evidence/'scan').mkdir()
     (evidence/'server-image.json').write_text(json.dumps(doc))
-    report=evidence/'scan/report.json';report.write_text(json.dumps({'CreatedAt':now.isoformat()}))
+    report=evidence/'scan/report.json';report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
     calls=[];checks=[]
     def gate(args,**kw):
         calls.append(args)
@@ -518,7 +528,7 @@ def promotion(work):
             reject(lambda:P['promotion_preflight'](evidence,packages,D1),'selected private candidate')
             report.write_text(json.dumps({'CreatedAt':(now-dt.timedelta(days=8)).isoformat()}))
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'older than seven')
-            report.write_text(json.dumps({'CreatedAt':now.isoformat()}))
+            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
             with patch.dict(M,{'verify_config_and_local':lambda *a: (_ for _ in ()).throw(ValueError('config blob differs'))}):
                 reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'config blob differs')
             no_receipt=json.loads(json.dumps(doc));no_receipt['image'].pop('configVerification')

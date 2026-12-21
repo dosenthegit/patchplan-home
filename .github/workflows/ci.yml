@@ -43,6 +43,8 @@ jobs:
       - name: K37.7 security regressions
         run: |
           bash -n scripts/trivy-review.sh
+          bash -n scripts/build-scanner.sh
+          bash -n scripts/node-base-review.sh
           python3 -I scripts/security-hardening.test.py
       - name: Python suites
         run: |

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Bounded static MiniZip indicator review; not a vulnerability exemption."""
 import io
+import hashlib
+import gzip
 import json
 import re
 import subprocess
@@ -31,7 +33,7 @@ def result(status):
             'archiveContentIndicators':0,
             'archivesChecked':dict.fromkeys(('zip','tar','gzip','bzip2','xz'),0),
             'archiveFailures':dict.fromkeys(('zip','tar','gzip','bzip2','xz','unsupported','limit'),0),
-            'absenceProven': False, 'automaticException': False}
+            'gzipDetails':[], 'gzipDetailsTruncated':False, 'absenceProven': False, 'automaticException': False}
 
 
 def search(stream, first=b''):
@@ -68,7 +70,22 @@ class ReviewLimit(Exception):
     pass
 
 
-def review_archive(kind, data, r, depth=1):
+def review_archive(kind, data, r, depth=1, path=''):
+    detail = None
+    if kind == 'gzip':
+        detail = dict(depth=depth, size=len(data),
+                      pathSha256=hashlib.sha256(path.encode('utf8','surrogateescape')).hexdigest(),
+                      contentSha256=hashlib.sha256(data).hexdigest(),
+                      magic=data.startswith(b'\x1f\x8b'),
+                      suffix=path.lower().endswith(('.gz','.tgz')),
+                      location=next((x for x in ('usr/share/doc/', 'usr/share/man/', 'usr/local/', 'var/lib/', 'app/', 'etc/')
+                                     if path.lstrip('./').startswith(x)), 'other'),
+                      outcome='failed')
+        if len(r['gzipDetails']) < 64:
+            r['gzipDetails'].append(detail)
+        else:
+            r['gzipDetailsTruncated'] = True
+
     def member(name, content):
         r['archiveNameIndicators'] += bool(NAME.search(name))
         r['archiveContentIndicators'] += any(s in content for s in SYMBOLS)
@@ -78,7 +95,7 @@ def review_archive(kind, data, r, depth=1):
             r['zipContentIndicators'] += any(s in content for s in SYMBOLS)
         nested = archive_type(name, content)
         if nested:
-            review_archive(nested, content, r, depth+1)
+            review_archive(nested, content, r, depth+1, path+'!'+name)
 
     def reserve():
         r['archiveEntries'] += 1
@@ -134,24 +151,43 @@ def review_archive(kind, data, r, depth=1):
                 if not decoder.eof or decoder.unused_data:
                     raise ValueError
             else:
-                import gzip, bz2
+                import bz2
+                if detail is not None:
+                    if not detail['magic']:
+                        detail['outcome'] = 'empty' if not data else 'missing-gzip-magic'
+                        raise ValueError
+                    if len(data)<10:
+                        raise EOFError
+                    if data[2]!=8 or data[3] & 224:
+                        detail['outcome']='invalid-header'
+                        raise ValueError
                 with (gzip.GzipFile(fileobj=stream) if kind=='gzip' else bz2.BZ2File(stream)) as f:
                     buf = read(f)
             member('', buf)
         else:
             raise ValueError
+        if detail is not None:
+            detail.update(outcome='decoded', decodedBytes=len(buf))
         r['archivesChecked'][kind] += 1
     except ReviewLimit:
+        if detail is not None:
+            detail['outcome']='limit'
         r['limitReached'] = True
         r['unexaminedArchives'] += 1
         r['archiveFailures']['limit'] += 1
-    except Exception:
+    except Exception as exc:
+        if detail is not None and detail['outcome']=='failed':
+            detail['outcome'] = ('truncated' if isinstance(exc,EOFError) else
+                'deflate-error' if isinstance(exc,zlib.error) else
+                'crc-mismatch' if isinstance(exc,gzip.BadGzipFile) and 'CRC check failed' in str(exc) else
+                'size-mismatch' if isinstance(exc,gzip.BadGzipFile) and 'length' in str(exc) else
+                'invalid-member' if isinstance(exc,gzip.BadGzipFile) else 'decoder-error')
         # Keep malformed archive diagnostics path-free and explicitly incomplete.
         r['unexaminedArchives'] += 1
         r['archiveFailures'][kind] += 1
 
 
-def inspect_tar(stream):
+def inspect_tar(stream, classify=None):
     r = result('completed')
     used = 0
     with tarfile.open(fileobj=stream, mode='r|') as t:
@@ -167,10 +203,12 @@ def inspect_tar(stream):
             with t.extractfile(m) as f:
                 prefix = f.read(512)
                 kind = archive_type(m.name, prefix)
+                if kind == "gzip" and classify and classify(m, prefix):
+                    kind = None
                 if kind and m.size <= MAX_ZIP:
                     data = prefix + f.read()
                     r['fileContentIndicators'] += any(s in data for s in SYMBOLS)
-                    review_archive(kind, data, r)
+                    review_archive(kind, data, r, path=m.name)
                 else:
                     if kind:
                         r['unexaminedArchives'] += 1
@@ -183,7 +221,7 @@ def inspect_tar(stream):
     return r
 
 
-def review_image(ref, local_id, temp_dir, run=subprocess.run):
+def review_image(ref, local_id, temp_dir, run=subprocess.run, inspector=inspect_tar):
     # Create without ever starting. No mounts, no network, no pulls. Inspect
     # only identity and mounts, export to an anonymous runner-local file.
     cid = None
@@ -207,7 +245,7 @@ def review_image(ref, local_id, temp_dir, run=subprocess.run):
                 r['limitReached'] = True
                 return r
             f.seek(0)
-            r = inspect_tar(f)
+            r = inspector(f)
     except (OSError, ValueError, TypeError, UnicodeError, EOFError, tarfile.TarError, subprocess.SubprocessError):
         pass
     finally:
