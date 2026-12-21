@@ -226,9 +226,13 @@ try {
   $complete=$true
   # The previous release stays available for a locally verified rollback.
   $previous=Join-Path $base 'previous-release'
-  if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
-  [IO.Directory]::Move($txDir,$previous)
+  # Close the verified transaction before the backup leaves the path the marker names (as on Linux):
+  # RecoverUpgrade cannot restore or finish a marker whose backup directory is gone.
   Remove-Item -LiteralPath $marker -Force
+  try {
+   if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
+   [IO.Directory]::Move($txDir,$previous)
+  } catch {Write-Warning 'The new release is verified and active, but the previous release could not be kept for rollback.'}
  } catch {
   foreach ($path in $written) {
    try {

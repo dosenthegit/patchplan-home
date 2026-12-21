@@ -180,10 +180,13 @@ def apply_changes(replacement,meta,verify,systemd):
         except BaseException:
             print('Rollback incomplete; the agent stays stopped and claims no jobs. Run patchplan-home-maint repair.',file=sys.stderr)
         raise
+    # The new release is verified: close the transaction before the backup leaves the path the
+    # marker names. A power loss in between can only lose the optional rollback copy; the reverse
+    # order left a marker without a backup, which repair could neither restore nor finish.
+    MARKER.unlink();fsync_dir(S)
     # The previous release stays available for a locally verified rollback.
     if os.path.lexists(PREVIOUS):shutil.rmtree(PREVIOUS)
     os.rename(backup,PREVIOUS);fsync_dir(WORK)
-    MARKER.unlink();fsync_dir(S)
 
 def recover_interrupted(systemd):
     """After a crash during replacement: restore the backup recorded in the marker."""

@@ -113,3 +113,62 @@ for extra in [(name,payload),('other.gz',payload),(name,b'x'*83)]:
     assert inspect(entries+[extra])['status']=='partial'
 assert not policy['review_ok'](dict(test,fileContentIndicators=1),inventory)
 print('PASS: bounded metadata classification, duplicate, changed file and MiniZip refusal')
+
+
+def upgrade_commit_order():
+    """K38: power loss at any step after a verified upgrade must leave a state that repair can handle."""
+    import contextlib, io, os, runpy, shutil, tempfile
+    ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+    from pathlib import Path
+
+    class PowerLoss(BaseException):
+        pass
+
+    for crash_at in ('rename', 'after-rename', 'rmtree', None):
+        with tempfile.TemporaryDirectory() as tmp:
+            u = runpy.run_path(str(ROOT / 'packaging/upgrade-linux.py'), run_name='fixture')
+            ns = u['apply_changes'].__globals__
+            work, state, target = Path(tmp) / 'maint', Path(tmp) / 'state', Path(tmp) / 'installed'
+            for d in (work, state):
+                d.mkdir(mode=0o700)
+            target.write_bytes(b'old'); (work / 'previous').mkdir()
+            ns.update(WORK=work, PREVIOUS=work / 'previous', S=state, MARKER=state / 'upgrade.json',
+                      protected=lambda *a, **k: None, read=lambda p, limit=0: Path(p).read_bytes())
+
+            class Os:  # the production module, except for one simulated power loss
+                def __getattr__(self, name):
+                    return getattr(os, name)
+
+                def rename(self, *a):
+                    if crash_at == 'rename':
+                        raise PowerLoss
+                    os.rename(*a)
+                    if crash_at == 'after-rename':
+                        raise PowerLoss
+
+            class Sh:
+                def __getattr__(self, name):
+                    return getattr(shutil, name)
+
+                def rmtree(self, *a, **k):
+                    if crash_at == 'rmtree':
+                        raise PowerLoss
+                    shutil.rmtree(*a, **k)
+            ns.update(os=Os(), shutil=Sh())
+            try:
+                u['apply_changes']({target: (b'new', 0o600)}, {'operation': 'upgrade', 'from': {}, 'to': {}}, lambda: None, False)
+                assert crash_at is None
+            except PowerLoss:
+                assert crash_at
+            ns.update(os=os, shutil=shutil)
+            # Whatever happened, a marker may only remain together with the backup that it names.
+            with contextlib.redirect_stdout(io.StringIO()):
+                u['recover_interrupted'](False)
+            assert target.read_bytes() in (b'old', b'new') and not (state / 'upgrade.json').exists(), crash_at
+    ps = (ROOT / 'packaging/Upgrade-Windows.ps1').read_text()
+    commit = ps.split('$complete=$true', 1)[1]
+    assert commit.index('Remove-Item -LiteralPath $marker -Force') < commit.index('[IO.Directory]::Move($txDir,$previous)'), 'Windows commit order'
+    print('PASS: K38 upgrade commit order survives power loss after verification (Linux functional, Windows static)')
+
+
+upgrade_commit_order()
