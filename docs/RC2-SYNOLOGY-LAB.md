@@ -1,5 +1,8 @@
 # Patchplan Home 3.3.0 RC2 — Synology lab continuation
 
+**Historical isolated-test source only (K37.4):** GitHub lab workflows are retired. The instructions below document previous tests and must not be used to publish or distribute a lab image. No production Legacy edition is approved.
+
+
 **K27 candidate; NOT RELEASE-APPROVED.** RC1 (K26) failed to start on the lab
 NAS because the signed distribution files were root-owned mode 0400. RC2
 normalizes only the public package directory in the Docker build. The previous

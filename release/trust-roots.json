@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "roots": {
+    "production": {
+      "publicKey": "XrJSA/AAfJuKB7MRP7GdhoFy5vnZWKSDXDGDRjDCxts=",
+      "keyId": "49295b9299140d13",
+      "sha256": "49295b9299140d13883fb29ae4bd840243a0e4cb00f20e3e2a6281977ef6ae50"
+    },
+    "acceptance": {
+      "publicKey": "c55gXO43+/P1hf5QdKpquDoFDj2Ro2v+4GmFrjJKffg=",
+      "keyId": "a576de40b3d20a98",
+      "sha256": "a576de40b3d20a98358f6fbd79ff0a23001f97474ae63717822d317a5cf38fc1"
+    },
+    "lab": {
+      "publicKey": "YAnIY5KoisLpcyXqeATmi0UwcUBftJRpk5CWdkyNjZQ=",
+      "keyId": "483819e043218689",
+      "sha256": "483819e043218689b2dda8bb7a7bbbb72f8bcac0774ae47fcf91e4d89cf9b17e"
+    }
+  }
+}

@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## K37.4 — production candidate provenance and cross-review
+
+The K37.3 candidate passed the registry index/manifest/config identity checks and runtime smoke, but BuildKit provenance carried a dirty source revision and Trivy reported CVE-2023-45853. K37.4 separates signed inputs from the clean Git worktree, binds the exact signed index hash in the build and acceptance gate, and produces safe package diagnostics even on a failed candidate. Public trust roots and workflow Actions are pinned, the lab workflows are retired, and release guidance is tightened. The scope remains release infrastructure: the frozen runtime, local Guard and 274 mandatory platform/test pairs are unchanged. See [VERIFICATION-K37.4.md](VERIFICATION-K37.4.md). Fresh CI and candidate evidence are required before native acceptance; no publication is approved.
+
 ## K37.3 – production candidate digest verification
 
 K37.2 exposed an absent Buildx config digest on a valid provenance-bearing OCI index. K37.3 distinguishes absence from invalid/mismatched metadata, verifies exact index and platform manifest bytes and the original config blob, checks the local pull, binds the receipt into server-image acceptance evidence, and rechecks the registry/config/local identity before production promotion. The scan remains bound to the exact platform manifest and config. RC5 application/agent/Guard code and all mandatory acceptance requirements are unchanged. See [VERIFICATION-K37.3.md](VERIFICATION-K37.3.md). The new commit requires ordinary CI, candidate workflow and full release acceptance.

@@ -35,13 +35,33 @@ def reject(fn, needle):
 
 
 def core(work):
-    env = {k: base64.b64encode(bytes([[1,3,6][i]])*32).decode() for i,k in enumerate(VARS)}
+    trust=json.loads((ROOT/'release/trust-roots.json').read_text())
+    env={k:trust['roots'][r]['publicKey'] for k,r in zip(VARS,('production','acceptance','lab'))}
     with patch.dict(os.environ, env):
         assert len(P['keys']()) == 3
         with patch.dict(os.environ, {VARS[1]: env[VARS[0]]}):
             reject(P['keys'], 'distinct')
         with patch.dict(os.environ, {VARS[2]: ''}):
             reject(P['keys'], 'key')
+        with patch.dict(os.environ, {VARS[0]: base64.b64encode(bytes([1])*32).decode()}):
+            reject(P['keys'], 'differs')
+        with patch.dict(M,{'ROOT':work}):
+            reject(P['keys'],'Missing or invalid committed')
+            (work/'release').mkdir()
+            (work/'release/trust-roots.json').write_text(json.dumps(trust))
+            assert P['keys']()==list(env.values())
+            trust['roots']['production']['sha256']='0'*64
+            (work/'release/trust-roots.json').write_text(json.dumps(trust))
+            reject(P['keys'],'differs')
+    evidence=work/'source-check'/'candidate-metadata'
+    evidence.mkdir(parents=True)
+    with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'output':lambda *args:b'','cmd':lambda *args:None}):
+        P['clean_build_source'](evidence,'before')
+    with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'output':lambda *args:b'!! ignored-sensitive-fixture\0','cmd':lambda *args:None}):
+        reject(lambda:P['clean_build_source'](evidence,'after'),'ignored entries')
+    diag=(evidence.parent/'candidate-digest-diagnostics.json').read_text()
+    assert 'ignored-sensitive-fixture' not in diag
+    assert json.loads(diag)['sourceChecks']=={'before':{'clean':True,'statusRecords':0},'after':{'clean':False,'statusRecords':1}}
     baseline = json.loads((ROOT/'release/baseline-3.2.3.json').read_text())
     ci = {'commit': COMMIT, 'run': f'https://github.com/{REPO}/actions/runs/123',
           'jobs': {'linux':'PASS','windows':'PASS','migration-323':'PASS'},
@@ -263,8 +283,9 @@ def digest_diagnostics(work):
     md=json.loads(path.read_bytes()); md['buildx.build.provenance']={
         'materials':[{'uri':'pkg:docker/'+r.split('@')[0],'digest':{'sha256':r.split('@sha256:')[1]}} for r in images],
         'invocation':{'configSource':{'entryPoint':'Dockerfile'},'parameters':{'args':{
-            'build-arg:PATCHPLAN_PACKAGES':'prebuilt','build-arg:PATCHPLAN_RELEASE_PUBKEY':pub},
-            'locals':[{'name':'context'},{'name':'dockerfile'}]}},
+            'build-arg:PATCHPLAN_PACKAGES':'prebuilt','build-arg:PATCHPLAN_RELEASE_PUBKEY':pub,
+            'build-arg:PATCHPLAN_RELEASE_INDEX_SHA256':'f'*64,'context:release-input':'local:release-input'},
+            'locals':[{'name':'context'},{'name':'dockerfile'},{'name':'release-input'}]}},
         'metadata':{'https://mobyproject.org/buildkit@v1#metadata':{'vcs':{'revision':COMMIT}}}}
     path.write_text(json.dumps(md))
     started=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -279,18 +300,36 @@ def digest_diagnostics(work):
     assert exported==expected and marker not in dst.read_text()
     with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'keys':lambda:(pub,'accept','lab'),
                        'output':lambda *args:tree.encode()}):
-        P['inspect_candidate'](absent,started)
+        P['inspect_candidate'](absent,started,'f'*64)
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is False
         for bad in (dict(exported['Metadata'],ImageID=manifest_digest),
                     dict(exported['Metadata'],RepoDigests=['registry.invalid/other@'+manifest_digest])):
             dst.write_text(json.dumps(dict(exported,Metadata=bad)))
-            reject(lambda:P['inspect_candidate'](absent,started),'scan report covers another image')
+            reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'scan report covers another image')
         critical=json.loads(json.dumps(exported));critical['Results'][0]['Vulnerabilities'][0]['Severity']='CRITICAL'
-        dst.write_text(json.dumps(critical));P['inspect_candidate'](absent,started)
+        dst.write_text(json.dumps(critical))
+        dirty=json.loads(json.dumps(md))
+        dirty['buildx.build.provenance']['metadata']['https://mobyproject.org/buildkit@v1#metadata']['vcs']['revision']=COMMIT+'-dirty'
+        assert P['provenance_diagnostic'](dirty,COMMIT)['revisionState']=='dirty'
+        path.write_text(json.dumps(dirty))
+        reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'modified source revision')
+        path.write_text(json.dumps(md))
+        reject(lambda:P['inspect_candidate'](absent,started,'a'*64),'build arguments differ')
+        P['inspect_candidate'](absent,started,'f'*64)
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
+        critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib1g',InstalledVersion='1:1.2.13.dfsg-1',Title=marker)
+        dst.write_text(json.dumps(critical))
+        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n')}):
+            P['scan_diagnostics'](absent)
+        diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
+        diag=json.loads(diag_raw)['scanReview']
+        assert marker not in diag_raw and diag['identityMatches'] and diag['debianInventoryVerified']
+        assert diag['criticalFindings'][0]['PkgName']=='zlib1g'
+        assert diag['relevantInstalledPackages']['minizip'] is None
+
         assert json.loads((absent/'candidate.json').read_text())['releaseApproved'] is False
         dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
-        reject(lambda:P['inspect_candidate'](absent,started),'config verification receipt does not bind')
+        reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'config verification receipt does not bind')
     print('PASS: actual candidate inspector, exact scan identity and all findings retained; raw image config excluded from public scan evidence')
     print('PASS: K37.2 OCI index regression; missing-only path, exact registry bytes, raw config, local pull, safe diagnostics, malformed/mismatch refusal')
 
@@ -398,6 +437,14 @@ def static():
         assert '"$RUNNER_TEMP" >> "$GITHUB_ENV"' in workflow
         assert workflow.index('Set runner-local Docker configuration path') < workflow.index('uses: actions/checkout')
     ci = (ROOT/'.github/workflows/ci.yml').read_text()
+    import re
+    for workflow in (wf,pub,ci):
+        assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)',workflow))
+    for lab in (ROOT/'.github/workflows').glob('rc*-lab.yml'):
+        content=lab.read_text()
+        assert 'permissions: {}' in content and 'Retired.' in content
+        assert all(x not in content for x in ('uses:','secrets.','docker ','upload-artifact','LAB_KEY'))
+
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
     diagnostics = wf.split('- name: Keep safe digest diagnostics even when the candidate fails', 1)[1].split('      - name:', 1)[0]
     assert 'always()' in diagnostics and "steps.candidate.outcome == 'failure'" in diagnostics
@@ -411,6 +458,12 @@ def static():
     assert 'unset PRODUCTION_KEY' in sign and 'docker ' not in sign.lower().split('set -euo pipefail',1)[1]
     assert 'BUILDX_METADATA_PROVENANCE=max' in candidate and '--provenance=mode=max' in candidate
     assert '--image-src remote' in candidate and 'private-candidate' in candidate
+    assert 'BUILDX_GIT_CHECK_DIRTY=true' in candidate and 'BUILDX_GIT_INFO=true' in candidate
+    assert '--build-context "release-input=$work/release-packages"' in candidate
+    assert 'PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha"' in candidate
+    assert 'clean-build-source "$evidence" before' in candidate and 'clean-build-source "$evidence" after' in candidate
+    assert '"$work/bin-home" "$work/release-packages"' in sign
+    assert 'scan-diagnostics "$evidence"' in candidate
     assert candidate.index('candidate-manifest') < candidate.index('docker pull --platform linux/amd64') < candidate.index('verify-candidate-config') < candidate.index('image-runtime-smoke.sh') < candidate.index('--image-src remote') < candidate.index('inspect-candidate')
     assert 'install -y --no-install-recommends skopeo' in wf
     assert 'production-pipeline; do' in (ROOT/'.github/workflows/ci.yml').read_text()

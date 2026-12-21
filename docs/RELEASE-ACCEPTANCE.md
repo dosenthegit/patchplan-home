@@ -137,8 +137,8 @@ The gate approves a server image only when the entire chain appears in one signe
 |---|---|
 | Commit → Dockerfile | --dockerfile must be the repository's own Dockerfile, no other path or symlink. Exact bytes of `git show <commit>:Dockerfile`. File absent from commit or uncommitted changes rejected. Pinning checked on committed bytes. |
 | Dockerfile → evidence | Every document has release.dockerfileSha256. build.dockerfile must be Dockerfile; build.dockerfileSha256 must match commit hash; build.sourceTree must be commit's Git tree. Changed Dockerfile or source means new commit; previous evidence rejected. |
-| Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt and PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt;, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts empty: external contexts forbidden. |
-| Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, no context:/input: parameters or additional local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
+| Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt, PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt; and PATCHPLAN_RELEASE_INDEX_SHA256 equal to the exact verified RELEASE-INDEX.json hash, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts exactly the release-input name mapped to that same signed index hash. Arbitrary external contexts are forbidden. |
+| Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, exactly context:release-input=local:release-input and the corresponding local name, no other context:/input: parameters or local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
 | Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (OCI config digest, not necessarily Docker local .Id) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); a present containerimage.config.digest must exactly equal imageId. If absent, only a verified OCI index with matching output descriptor, linked BuildKit attestation descriptors and the signed config verification receipt is accepted (K37.3). Present invalid/mismatched values fail. |
 | Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
 | Config verification | Production candidates include image.configVerification, the SHA-256 file reference to image/config-verification.json. The receipt binds commit, immutable reference, index, manifest, actual raw registry config digest/size, platform and verified local identity. Production promotion independently repeats the registry config and local pull checks. No raw registry config is needed in evidence. |
@@ -147,31 +147,11 @@ The gate approves a server image only when the entire chain appears in one signe
 
 Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
 
-Owner procedure (requires Docker with BuildKit and registry access, unavailable in the 3.3.0 development environment):
+Owner procedure: use the protected [production candidate workflow](PRODUCTION-RELEASE.md). Do not build or push a production candidate to a public tag manually. The workflow supplies the signed package directory from outside the clean checkout via `--build-context release-input=<runner-local signed package directory>` and records its signed index SHA-256 in the build. The Dockerfile verifies the signatures and index hash; the actual pulled candidate's index is checked again. The acceptance assembler derives the expected context binding and index build argument from the actual signed package set. The gate rejects additional inputs or a mismatched release index; the separate production workflow independently verifies the same candidate and signed evidence before promotion.
 
-```bash
-git checkout "<commit>" && git status --porcelain   # empty
-docker buildx build --platform linux/amd64 --provenance=mode=max \
-  --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" \
-  --metadata-file evidence/build/server-image.metadata.json -t "<registry>"/patchplan-home:3.3.0 --push .
-INDEX=$(jq -r '."containerimage.digest"' evidence/build/server-image.metadata.json)
-docker buildx imagetools inspect --raw "<registry>"/patchplan-home@$INDEX > evidence/image/index.json
-MANIFEST="<linux/amd64 digest from index.json>"
-docker buildx imagetools inspect --raw "<registry>"/patchplan-home@$MANIFEST > evidence/image/manifest.json
-trivy image --format json -o evidence/scan/server-image.trivy.json "<registry>"/patchplan-home@$MANIFEST
-python3 -I scripts/acceptance-evidence.py record --dir evidence --platform server-image --test "<id>" \
-  --commit "<commit>" --image-metadata evidence/build/server-image.metadata.json -- "<command>"
-python3 -I scripts/acceptance-evidence.py assemble --dir evidence --platform server-image ... \
-  --build-metadata build/server-image.metadata.json --image-ref "<registry>"/patchplan-home@$MANIFEST \
-  --image-manifest image/manifest.json --image-index image/index.json \
-  --scan-report scan/server-image.trivy.json --scan-version "<trivy-version>" \
-  --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" \
-  --base-image "<ref>"@sha256:"<digest>" ...
-```
+For production use the protected [K37.4 candidate workflow](PRODUCTION-RELEASE.md) and its unchanged evidence files, rather than a manual build. Include `image/config-verification.json` (auto-detected by `assemble`, or explicitly `--image-config-verification image/config-verification.json`). The missing metadata config digest path requires the receipt. Production promotion requires it even when the metadata config digest is present. With containerd image storage, Docker may report a manifest or index digest as its local ID; `imageId` is always the OCI config digest. K37.3 hashes config bytes retrieved with Skopeo and validates the actual pulled manifest reference; only the config or exact selected manifest is accepted as local `.Id`, never the index. The receipt is independently rechecked at promotion, not treated as an unsigned approval. A Trivy report exported by the production workflow excludes only `Metadata.ImageConfig` to avoid exposing environment/history; all results and other fields remain intact.
 
-For production use the protected [K37.3 candidate workflow](PRODUCTION-RELEASE.md) and its unchanged evidence files, rather than a manual build. Include `image/config-verification.json` (auto-detected by `assemble`, or explicitly `--image-config-verification image/config-verification.json`). The missing metadata config digest path requires the receipt. Production promotion requires it even when the metadata config digest is present. With containerd image storage, Docker may report a manifest or index digest as its local ID; `imageId` is always the OCI config digest. K37.3 hashes config bytes retrieved with Skopeo and validates the actual pulled manifest reference; only the config or exact selected manifest is accepted as local `.Id`, never the index. The receipt is independently rechecked at promotion, not treated as an unsigned approval. A Trivy report exported by the production workflow excludes only `Metadata.ImageConfig` to avoid exposing environment/history; all results and other fields remain intact.
-
-Limitation: K37.2 real diagnostics established the missing-field shape; K37.3 regression tests reconstruct it with synthetic bytes and exercise the full offline gate. Actual registry/config fetch, Docker runtime smoke, Trivy and promotion on the K37.3 commit still require GitHub testing. The gate fails closed for any unexpected structure; do not remove checks.
+Limitation: K37.2 real diagnostics established the missing-field shape; K37.3 regression tests reconstruct it with synthetic bytes and exercise the full offline gate. K37.3 actual registry/config fetch and runtime smoke passed, but provenance and CRITICAL scan review blocked the candidate. K37.4 must be tested on a new CI and production candidate run. The gate fails closed for any unexpected structure; do not remove checks.
 
 ### 4.5 Synthetic fixtures
 

@@ -120,10 +120,14 @@ def main():
     assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
     assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
     assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
-    for action, version in {'checkout': 5, 'setup-go': 6, 'setup-node': 5, 'setup-python': 6, 'upload-artifact': 5, 'download-artifact': 5, 'attest-build-provenance': 3}.items():
-        assert set(re.findall(r'actions/' + action + r'@v(\d+)', wf)) == {str(version)}, action
+    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': '330a01c490aca151604b8cf639adc76d48f6c5d4', 'download-artifact': '634f93cb2916e3fdff6788551b99b062d0335ce0', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
+    for action, commit in pins.items():
+        assert set(re.findall(r'actions/' + action + r'@([^\s]+)', wf)) == {commit}, action
+    assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)', wf))
+    assert 'Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
+    assert 'Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):
-        assert re.search(r'uses: actions/setup-go@v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
+        assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
     for suite in ('ci-migration', 'ci-workflow', 'docker-build-sim', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite
@@ -147,7 +151,7 @@ def main():
     assert 'PATCHPLAN_PACKAGES=prebuilt' not in wf, 'mandatory CI must use the dedicated disposable-key build'
     for required in ('set -euo pipefail', 'umask 077', 'ci) image=patchplan-home:ci-signed',
                      'test -z "${LAB_KEY:-}"', '"$work/release-sign" keygen "$key"',
-                     '--target go-agent', 'docker cp "$container":/out', 'python3 packaging/build.py',
+                     '--target go-agent', 'docker cp "$container":/out', 'python3 -B packaging/build.py',
                      '--scope signing', 'rm -f "$key"', '== 0o600', 'PATCHPLAN_PACKAGES=prebuilt'):
         assert required in build_script, 'missing signed regression build boundary: ' + required
     assert build_script.index('rm -f "$key"') < build_script.index('PATCHPLAN_PACKAGES=prebuilt')

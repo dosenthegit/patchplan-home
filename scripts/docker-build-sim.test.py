@@ -129,6 +129,15 @@ def main():
         # K-10: the signed-package stage has every file the gate needs and verifies the packages.
         code, out = prebuilt(work, good, owner)
         assert code == 0 and 'NOT a release approval' in out and 'SIMULATION: PASS' in out, out
+        import hashlib
+        index_sha=hashlib.sha256((good/'RELEASE-INDEX.json').read_bytes()).hexdigest()
+        for value, expected in ((index_sha,0),('0'*64,1)):
+            code,out=sim('--target','packages-prebuilt','--build-arg','PATCHPLAN_PACKAGES=prebuilt',
+                         '--build-arg','PATCHPLAN_RELEASE_PUBKEY='+owner,
+                         '--build-arg','PATCHPLAN_RELEASE_INDEX_SHA256='+value,
+                         '--add-context',f'{good}=release-packages')
+            assert code==expected and (code==0 or 'Signed release index hash differs' in out),out
+        print('PASS (simulation): exact signed release index hash accepted; wrong hash refused')
         # The same stage without package.json (the 3.3.0 cross-review state) fails, as a real build would.
         broken = work / 'Dockerfile.no-package-json'
         text = (ROOT / 'Dockerfile').read_text()

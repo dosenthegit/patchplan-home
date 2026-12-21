@@ -130,8 +130,8 @@ def assemble(args):
         index_digest = 'sha256:' + hashlib.sha256((d / args.image_index).read_bytes()).hexdigest() if args.image_index else None
         policy = REQ['serverImage']
         build = {'dockerfile': policy['dockerfile'], 'dockerfileSha256': hashlib.sha256(dockerfile).hexdigest(), 'sourceTree': tree,
-                 'target': policy['target'], 'platform': policy['platform'], 'buildArgs': dict(a.split('=', 1) for a in args.build_arg),
-                 'buildContexts': {}, 'baseImages': [{'ref': r.split('@')[0], 'digest': r.split('@')[1]} for r in sorted(args.base_image)],
+                 'target': policy['target'], 'platform': policy['platform'], 'buildArgs': dict({'PATCHPLAN_RELEASE_INDEX_SHA256': hashlib.sha256(index_raw).hexdigest()}, **dict(a.split('=', 1) for a in args.build_arg)),
+                 'buildContexts': {'release-input': hashlib.sha256(index_raw).hexdigest()}, 'baseImages': [{'ref': r.split('@')[0], 'digest': r.split('@')[1]} for r in sorted(args.base_image)],
                  'metadata': ref(args.build_metadata)[1]}
         image = {'ref': args.image_ref, 'indexDigest': index_digest, 'indexFile': args.image_index,
                  'manifestDigest': 'sha256:' + hashlib.sha256(manifest_raw).hexdigest(), 'manifestFile': args.image_manifest,

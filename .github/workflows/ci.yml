@@ -13,13 +13,13 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with: {node-version: '26'}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.12'}
       - name: Validate all GitHub Actions workflows (actionlint)
         run: |
@@ -34,6 +34,12 @@ jobs:
           (cd guard && GOOS=windows go vet ./...)
       - name: Node suite
         run: npm ci --ignore-scripts --no-audit --no-fund && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs
+      - name: Bash release script syntax
+        run: |
+          set -euo pipefail
+          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh; do
+            bash -n "$script"
+          done
       - name: Python suites
         run: |
           set -e
@@ -52,7 +58,7 @@ jobs:
       - name: Start the final development image as UID 1000
         run: bash scripts/image-runtime-smoke.sh patchplan-home:ci build
       - name: Keep the development image metadata
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: dev-image-metadata, path: dev-image-metadata.json, if-no-files-found: error}
       - name: Build signed prebuilt regression image (disposable CI key only)
         # Reproduce umask 077 and use the real Go binaries and signer. This is
@@ -61,7 +67,7 @@ jobs:
       - name: Start the final signed prebuilt regression image as UID 1000
         run: bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt
       - name: Keep the signed regression image metadata
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: signed-test-image-metadata, path: signed-test-image-metadata.json, if-no-files-found: error}
   migration-323:
     # K-02: PASS only for the baseline whose SHA-256 is pinned in release/baseline-3.2.3.json and a
@@ -70,23 +76,23 @@ jobs:
     # PATCHPLAN_HOME_323_ZIP_URL (owner-controlled HTTPS location of the 3.2.3 source archive).
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with: {node-version: '26'}
       - name: Migration from the pinned 3.2.3 baseline (chroot, fixture Guard/runtime)
         run: sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json
       - name: Keep the migration result and log
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: migration-323, path: 'migration-result.json*', if-no-files-found: error}
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}
       - name: Go on Windows (native)
@@ -97,7 +103,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -ErrorAction Stop
           # Invoke-ScriptAnalyzer accepts a single path, not an array of paths.
           $issues = foreach ($path in 'agents/windows','packaging','scripts') {
             if (-not (Test-Path -LiteralPath $path -PathType Container)) { throw "Missing analysis directory: $path" }
@@ -150,7 +157,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with: {name: migration-323}
       - name: CI results for this commit
         run: |
@@ -163,7 +170,7 @@ jobs:
                  'jobs': {'linux': 'PASS', 'windows': 'PASS', 'migration-323': migration['result']}, 'migration': migration}
           json.dump(doc, open('ci-results.json', 'w'), sort_keys=True, indent=1)
           PY
-      - uses: actions/attest-build-provenance@v3
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with: {subject-path: ci-results.json}
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with: {name: ci-results, path: ci-results.json, if-no-files-found: error}

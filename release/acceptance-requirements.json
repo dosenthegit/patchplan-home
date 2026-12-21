@@ -477,16 +477,20 @@
   ],
   "allowedLocals": [
    "context",
-   "dockerfile"
+   "dockerfile",
+   "release-input"
   ],
   "blockingSeverities": [
    "CRITICAL"
   ],
   "buildArgs": {
    "PATCHPLAN_PACKAGES": "prebuilt",
+   "PATCHPLAN_RELEASE_INDEX_SHA256": "$release-index-sha256",
    "PATCHPLAN_RELEASE_PUBKEY": "$release-pubkey"
   },
-  "buildContexts": {},
+  "buildContexts": {
+   "release-input": "$release-index-sha256"
+  },
   "dockerfile": "Dockerfile",
   "logBinding": "IMAGE <manifestDigest or indexDigest>",
   "platform": "linux/amd64",

@@ -32,13 +32,13 @@ jobs:
         run: |
           set -euo pipefail
           printf 'DOCKER_CONFIG=%s/patchplan-k37-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with: {python-version: '3.12'}
       - name: Require pinned source, independent keys, verified CI and private registry
         run: |
@@ -77,20 +77,20 @@ jobs:
           bash scripts/production-candidate.sh
       - name: Keep safe digest diagnostics even when the candidate fails
         if: ${{ always() && (steps.candidate.outcome == 'success' || steps.candidate.outcome == 'failure') }}
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: k37-candidate-digest-diagnostics-NOT-RELEASE-APPROVED
           path: ${{ runner.temp }}/patchplan-k37/candidate-digest-diagnostics.json
           if-no-files-found: warn
           retention-days: 7
       - name: Attest the privately staged candidate digest
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-name: ${{ steps.candidate.outputs.subject_name }}
           subject-digest: ${{ steps.candidate.outputs.subject_digest }}
           push-to-registry: false
       - name: Export non-secret candidate evidence inputs only
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: k37-candidate-metadata-NOT-RELEASE-APPROVED
           path: |
@@ -107,4 +107,4 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          rm -rf -- "$RUNNER_TEMP/patchplan-k37" "$RUNNER_TEMP/patchplan-k37-docker" release-packages
+          rm -rf -- "$RUNNER_TEMP/patchplan-k37" "$RUNNER_TEMP/patchplan-k37-docker"

@@ -422,7 +422,14 @@ def evidence_tests(rel, good):
     refused('build contexts', 'additional build contexts are not allowed',
             docs=server(lambda s, d: s['build'].__setitem__('buildContexts', {'packages': 'docker-image://evil@sha256:' + 'e' * 64})))
     refused('provenance args', 'provenance build arguments differ from the evidence', docs=prov_args(lambda a: a.__setitem__('build-arg:PATCHPLAN_PACKAGES', 'build')))
-    refused('provenance context', 'provenance shows additional build contexts: context:packages', docs=prov_args(lambda a: a.__setitem__('context:packages', 'local:packages')))
+    refused('provenance context', 'provenance shows additional build contexts:', docs=prov_args(lambda a: a.__setitem__('context:packages', 'local:packages')))
+    refused('named context absent', 'provenance shows additional build contexts:', docs=prov_args(lambda a: a.pop('context:release-input')))
+    refused('named context remote', 'provenance shows additional build contexts:', docs=prov_args(lambda a: a.__setitem__('context:release-input','docker-image://untrusted.invalid/image')))
+    refused('named local absent', 'missing signed input', docs=meta(lambda m: m['buildx.build.provenance']['invocation']['parameters']['locals'].pop()))
+    refused('signed input index differs', 'effective build arguments are not the release configuration',
+            docs=server(lambda s,d: s['build']['buildArgs'].__setitem__('PATCHPLAN_RELEASE_INDEX_SHA256','0'*64)))
+    refused('signed input evidence differs', 'additional build contexts are not allowed',
+            docs=server(lambda s,d: s['build']['buildContexts'].__setitem__('release-input','0'*64)))
     refused('provenance param', 'unrecognised build parameters: secret-mode', docs=prov_args(lambda a: a.__setitem__('secret-mode', 'x')))
     refused('provenance target', 'provenance build target differs', docs=prov_args(lambda a: a.__setitem__('target', 'test-python')))
     refused('provenance filename', 'provenance shows another Dockerfile name', docs=prov_args(lambda a: a.__setitem__('filename', 'Dockerfile.alt')))

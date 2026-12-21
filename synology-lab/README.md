@@ -1,5 +1,8 @@
 # Patchplan Home 3.3.0 RC5 — Synology Lab (NOT RELEASE APPROVED)
 
+**Historical isolated-test source only (K37.4):** GitHub lab workflows are retired. The instructions below document previous tests and must not be used to publish or distribute a lab image. No production Legacy edition is approved.
+
+
 **For isolated functional acceptance tests only. Never expose this variant to
 the internet, use it for production endpoints, or present its test results as
 full server-security acceptance.**

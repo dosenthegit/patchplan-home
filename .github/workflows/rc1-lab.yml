@@ -1,13 +1,10 @@
-name: RC1 historical workflow (retired)
+name: Retired rc1-lab (no build or publication)
 on:
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 jobs:
   retired:
     runs-on: ubuntu-24.04
     steps:
-      - name: Refuse to relabel a newer candidate
-        run: |
-          echo 'This historical workflow is retired on main. Use the RC3 lab workflow.'
-          exit 1
+      - name: Retired lab workflow
+        run: echo "Retired. No lab image is built, signed or uploaded."

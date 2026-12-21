@@ -2,16 +2,16 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 RC5 is functionally frozen; K37 release infrastructure is NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC5 is functionally frozen; K37.4 release infrastructure is NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
-Versions: server 3.3.0, agent packages 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
+Versions: server 3.3.0, agent packages 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)). The agent **package version 3.2.3** is distinct from the previous **server release 3.2.3** (which used agent package 3.1.11).
 
 ## Server on Ubuntu with Dockhand and Synology
 
 1. Place the source code in, for example, `/opt/hawser-stacks/patchplan-home`. Use `compose.yaml` as the Dockhand stack.
 2. For a new installation, copy `.env.example` to `.env` (mode 600) or configure the equivalent environment variables in Dockhand. Set a unique password of at least 12 characters, preferably stored in a file (see *Passwords in files*). Set `PATCHPLAN_ORIGIN` to your public HTTPS address, for example `https://home.example.se`, and choose a backend deployment mode as described under *Network boundary and transport*. The server will not start without an explicit choice.
 3. Configure the reverse proxy (for example Synology) with a valid certificate. It must preserve Host, send exactly one `X-Forwarded-Proto: https`, forward Authorization unchanged and not send an `X-Forwarded-Host` different from Host. Restrict access to the published port with a rule that actually applies to Docker (see *Docker and firewalls*). UFW alone is insufficient.
-4. Build and start. Use signed agent packages for production (see *Signed agent packages*):
+4. For local development or isolated verification, build and start with a reviewed signed package set (see *Signed agent packages*). For a production deployment use the exact approved registry digest from the protected release procedure; a locally built signed image is not release approval:
 
 ```bash
 docker compose build --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" workspace
@@ -210,6 +210,17 @@ The agent stops accepting new jobs and retains evidence when the outcome of a jo
 
 Maintainers: see [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md) for private candidate signing and staging, the required acceptance evidence, and separate, full-gate-controlled publication. Never deploy a lab or unapproved production candidate on production hosts.
 
+K37.4 pins the current Ed25519 public trust roots in [release/trust-roots.json](release/trust-roots.json). SHA-256 fingerprints of the raw 32-byte public keys:
+
+| Role | Key ID | SHA-256 fingerprint |
+|---|---|---|
+| Production | `49295b9299140d13` | `49295b9299140d13883fb29ae4bd840243a0e4cb00f20e3e2a6281977ef6ae50` |
+| Acceptance | `a576de40b3d20a98` | `a576de40b3d20a98358f6fbd79ff0a23001f97474ae63717822d317a5cf38fc1` |
+| Lab | `483819e043218689` | `483819e043218689b2dda8bb7a7bbbb72f8bcac0774ae47fcf91e4d89cf9b17e` |
+
+These are public verification keys, not secrets. The lab root is retained for identification of historical test artifacts only. The maintainer must compare all three fingerprints against independently saved offline trust sheets before approving CI signing, and publish the verified production fingerprint via an independent channel. The repository alone cannot independently authenticate its own trust root. Never commit a private key. See [SECURITY.md](SECURITY.md) for reporting and publication safety.
+
+
 ## Reinstallation after uninstall
 
 Use the new installation command and a new one-time code for the correct channel. Do not delete Guard or version pins manually.
@@ -217,6 +228,7 @@ Use the new installation command and a new one-time code for the correct channel
 - Windows: first choose local permissions for any new installation. After package download, **RECOVER** or **CLEAN** is offered if Guard remains without an agent. RECOVER retains previous local Guard permissions and windows; confirm the displayed permission. CLEAN uses the new local choice and a new all-day maintenance window. Both retain replay markers and previous Guard identity where present. If another channel uses an older Guard, approve UPGRADE first. Both channels must be idle. An approved shared Guard upgrade may remain even if new enrollment fails.
 - Linux: choose RECOVER or CLEAN before entering permissions. With RECOVER choose the same profile as before. Manual alternatives are `bash setup.sh --recover https://home.example.se full` and `bash setup.sh --clean https://home.example.se inventory`. Choose the correct profile and follow the confirmation.
 - For uninstall, REMOVE means regular removal. FULL moves active version pins into protected history after the last channel. The manual equivalent is `bash setup.sh --full-remove` or `-FullRemoval` with Uninstall-Runner.ps1. Archived Guard data is used for integrity checking and replay protection during the next installation.
+- If the local uninstaller reports `PPH_UNINSTALL_UNCONFIRMED`, the runtime may be removed while the server has not revoked its credential. Use Agent management to revoke the affected channel manually and preserve the host history. Linux sends the receipt with direct HTTPS and the system CA store; custom CA/proxy-only environments may need manual revocation. Windows uses the local PowerShell HTTPS trust/proxy configuration. Never disable certificate validation to obtain a receipt.
 - RC5 verifies and stages the exact installed Linux manifest before removing the runtime, and serializes removal and pin retirement against other local deployment operations. On both platforms a known conflicting retirement archive blocks full removal of the last channel before runtime removal. If an RC4 full removal removed the runtime but retained active pins, keep the protected state; use RECOVER or CLEAN with a fresh enrollment code and a verified package, or the verified package full-removal procedure after local review. Do not manually erase the trust store, pins or replay history.
 - Conflicting remnants, damaged files, unfinished jobs or a protected Restricted profile may require local investigation. Recovery following power failure during file replacement is not guaranteed. Always check last contact and reported permissions afterwards.
 - On Linux, `bash setup.sh --recover|--clean <server> <profile>`, `--resume`, `--upgrade`, `--uninstall` and `--full-remove` remain available from an extracted, verified package. `setup.sh` verifies the package first and aborts if its signature is invalid.

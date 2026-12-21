@@ -107,16 +107,25 @@ COPY agents/ agents/
 COPY guard/main.go guard/main.go
 RUN python3 packaging/build.py /work /bin-home /packages
 
+# The local fallback is for non-production prebuilt tests only. K37.4 production
+# overrides this single stage with a named local context containing signed packages.
+FROM scratch AS release-input
+COPY release-packages/ /
+
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS packages-prebuilt
 ARG PATCHPLAN_RELEASE_PUBKEY
+ARG PATCHPLAN_RELEASE_INDEX_SHA256
 WORKDIR /work
 # The gate's signing scope needs exactly these files: the verifier, the gate, package.json
 # (component versions of every package, K-10) and the packages. It never sees a private key.
 COPY packaging/release_verify.py packaging/release_verify.py
 COPY scripts/release-gate.py scripts/release-gate.py
 COPY package.json package.json
-COPY release-packages/ /packages/
+COPY --from=release-input / /packages/
 RUN test -n "$PATCHPLAN_RELEASE_PUBKEY" && python3 -I scripts/release-gate.py /packages --pubkey "$PATCHPLAN_RELEASE_PUBKEY" --scope signing
+# Production requires the exact signed release index hash in BuildKit provenance.
+# Ordinary local/CI regression builds may omit it.
+RUN python3 -I -c 'import hashlib,os,re,sys; from pathlib import Path; h=os.environ.get("PATCHPLAN_RELEASE_INDEX_SHA256",""); sys.exit("Signed release index hash differs") if h and (not re.fullmatch("[a-f0-9]{64}",h) or hashlib.sha256(Path("/packages/RELEASE-INDEX.json").read_bytes()).hexdigest()!=h) else None'
 
 FROM packages-${PATCHPLAN_PACKAGES} AS packages
 # K-27: this directory contains only public distribution artifacts, never signing keys.

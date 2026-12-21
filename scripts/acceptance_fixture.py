@@ -33,7 +33,7 @@ def _canon(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-def server_image(commit, external_images, pubkey, build_args=None, platform='linux/amd64'):
+def server_image(commit, external_images, pubkey, build_args=None, platform='linux/amd64', index_sha='f'*64):
     """Synthetic build outputs: (build, image, scan, files) for a server-image document."""
     config = _canon({'SYNTHETIC': 'TEST FIXTURE image config, not a real image', 'commit': commit})
     image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
@@ -48,7 +48,7 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
          'platform': {'os': 'unknown', 'architecture': 'unknown'}, 'annotations': {'vnd.docker.reference.type': 'attestation-manifest',
                          'vnd.docker.reference.digest': manifest_digest}}]})
     index_digest = 'sha256:' + hashlib.sha256(index).hexdigest()
-    args = build_args if build_args is not None else {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pubkey}
+    args = build_args if build_args is not None else {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pubkey, 'PATCHPLAN_RELEASE_INDEX_SHA256': index_sha}
     base = [{'ref': r.split('@')[0], 'digest': r.split('@')[1]} for r in sorted(external_images)]
     metadata = _canon({
         'SYNTHETIC': 'TEST FIXTURE build metadata, not a real build',
@@ -58,8 +58,8 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
             'buildType': 'https://mobyproject.org/buildkit@v1',
             'materials': [{'uri': 'pkg:docker/' + b['ref'] + '?platform=linux%2Famd64', 'digest': {'sha256': b['digest'].split(':')[1]}} for b in base],
             'invocation': {'configSource': {'entryPoint': 'Dockerfile'},
-                           'parameters': {'frontend': 'dockerfile.v0', 'args': {'build-arg:' + k: v for k, v in args.items()},
-                                          'locals': [{'name': 'context'}, {'name': 'dockerfile'}]},
+                           'parameters': {'frontend': 'dockerfile.v0', 'args': dict({'context:release-input':'local:release-input'}, **{'build-arg:' + k: v for k, v in args.items()}),
+                                          'locals': [{'name': 'context'}, {'name': 'dockerfile'}, {'name': 'release-input'}]},
                            'environment': {'platform': platform}},
             'metadata': {'https://mobyproject.org/buildkit@v1#metadata': {'vcs': {'revision': commit, 'source': 'https://example.invalid/synthetic.git'}}}}})
     ref = 'registry.invalid/patchplan-home@' + manifest_digest
@@ -70,7 +70,7 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
     files = {'build/server-image.metadata.json': metadata, 'image/manifest.json': manifest, 'image/index.json': index,
              'scan/server-image.trivy.json': report}
     build = {'dockerfile': 'Dockerfile', 'dockerfileSha256': None, 'sourceTree': None, 'target': None, 'platform': platform,
-             'buildArgs': args, 'buildContexts': {}, 'baseImages': base,
+             'buildArgs': args, 'buildContexts': {'release-input':index_sha}, 'baseImages': base,
              'metadata': {'file': 'build/server-image.metadata.json', 'sha256': hashlib.sha256(metadata).hexdigest()}}
     image = {'ref': ref, 'indexDigest': index_digest, 'indexFile': 'image/index.json', 'manifestDigest': manifest_digest,
              'manifestFile': 'image/manifest.json', 'imageId': image_id, 'platform': platform}
@@ -108,7 +108,7 @@ def documents(packages_dir, commit, external_images, synthetic=True, start='2026
         build = image = scan = None
         attachments = {}
         if server:
-            build, image, scan, attachments = server_image(commit, external_images, pubkey)
+            build, image, scan, attachments = server_image(commit, external_images, pubkey, index_sha=hashlib.sha256(index_raw).hexdigest())
             build.update(dockerfileSha256=dockerfile_sha256, sourceTree=source_tree)
         logs, tests = {}, []
         for i, test_id in enumerate(p['tests']):

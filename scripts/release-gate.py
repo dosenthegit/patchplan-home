@@ -462,7 +462,7 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                 check(len(wanted) == 1 and wanted[0] in names, where + ': tested artifact missing: ' + need)
         bound_images = []
         if platform['family'] == 'server':
-            bound_images = verify_server_image(doc, directory, where, expected, external_images, req['serverImage'], V, check) or [None]
+            bound_images = verify_server_image(doc, directory, where, dict(expected, releaseIndexSha256=index_sha), external_images, req['serverImage'], V, check) or [None]
             if bound_images != [None]:
                 approved.append((doc['image']['ref'], doc['image']['manifestDigest'], doc['image']['imageId']))
         else:
@@ -703,9 +703,12 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
     check(build['sourceTree'] == expected['sourceTree'], where + ': build source tree is not the tree of the release commit')
     # Build configuration
     check(build['target'] == policy['target'] and build['platform'] == policy['platform'], where + ': build target or platform is not the release configuration')
-    wanted_args = {k: (expected['releasePubkey'] if v == '$release-pubkey' else v) for k, v in policy['buildArgs'].items()}
+    bindings = {'$release-pubkey': expected['releasePubkey'], '$release-index-sha256': expected['releaseIndexSha256']}
+    wanted_args = {k: bindings.get(v, v) for k, v in policy['buildArgs'].items()}
+    wanted_contexts = {k: bindings.get(v, v) for k, v in policy['buildContexts'].items()}
     check(build['buildArgs'] == wanted_args, where + ': effective build arguments are not the release configuration ' + json.dumps(sorted(wanted_args)))
-    check(build['buildContexts'] == policy['buildContexts'] == {}, where + ': additional build contexts are not allowed (only the commit\'s own context)')
+    check(build['buildContexts'] == wanted_contexts == {'release-input': expected['releaseIndexSha256']},
+          where + ': additional build contexts are not allowed; only the exact signed release-input is permitted')
     base = build['baseImages']
     pinned = sorted(r.split('@')[0] + '|' + r.split('@')[1] for r in external_images if '@' in r)
     check(isinstance(base, list) and all(isinstance(b, dict) and set(b) == {'ref', 'digest'} for b in base)
@@ -761,7 +764,8 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
                 build_args = {k[len('build-arg:'):]: v for k, v in args.items() if k.startswith('build-arg:')}
                 check(build_args == build['buildArgs'], where + ': provenance build arguments differ from the evidence')
                 contexts = sorted(k for k in args if k.startswith(('context:', 'input:', 'input-metadata:')))
-                check(not contexts, where + ': provenance shows additional build contexts: ' + ', '.join(contexts))
+                check(set(contexts) == {'context:release-input'} and args.get('context:release-input') == 'local:release-input',
+                      where + ': provenance shows additional build contexts: ' + ', '.join(contexts))
                 others = sorted(k for k in args if not k.startswith(('build-arg:', 'context:', 'input:', 'input-metadata:'))
                                 and k not in policy['allowedFrontendParameters'])
                 check(not others, where + ': provenance has unrecognised build parameters: ' + ', '.join(others))
@@ -769,7 +773,8 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
                       where + ': provenance build target differs from the evidence')
                 check(args.get('filename', policy['dockerfile']) == policy['dockerfile'], where + ': provenance shows another Dockerfile name')
             local_names = sorted(str(x.get('name')) if isinstance(x, dict) else '?' for x in (prov['locals'] or []))
-            check(set(local_names) <= set(policy['allowedLocals']), where + ': provenance shows additional local contexts: ' + ', '.join(local_names))
+            check(set(local_names) <= set(policy['allowedLocals']) and 'release-input' in local_names,
+                  where + ': provenance shows additional local contexts or missing signed input: ' + ', '.join(local_names))
             mats = prov['materials'] if isinstance(prov['materials'], list) else []
             resolved = {'sha256:' + str((m.get('digest') or {}).get('sha256')) for m in mats
                         if isinstance(m, dict) and str(m.get('uri', '')).startswith('pkg:docker/')}

@@ -11,13 +11,22 @@ mkdir -p "$evidence/build" "$evidence/scan"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 tag="$candidate:commit-$GITHUB_SHA-run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
-python3 -I scripts/release-gate.py release-packages --pubkey "$PRODUCTION_PUBKEY" --scope signing
+test ! -e release-packages
+test -d "$work/release-packages"
+case "$(realpath "$work")/" in "$(pwd -P)/"*) exit 1 ;; esac
+python3 -I scripts/release-gate.py "$work/release-packages" --pubkey "$PRODUCTION_PUBKEY" --scope signing
+index_sha=$(sha256sum "$work/release-packages/RELEASE-INDEX.json" | cut -d' ' -f1)
+python3 -I scripts/production-pipeline.py clean-build-source "$evidence" before
+
 export BUILDX_METADATA_PROVENANCE=max BUILDX_GIT_INFO=true BUILDX_GIT_CHECK_DIRTY=true
 docker buildx version
 docker buildx build --platform linux/amd64 --provenance=mode=max \
+  --build-context "release-input=$work/release-packages" \
   --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$PRODUCTION_PUBKEY" \
+  --build-arg PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha" \
   --metadata-file "$evidence/build/server-image.metadata.json" \
   --tag "$tag" --push .
+python3 -I scripts/production-pipeline.py clean-build-source "$evidence" after
 # Verify the candidate still has private visibility before pulling and testing.
 python3 -I scripts/production-pipeline.py private-candidate
 ref=$(python3 -I scripts/production-pipeline.py candidate-manifest "$evidence")
@@ -38,7 +47,12 @@ trap - EXIT
 "$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
   --scanners vuln --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
 python3 -I scripts/production-pipeline.py export-scan "$work/server-image.trivy.raw.json" "$evidence/scan/server-image.trivy.json"
-python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started"
+python3 -I scripts/production-pipeline.py scan-diagnostics "$evidence"
+# Recheck the index actually delivered by the exact pulled image.
+actual_index=$(docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges:true --entrypoint sha256sum "$ref" /app/home-packages/RELEASE-INDEX.json | cut -d' ' -f1)
+test "$actual_index" = "$index_sha"
+python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha"
 # Metadata contains only build information and a dependency scan. Never upload
 # release-packages/, keys, Docker credentials or native test evidence here.
 python3 - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"

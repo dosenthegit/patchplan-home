@@ -47,18 +47,21 @@ docker rm "$container" >/dev/null
 container=
 PATCHPLAN_RELEASE_KEY="$key" PATCHPLAN_RELEASE_PUBKEY="$pub" \
   PATCHPLAN_RELEASE_SIGN_TOOL="$work/release-sign" \
-  python3 packaging/build.py . "$work/bin-home" release-packages
-python3 -I scripts/release-gate.py release-packages --pubkey "$pub" --scope signing
+  python3 -B packaging/build.py . "$work/bin-home" "$work/release-packages"
+python3 -I scripts/release-gate.py "$work/release-packages" --pubkey "$pub" --scope signing
 rm -f "$key"
 # Reproduce RC1's restrictive public artifact permissions. They must be
 # normalized inside the image, never by relaxing the private key's permissions.
-python3 - <<'PY'
+python3 - "$work/release-packages" <<'PY'
 from pathlib import Path
-directory = Path('release-packages')
+import sys
+directory = Path(sys.argv[1])
 assert directory.stat().st_mode & 0o777 == 0o700
 for p in directory.iterdir():
     assert p.is_file() and not p.is_symlink() and p.stat().st_mode & 0o777 == 0o600, p
 print('PASS: prebuilt public package input files use mode 0600 (umask 077 regression)')
 PY
-docker buildx build --load --build-arg PATCHPLAN_PACKAGES=prebuilt \
+index_sha=$(sha256sum "$work/release-packages/RELEASE-INDEX.json" | cut -d' ' -f1)
+docker buildx build --load --build-context "release-input=$work/release-packages" --build-arg PATCHPLAN_PACKAGES=prebuilt \
+  --build-arg PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha" \
   --build-arg PATCHPLAN_RELEASE_PUBKEY="$pub" --metadata-file "$metadata" -t "$image" .

@@ -44,12 +44,25 @@ def api(endpoint):
 
 
 def keys():
-    # All public roots are independently configured, not derived from candidate material.
+    # The committed public roots are independent of mutable GitHub variables.
+    roles = ('production', 'acceptance', 'lab')
     vals = [os.environ.get(name, '') for name in
             ('PRODUCTION_PUBKEY', 'ACCEPTANCE_PUBKEY', 'LAB_PUBKEY')]
     parsed = [V['parse_public_key'](v) for v in vals]
     require(len(set(parsed)) == 3, 'Production, acceptance and lab keys must be distinct')
     require(all(v == v.strip() for v in vals), 'Public keys must have no whitespace')
+    try:
+        roots = G['strict_json']((ROOT / 'release/trust-roots.json').read_bytes())
+    except (OSError, ValueError):
+        raise ValueError('Missing or invalid committed public trust roots') from None
+    require(isinstance(roots, dict) and set(roots) == {'schemaVersion','roots'}
+            and roots['schemaVersion'] == 1 and isinstance(roots['roots'], dict)
+            and set(roots['roots']) == set(roles), 'Invalid committed public trust roots')
+    for role, value, public in zip(roles, vals, parsed):
+        root = roots['roots'][role]
+        require(root == {'publicKey': value, 'keyId': V['key_id'](public),
+                         'sha256': hashlib.sha256(public).hexdigest()},
+                'GitHub public key or committed fingerprint differs for ' + role)
     return vals
 
 
@@ -220,15 +233,112 @@ def write_candidate_diagnostics(directory, report):
     temporary.replace(path)
 
 
+def clean_build_source(directory, phase):
+    """Require a pristine production source, including ignored entries.
+    No generated package bytes, local cache or credentials may be in the context.
+    Export only counts, never local paths or Git config.
+    """
+    _, commit = checkout()
+    require(phase in ('before', 'after'), 'Invalid source checkpoint')
+    status = output('git', 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching')
+    count = len([x for x in status.split(b'\0') if x])
+    path = directory.parent / 'candidate-digest-diagnostics.json'
+    report = G['strict_json'](path.read_bytes()) if path.exists() else {
+        'schemaVersion': 1, 'diagnosticOnly': True, 'releaseApproved': False,
+        'commit': commit, 'checkpoint': 'source-preflight'}
+    report.setdefault('sourceChecks', {})[phase] = {'clean': not status, 'statusRecords': count}
+    write_candidate_diagnostics(directory, report)
+    require(not status, 'Production build source contains changed, untracked or ignored entries')
+    # git status refreshes the index before this independent tracked-byte check.
+    cmd('git', 'diff-index', '--quiet', 'HEAD', '--')
+    print('PASS: pristine production build source (' + phase + ')')
+
+
+def provenance_diagnostic(meta, commit):
+    prov = G['_provenance'](meta)
+    if not prov:
+        return {'revisionState':'missing', 'signedInputContext':False}
+    vcs = prov.get('vcs')
+    revision = vcs.get('revision') if isinstance(vcs, dict) else None
+    state = ('exact' if revision == commit else 'dirty' if revision == commit + '-dirty'
+             else 'missing' if revision is None else 'different')
+    args = prov.get('args') if isinstance(prov.get('args'), dict) else {}
+    names = [x.get('name') for x in prov.get('locals') or [] if isinstance(x, dict)]
+    contexts = [k for k in args if k.startswith(('context:', 'input:', 'input-metadata:'))]
+    return {'revisionState':state,
+            'signedInputContext':args.get('context:release-input') == 'local:release-input',
+            'signedInputLocal': 'release-input' in names,
+            'contextParameterCount':len(contexts),
+            'unexpectedLocalCount':sum(x not in ('context','dockerfile','release-input') for x in names),
+            'releaseIndexArgumentPresent': 'build-arg:PATCHPLAN_RELEASE_INDEX_SHA256' in args}
+
+
+def scan_diagnostics(directory):
+    """Export a bounded CVE/package projection even when provenance blocks approval.
+    Neither raw image config, registry credentials, nor full scanner output is exported.
+    """
+    info, image, _ = candidate_image(directory)
+    report = G['strict_json']((directory / 'scan/server-image.trivy.json').read_bytes())
+    md = report.get('Metadata') or {}
+    identity = (report.get('ArtifactName') == image['ref'] and md.get('ImageID') == image['imageId']
+                and image['ref'] in (md.get('RepoDigests') or []))
+    findings = []
+    # Only public vulnerability IDs and the affected dependency fields for the
+    # specific MiniZip CVE. Unknown/free-text values are not copied.
+    def field(value, pattern):
+        return value if isinstance(value,str) and re.fullmatch(pattern,value) else None
+    for result in report.get('Results') or []:
+        for vuln in result.get('Vulnerabilities') or []:
+            if vuln.get('Severity') != 'CRITICAL':
+                continue
+            cve = field(vuln.get('VulnerabilityID'), r'CVE-[0-9]{4}-[0-9]{4,12}')
+            item = {'id': cve, 'severity':'CRITICAL',
+                    'osPackage': result.get('Class') == 'os-pkgs'}
+            if cve == 'CVE-2023-45853' and item['osPackage']:
+                for key in ('PkgName','SrcName'):
+                    item[key] = field(vuln.get(key), r'[a-z0-9][a-z0-9+.-]{0,79}')
+                for key in ('InstalledVersion','FixedVersion','SrcVersion'):
+                    item[key] = field(vuln.get(key), r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')
+                item['debian'] = result.get('Type') == 'debian'
+                item['status'] = field(vuln.get('Status'),r'[a-z_]{1,30}')
+            findings.append(item)
+    # Query the exact immutable, independently verified pulled image with no
+    # network, write access or capabilities. Missing packages are explicit.
+    packages = ('zlib1g','zlib1g-dev','minizip','libminizip1','libminizip-dev')
+    installed = {name:None for name in packages}
+    inventory_ok = False
+    if identity and info.get('configVerified') is True:
+        try:
+            raw = cmd('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
+                      '--security-opt','no-new-privileges:true','--entrypoint','/usr/bin/dpkg-query',
+                      image['ref'],'-W','-f=${Package}\t${Version}\t${db:Status-Abbrev}\n',
+                      capture=True,stderr=subprocess.PIPE).stdout
+            for line in raw.decode('utf-8').splitlines():
+                cols=line.split('\t')
+                if len(cols)==3 and cols[0] in installed and cols[2].startswith('ii'):
+                    installed[cols[0]]=field(cols[1], r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')
+            inventory_ok = True
+        except (OSError,ValueError,subprocess.CalledProcessError):
+            pass
+    path = directory.parent / 'candidate-digest-diagnostics.json'
+    diag = G['strict_json'](path.read_bytes())
+    diag['scanReview']={'identityMatches':identity,'criticalCount':len(findings),
+        'criticalFindings':findings[:64],'truncated':len(findings)>64,
+        'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {}}
+    write_candidate_diagnostics(directory,diag)
+
+
 def candidate_manifest(directory):
     repo, commit = checkout()
     ref = 'ghcr.io/' + repo.lower() + '-candidate'
     metadata_raw = (directory / 'build/server-image.metadata.json').read_bytes()
     meta = G['strict_json'](metadata_raw)
     require(isinstance(meta, dict), 'Buildx metadata is not an object')
-    report = {'schemaVersion': 1, 'diagnosticOnly': True, 'releaseApproved': False,
-              'commit': commit, 'checkpoint': 'metadata-read',
-              'metadata': diagnostic_metadata(metadata_raw, meta)}
+    path = directory.parent / 'candidate-digest-diagnostics.json'
+    report = G['strict_json'](path.read_bytes()) if path.exists() else {
+        'schemaVersion': 1, 'diagnosticOnly': True, 'releaseApproved': False, 'commit': commit}
+    report.update(checkpoint='metadata-read', metadata=diagnostic_metadata(metadata_raw, meta),
+                  provenance=provenance_diagnostic(meta, commit))
     write_candidate_diagnostics(directory, report)
     expected = report['metadata']['configDigest']
     print('K37 diagnostic: Buildx metadata config digest:', expected['state'],
@@ -352,7 +462,8 @@ def export_scan(raw_path, destination):
         out.write('\n')
 
 
-def inspect_candidate(directory, started):
+def inspect_candidate(directory, started, index_sha):
+    require(re.fullmatch(r'[a-f0-9]{64}', index_sha), 'Invalid signed release index hash')
     info, image, config = candidate_image(directory)
     commit = info['commit']
     expected_ref = info['ref']
@@ -367,8 +478,8 @@ def inspect_candidate(directory, started):
     df = sha((ROOT / 'Dockerfile').read_bytes())
     doc = {'build': {'dockerfile': 'Dockerfile', 'dockerfileSha256': df, 'sourceTree': tree,
                      'target': None, 'platform': 'linux/amd64',
-                     'buildArgs': {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pub},
-                     'buildContexts': {}, 'baseImages': [{'ref': x.split('@')[0], 'digest': x.split('@')[1]} for x in images],
+                     'buildArgs': {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pub, 'PATCHPLAN_RELEASE_INDEX_SHA256': index_sha},
+                     'buildContexts': {'release-input': index_sha}, 'baseImages': [{'ref': x.split('@')[0], 'digest': x.split('@')[1]} for x in images],
                      'metadata': meta},
            'image': image,
            'scan': {'scanner': 'trivy', 'version': (directory / 'scan/version.txt').read_text().strip(),
@@ -380,14 +491,20 @@ def inspect_candidate(directory, started):
             errors.append(message)
         return bool(ok)
     G['verify_server_image'](doc, directory, 'Candidate', {'dockerfileSha256': df, 'sourceTree': tree,
-        'gitCommit': commit, 'releasePubkey': pub}, images, REQ['serverImage'], V, check)
+        'gitCommit': commit, 'releasePubkey': pub, 'releaseIndexSha256': index_sha}, images, REQ['serverImage'], V, check)
     # An unapproved candidate can be retained for review of CRITICAL findings. The
     # real release gate below has no such filtering and requires signed exceptions.
     review = [e for e in errors if e.startswith('Candidate: unresolved CRITICAL findings without a written exception:')]
-    require(not [e for e in errors if e not in review], 'Candidate provenance/scan invalid: ' + '; '.join(errors))
+    blockers = [e for e in errors if e not in review]
+    # Do not echo arbitrary provenance/scan fields into public job logs.
+    # The first diagnostic clause describes the failed check without its value.
+    safe_errors = [': '.join(e.split(': ', 2)[:2]) for e in blockers]
+    require(not blockers, 'Candidate provenance/scan invalid: ' + '; '.join(safe_errors))
     for e in review:
-        print('REVIEW REQUIRED:', e)
+        ids = re.findall(r'\bCVE-[0-9]{4}-[0-9]{4,12}\b', e)
+        print('REVIEW REQUIRED: unresolved CRITICAL findings; public CVE IDs:', ', '.join(ids) or '(see scan report)')
     info['criticalReviewRequired'] = bool(review)
+    info['releaseIndexSha256'] = index_sha
     info['releaseApproved'] = False
     (directory / 'candidate.json').write_text(json.dumps(info, sort_keys=True, indent=2) + '\n')
     report = G['strict_json']((directory.parent / 'candidate-digest-diagnostics.json').read_bytes())
@@ -538,7 +655,9 @@ def main():
     sub.add_parser('private-candidate')
     m = sub.add_parser('candidate-manifest'); m.add_argument('directory', type=Path)
     m = sub.add_parser('verify-candidate-config'); m.add_argument('directory', type=Path)
-    m = sub.add_parser('inspect-candidate'); m.add_argument('directory', type=Path); m.add_argument('started')
+    m = sub.add_parser('inspect-candidate'); m.add_argument('directory', type=Path); m.add_argument('started'); m.add_argument('index_sha')
+    m = sub.add_parser('clean-build-source'); m.add_argument('directory',type=Path); m.add_argument('phase',choices=('before','after'))
+    m = sub.add_parser('scan-diagnostics'); m.add_argument('directory',type=Path)
     m = sub.add_parser('export-scan'); m.add_argument('raw', type=Path); m.add_argument('destination', type=Path)
     ex = sub.add_parser('private-evidence'); ex.add_argument('repo'); ex.add_argument('artifact')
     ex.add_argument('archive', type=Path); ex.add_argument('directory', type=Path)
@@ -553,7 +672,9 @@ def main():
     elif a.operation == 'private-candidate': private_candidate()
     elif a.operation == 'candidate-manifest': candidate_manifest(a.directory)
     elif a.operation == 'verify-candidate-config': verify_candidate_config(a.directory)
-    elif a.operation == 'inspect-candidate': inspect_candidate(a.directory, a.started)
+    elif a.operation == 'inspect-candidate': inspect_candidate(a.directory, a.started, a.index_sha)
+    elif a.operation == 'clean-build-source': clean_build_source(a.directory, a.phase)
+    elif a.operation == 'scan-diagnostics': scan_diagnostics(a.directory)
     elif a.operation == 'export-scan': export_scan(a.raw, a.destination)
     elif a.operation == 'private-evidence': private_evidence(a.repo, a.artifact, a.archive, a.directory)
     elif a.operation == 'approve': promotion_preflight(a.evidence, a.packages, a.index)
