@@ -21,6 +21,12 @@ jobs:
         with: {node-version: '26'}
       - uses: actions/setup-python@v6
         with: {python-version: '3.12'}
+      - name: Validate all GitHub Actions workflows (actionlint)
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/actionlint-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$RUNNER_TEMP/actionlint-bin/actionlint" -version
+          "$RUNNER_TEMP/actionlint-bin/actionlint" -color -shellcheck= -pyflakes= .github/workflows/*.yml
       - name: Go modules (vet + test, Windows cross-vet)
         run: |
           for m in agents/go agents/windows/go guard tools/release-sign; do (cd "$m" && go vet ./... && go test -count=1 ./...); done

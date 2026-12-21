@@ -27,8 +27,11 @@ jobs:
       LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
       GH_TOKEN: ${{ github.token }}
       CI_RUN_ID: ${{ inputs.ci_run_id }}
-      DOCKER_CONFIG: ${{ runner.temp }}/patchplan-k37-docker
     steps:
+      - name: Set runner-local Docker configuration path
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/patchplan-k37-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
@@ -87,4 +90,4 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          rm -rf -- "$RUNNER_TEMP/patchplan-k37" "$DOCKER_CONFIG" release-packages
+          rm -rf -- "$RUNNER_TEMP/patchplan-k37" "$RUNNER_TEMP/patchplan-k37-docker" release-packages

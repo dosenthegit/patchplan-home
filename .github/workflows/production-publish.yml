@@ -36,8 +36,11 @@ jobs:
       CI_RUN_ID: ${{ inputs.ci_run_id }}
       CANDIDATE_INDEX: ${{ inputs.candidate_index }}
       EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence_artifact_id }}
-      DOCKER_CONFIG: ${{ runner.temp }}/patchplan-k37-publish-docker
     steps:
+      - name: Set runner-local Docker configuration path
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/patchplan-k37-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
@@ -50,7 +53,7 @@ jobs:
           python3 -I scripts/production-pipeline.py preflight
           python3 -I scripts/production-pipeline.py private-candidate
           umask 077
-          mkdir "$RUNNER_TEMP/patchplan-k37-publish" "$DOCKER_CONFIG"
+          mkdir "$RUNNER_TEMP/patchplan-k37-publish" "$RUNNER_TEMP/patchplan-k37-publish-docker"
           python3 -I scripts/production-pipeline.py verify-ci "$CI_RUN_ID" "$RUNNER_TEMP/patchplan-k37-publish/ci"
       - name: Download signed acceptance evidence from a separate private repository
         env:
@@ -76,4 +79,4 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          rm -rf -- "$RUNNER_TEMP/patchplan-k37-publish" "$DOCKER_CONFIG"
+          rm -rf -- "$RUNNER_TEMP/patchplan-k37-publish" "$RUNNER_TEMP/patchplan-k37-publish-docker"

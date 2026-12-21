@@ -185,6 +185,14 @@ def static():
     assert 'environment: production-signing' in wf and 'environment: production-publish' in pub
     assert wf.count('secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY')==1 and 'PATCHPLAN_PRODUCTION_RELEASE_KEY' not in pub
     assert 'path: ${{ runner.temp }}/patchplan-k37/candidate-metadata/' in wf
+    for workflow, suffix in ((wf, 'docker'), (pub, 'publish-docker')):
+        job_env = workflow.split('    env:\n', 1)[1].split('    steps:\n', 1)[0]
+        assert 'runner.' not in job_env and 'DOCKER_CONFIG:' not in job_env
+        assert f'patchplan-k37-{suffix}' in workflow
+        assert '"$RUNNER_TEMP" >> "$GITHUB_ENV"' in workflow
+        assert workflow.index('Set runner-local Docker configuration path') < workflow.index('uses: actions/checkout')
+    ci = (ROOT/'.github/workflows/ci.yml').read_text()
+    assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
     assert 'private-evidence' in pub and 'secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN' in pub
     assert not any(s in wf+pub for s in ('continue-on-error','|| true','set +e'))
     sign=(ROOT/'scripts/production-sign.sh').read_text()
