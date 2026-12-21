@@ -150,6 +150,7 @@ COPY --from=build /app/dist/server/index.js dist/server/index.js
 # K37.7: discard the installer and its private dependency tree after use.
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm \
+    && hash -r \
     && ! command -v npm && ! command -v npx \
     && node --input-type=module -e "import 'nodemailer'; import 'pdf-lib';"
 COPY integrations/sbom.mjs ./integrations/sbom.mjs

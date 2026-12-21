@@ -2,6 +2,7 @@
 
 Server 3.3.0, package release 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- K37.7.1 clears the shell command cache before checking removal of npm and npx. Regression tests exercise clean removal and both residual commands.
 - K37.7 removes global npm and npx after dependency installation, checks runtime imports, extends archive diagnostics, compares candidate scan counts with K37.6 and adds a separate read-only Trivy review workflow.
 - K37.6: constrain the paired named-context capability and shared node-key metadata, probe real runner provenance before production signing, deepen digest-bound MiniZip review with bounded static filesystem/ZIP indicators, and update artifact Actions to verified full SHA pins. No automatic CVE exemptions, runtime changes or acceptance reductions.
 - K37.5: automatically record and log a bounded names-only projection of rejected frontend parameters from the exact Buildx metadata evaluated by the release gate; refresh the diagnostic immediately before gate evaluation and retain its outcome on failure. No new registry credential, build-policy allowance, runtime or acceptance changes.
