@@ -1,5 +1,8 @@
 # Patchplan Home 3.3.0 – production release pipeline (K37)
 
+See [K37.7 security hardening and verification](../VERIFICATION-K37.7.md) for the runtime changes, scanner review and remaining checks.
+
+
 **Not release-approved.** RC5 application, agent and Guard code is frozen. K37 adds digest pinning, production signing, a private candidate build, CI attestation verification, a scan of the exact candidate and gated promotion. K37.3 corrects OCI-index config identity verification without relaxing acceptance. K37.4 separates signing inputs from pristine source, pins trust roots and Actions, and retires lab publication workflows. K37.5 adds automatic safe frontend-parameter diagnostics. K37.6 constrains the reviewed named-context pair, verifies the real builder before signing, and extends the critical CVE review without granting an exception. Home still requires seccomp and all existing container security settings. Legacy is a separate future variant; the Synology lab derivative remains isolated-test-only.
 
 Do not run a production workflow until its environment, keys, private registry and permissions have been configured. No keys, personal hostnames, tokens, private logs, configuration files or acceptance evidence belong in the public source repository.

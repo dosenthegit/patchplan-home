@@ -289,6 +289,26 @@ def print_frontend_diagnostic(projection):
           + json.dumps(projection['frontendParameters'], sort_keys=True), file=sys.stderr)
 
 
+def compare_scan(report):
+    baseline = {'CRITICAL':1, 'HIGH':37, 'MEDIUM':117, 'LOW':91, 'UNKNOWN':10}
+    counts = dict.fromkeys(baseline, 0)
+    npm_tar = trivy_high = fixed_high = 0
+    for target in report.get('Results') or []:
+        for v in target.get('Vulnerabilities') or []:
+            severity = v.get('Severity')
+            require(severity in counts, 'Unknown scan severity')
+            counts[severity] += 1
+            if severity == 'HIGH':
+                fixed_high += bool(v.get('FixedVersion'))
+                npm_tar += v.get('PkgPath') == 'usr/local/lib/node_modules/npm/node_modules/tar/package.json'
+                trivy_high += target.get('Target') == 'usr/local/bin/trivy'
+    return {'baseline':baseline, 'current':counts,
+            'delta':{k:counts[k]-baseline[k] for k in baseline},
+            'npmTarHigh':npm_tar, 'trivyHigh':trivy_high, 'highWithFix':fixed_high,
+            'baselineNpmTarHigh':22, 'baselineTrivyHigh':6, 'baselineHighWithFix':28,
+            'baselineScanSha256':'07f3a3b5baf264c5fb46508e11b194cc4fd537ee735c8bc94b5107a2018cd376'}
+
+
 def scan_diagnostics(directory):
     """Export a bounded CVE/package projection even when provenance blocks approval.
     Neither raw image config, registry credentials, nor full scanner output is exported.
@@ -348,6 +368,8 @@ def scan_diagnostics(directory):
                 pass
     path = directory.parent / 'candidate-digest-diagnostics.json'
     diag = G['strict_json'](path.read_bytes())
+    if identity and info.get('configVerified') is True:
+        diag['comparisonK376'] = compare_scan(report)
     diag['scanReview']={'identityMatches':identity,'criticalCount':len(findings),
         'criticalFindings':findings[:64],'truncated':len(findings)>64,
         'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {},

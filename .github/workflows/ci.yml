@@ -40,6 +40,10 @@ jobs:
           for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh; do
             bash -n "$script"
           done
+      - name: K37.7 security regressions
+        run: |
+          bash -n scripts/trivy-review.sh
+          python3 -I scripts/security-hardening.test.py
       - name: Python suites
         run: |
           set -e

@@ -1,5 +1,8 @@
 # Patchplan Home 3.3.0 – test matrix
 
+See [K37.7 security hardening and verification](VERIFICATION-K37.7.md) for the runtime changes, scanner review and remaining checks.
+
+
 **Status: DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Updated after cross-reviews K-01–K-09 (CROSSREVIEW-RESPONSE.md) and K-10–K-13 (CROSSREVIEW-RESPONSE-K10-K13.md). Patchplan Home 3.2.3 is the official baseline. Native matrix, Docker build, CI and production signing are BLOCKED in the development environment.
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.

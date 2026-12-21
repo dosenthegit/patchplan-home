@@ -27,6 +27,10 @@ def result(status):
             'fileContentIndicators': 0, 'zipArchivesChecked': 0,
             'zipMembersChecked': 0, 'zipDeclaredExpandedBytes': 0, 'zipNameIndicators': 0, 'zipContentIndicators': 0,
             'unexaminedArchives': 0, 'limitReached': False,
+            'archiveEntries':0, 'expandedBytes':0, 'archiveNameIndicators':0,
+            'archiveContentIndicators':0,
+            'archivesChecked':dict.fromkeys(('zip','tar','gzip','bzip2','xz'),0),
+            'archiveFailures':dict.fromkeys(('zip','tar','gzip','bzip2','xz','unsupported','limit'),0),
             'absenceProven': False, 'automaticException': False}
 
 
@@ -43,31 +47,108 @@ def search(stream, first=b''):
         tail = block[-OVERLAP:]
 
 
-def review_zip(data, r):
-    # Cumulative limits: never expand unbounded archives or extract any path.
+def archive_type(name, data):
+    name = name.lower()
+    if data.startswith(b'PK') or name.endswith(('.zip','.jar','.whl','.war','.egg')):
+        return 'zip'
+    if data.startswith(b'\x1f\x8b') or name.endswith(('.gz','.tgz')):
+        return 'gzip'
+    if data.startswith(b'BZh') or name.endswith('.bz2'):
+        return 'bzip2'
+    if data.startswith(b'\xfd7zXZ\x00') or name.endswith('.xz'):
+        return 'xz'
+    if data[257:262] == b'ustar' or name.endswith('.tar'):
+        return 'tar'
+    if name.endswith(ARCHIVES) or data.startswith((b'\x28\xb5\x2f\xfd',b'7z\xbc\xaf\x27\x1c',b'Rar!',b'!<arch>')):
+        return 'unsupported'
+    return None
+
+
+class ReviewLimit(Exception):
+    pass
+
+
+def review_archive(kind, data, r, depth=1):
+    def member(name, content):
+        r['archiveNameIndicators'] += bool(NAME.search(name))
+        r['archiveContentIndicators'] += any(s in content for s in SYMBOLS)
+        if kind == 'zip':
+            r['zipMembersChecked'] += 1
+            r['zipNameIndicators'] += bool(NAME.search(name))
+            r['zipContentIndicators'] += any(s in content for s in SYMBOLS)
+        nested = archive_type(name, content)
+        if nested:
+            review_archive(nested, content, r, depth+1)
+
+    def reserve():
+        r['archiveEntries'] += 1
+        if r['archiveEntries'] > MAX_ZIP_MEMBERS:
+            raise ReviewLimit
+
+    def read(f):
+        cap = min(MAX_ZIP, MAX_EXPANDED-r['expandedBytes'])
+        buf = f.read(cap+1)
+        r['expandedBytes'] += len(buf)
+        if len(buf)>cap:
+            raise ReviewLimit
+        return buf
+
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            members = z.infolist()
-            if (len(members) + r['zipMembersChecked'] > MAX_ZIP_MEMBERS
-                    or r['zipDeclaredExpandedBytes'] + sum(m.file_size for m in members) > MAX_EXPANDED):
-                r['unexaminedArchives'] += 1
-                r['limitReached'] = True
-                return
-            r['zipDeclaredExpandedBytes'] += sum(m.file_size for m in members)
-            for m in members:
-                if m.is_dir():
-                    continue
-                r['zipNameIndicators'] += bool(NAME.search(m.filename))
-                with z.open(m) as f:
-                    prefix = f.read(4)
-                    # Nested/compressed archives are not recursively expanded.
-                    if prefix.startswith(b'PK') or m.filename.lower().endswith(ARCHIVES):
-                        r['unexaminedArchives'] += 1
-                    r['zipContentIndicators'] += search(f, prefix)
-                r['zipMembersChecked'] += 1
+        if depth > 4 or len(data)>MAX_ZIP or r['limitReached']:
+            raise ReviewLimit
+        stream = io.BytesIO(data)
+        if kind == 'zip':
+            # Bound central directory allocation before constructing ZipInfo objects.
+            if data.count(b'PK\x01\x02') > MAX_ZIP_MEMBERS-r['archiveEntries']:
+                raise ReviewLimit
+            with zipfile.ZipFile(stream) as z:
+                for m in z.infolist():
+                    reserve()
+                    if m.is_dir():
+                        continue
+                    if m.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED):
+                        raise ValueError
+                    r['zipDeclaredExpandedBytes'] += m.file_size
+                    with z.open(m) as f:
+                        member(m.filename, read(f))
             r['zipArchivesChecked'] += 1
-    except (OSError, ValueError, RuntimeError, NotImplementedError, EOFError, zlib.error, zipfile.BadZipFile):
+        elif kind == 'tar':
+            with tarfile.open(fileobj=stream,mode='r:') as t:
+                for m in t:
+                    reserve()
+                    if m.isfile():
+                        with t.extractfile(m) as f:
+                            member(m.name, read(f))
+                    elif not m.isdir():
+                        r['archiveNameIndicators'] += bool(NAME.search(m.name) or NAME.search(m.linkname))
+        elif kind in ('gzip','bzip2','xz'):
+            reserve()
+            if kind == 'xz':
+                import lzma
+                decoder = lzma.LZMADecompressor(memlimit=64*1024**2)
+                cap = min(MAX_ZIP, MAX_EXPANDED-r['expandedBytes'])
+                buf = decoder.decompress(data, max_length=cap+1)
+                r['expandedBytes'] += len(buf)
+                if len(buf)>cap:
+                    raise ReviewLimit
+                if not decoder.eof or decoder.unused_data:
+                    raise ValueError
+            else:
+                import gzip, bz2
+                with (gzip.GzipFile(fileobj=stream) if kind=='gzip' else bz2.BZ2File(stream)) as f:
+                    buf = read(f)
+            member('', buf)
+        else:
+            raise ValueError
+        r['archivesChecked'][kind] += 1
+    except ReviewLimit:
+        r['limitReached'] = True
         r['unexaminedArchives'] += 1
+        r['archiveFailures']['limit'] += 1
+    except Exception:
+        # Keep malformed archive diagnostics path-free and explicitly incomplete.
+        r['unexaminedArchives'] += 1
+        r['archiveFailures'][kind] += 1
 
 
 def inspect_tar(stream):
@@ -84,17 +165,17 @@ def inspect_tar(stream):
             if not m.isfile():
                 continue
             with t.extractfile(m) as f:
-                prefix = f.read(4)
-                is_zip = prefix.startswith(b'PK') or m.name.lower().endswith(('.zip', '.jar', '.whl', '.war', '.egg'))
-                if is_zip and m.size <= MAX_ZIP:
+                prefix = f.read(512)
+                kind = archive_type(m.name, prefix)
+                if kind and m.size <= MAX_ZIP:
                     data = prefix + f.read()
                     r['fileContentIndicators'] += any(s in data for s in SYMBOLS)
-                    review_zip(data, r)
+                    review_archive(kind, data, r)
                 else:
-                    if is_zip or m.name.lower().endswith(ARCHIVES):
+                    if kind:
                         r['unexaminedArchives'] += 1
-                        if is_zip:
-                            r['limitReached'] = True
+                        r['archiveFailures']['limit'] += 1
+                        r['limitReached'] = True
                     r['fileContentIndicators'] += search(f, prefix)
                 r['regularFilesChecked'] += 1
     if r['limitReached'] or r['unexaminedArchives']:

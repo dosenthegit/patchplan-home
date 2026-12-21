@@ -1,5 +1,8 @@
 # Patchplan Home 3.3.0 – implementation status
 
+See [K37.7 security hardening and verification](VERIFICATION-K37.7.md) for the runtime changes, scanner review and remaining checks.
+
+
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
 ## K37.6 — constrained metadata and deeper CVE review

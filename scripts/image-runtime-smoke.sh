@@ -67,6 +67,11 @@ const [mode, status] = process.argv.slice(2);
 const root = '/app/home-packages';
 assert.equal(process.getuid(), 1000);
 assert.equal(process.getgid(), 1000);
+for (const path of ['/usr/local/lib/node_modules/npm', '/usr/local/bin/npm', '/usr/local/bin/npx']) {
+  assert.throws(() => lstatSync(path), {code:'ENOENT'});
+}
+await import('nodemailer');
+await import('pdf-lib');
 assert.equal(readFileSync('/usr/share/patchplan-home/tests/packages-mode', 'utf8').trim(), mode);
 assert.equal(readFileSync(join(root, 'RELEASE-STATUS'), 'utf8').trim(), status);
 const {agentVersion: version} = JSON.parse(readFileSync('/app/package.json', 'utf8'));

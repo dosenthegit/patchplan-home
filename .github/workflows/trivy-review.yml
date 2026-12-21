@@ -1,0 +1,18 @@
+name: K37.7 Trivy upgrade review
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with: {go-version: '1.27.5', cache: false}
+      - name: Compare pinned and latest stable scanner binaries without executing the proposed binary
+        run: bash scripts/trivy-review.sh

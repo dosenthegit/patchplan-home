@@ -147,7 +147,11 @@ COPY --from=trivy /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/patchplan-tr
 ENV SSL_CERT_FILE=/etc/ssl/certs/patchplan-trivy-ca.pem
 COPY package*.json ./
 COPY --from=build /app/dist/server/index.js dist/server/index.js
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+# K37.7: discard the installer and its private dependency tree after use.
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm \
+    && ! command -v npm && ! command -v npx \
+    && node --input-type=module -e "import 'nodemailer'; import 'pdf-lib';"
 COPY integrations/sbom.mjs ./integrations/sbom.mjs
 COPY home-https.mjs network-boundary.mjs healthcheck.mjs home-packages.mjs integration-export.mjs operations.mjs backup.mjs timezone.mjs server-lock.mjs server.mjs schedule.mjs vulnerabilities.mjs trivy-central.mjs windows-central.mjs inventory.mjs patch-management.mjs package-inventory.mjs reports.mjs report-pdf.mjs demo.mjs home-access.mjs home-login.mjs ./
 COPY agents/windows/Transport.ps1 agents/windows/Transport.ps1
