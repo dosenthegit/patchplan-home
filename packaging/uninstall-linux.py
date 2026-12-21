@@ -78,6 +78,7 @@ def journal_gate():
     result and active-job marker. A local mutation hold stays in place and also binds a later
     reinstallation until it is released locally.
     """
+    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
     require(not exists(S/'go-migration.pending'), 'Pending migration journal: local review required before removal')
     pending = S/'pending.json'
     if not exists(pending):
@@ -153,7 +154,14 @@ def report_uninstalled(credentials):
             connection.close()
 
 
-def uninstall():
+def uninstall(full=False):
+    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
+    if full:
+        # Shared preflight for installed maintenance and independently verified ZIP setup.
+        # Neither path may destroy the runtime if an archive conflict is already known.
+        for path in (C, S, Path('/etc/patchplan-home-guard'), Path('/usr/local/libexec/patchplan-home-guard')):
+            require(not (exists(path) and exists(path.with_name(path.name + '.retired'))),
+                    'Conflicting Home recovery paths; local review required: ' + str(path))
     openrc = bool(shutil.which('rc-service') and shutil.which('rc-update') and exists(Path('/etc/init.d/patchplan-home-agent-go')))
     systemd = exists(Path('/run/systemd/system'))
     require(openrc or systemd or not (exists(RUNTIME) or exists(C/'runner.json')), 'Cannot safely identify the active service manager')
@@ -233,6 +241,7 @@ def uninstall():
 if __name__ == '__main__':
     ap=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     ap.add_argument('--confirm',action='store_true',help='Explicitly remove the local agent runtime and credentials')
+    ap.add_argument('--full',action='store_true',help='Preflight retirement conflicts before full removal')
     args=ap.parse_args()
     if not args.confirm:ap.error('Use --confirm to uninstall; no changes made')
     try:
@@ -240,6 +249,6 @@ if __name__ == '__main__':
         os.umask(0o077)
         os.environ.clear()
         os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LC_ALL='C')
-        uninstall()
+        uninstall(args.full)
     except (OSError, RuntimeError, subprocess.SubprocessError) as e:
         raise SystemExit('Removal incomplete: '+str(e))

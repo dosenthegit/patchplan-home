@@ -61,6 +61,31 @@ function Assert-NoReparseTree([string]$Path) {
   if ($item.PSIsContainer) {Assert-NoReparseTree $item.FullName}
  }
 }
+# K36: the shared Guard may only be retired after BOTH dedicated channels are absent.
+# Refuse a known archive conflict before removing the last channel; recheck under the
+# same deployment mutex after channel removal. No uninstall script or manifest is deleted
+# separately: the verified directory is moved intact, including replay history and pins.
+function Test-HomeChannelPresent([string]$Name) {
+ return ((Test-Path -LiteralPath (Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$Name))) -or [bool](Get-HomeTask ('Patchplan Home Agent - '+$Name)))
+}
+function Assert-HomeRetirementReady([string]$GuardPath) {
+ if (Test-Path -LiteralPath $GuardPath) {
+  Assert-NoReparseTree $GuardPath
+  Assert-HomeProtected $GuardPath
+  if (Test-Path -LiteralPath ($GuardPath+'.retired')) {throw 'Existing protected archive requires review; no Guard archive was overwritten.'}
+ }
+}
+function Complete-HomeRetirement([string]$GuardPath) {
+ if ((Test-HomeChannelPresent 'Windows Update') -or (Test-HomeChannelPresent 'WinGet System')) {
+  Write-Host 'Another channel is present. Shared Guard retained.'
+  return
+ }
+ if (Test-Path -LiteralPath $GuardPath) {
+  Assert-HomeRetirementReady $GuardPath
+  [IO.Directory]::Move($GuardPath,($GuardPath+'.retired'))
+  Write-Host 'Active release pins retired. Protected history retained for the next local installation.'
+ }
+}
 function Disable-IdleTask([string]$Name) {
  $task=Get-HomeTask $Name
  if ($task) {
@@ -72,6 +97,10 @@ function Disable-IdleTask([string]$Name) {
 if (-not $PSCmdlet.ShouldProcess($dir,'Remove local Patchplan agent and enrollment credentials')) {return}
 Assert-PlainPath $dir
 if (Test-Path -LiteralPath $dir) {Assert-NoReparseTree $dir;if ($machine) {Assert-HomeProtected $dir}}
+if ($machine -and $FullRemoval) {
+ $other=if ($Channel -eq 'windows-update') {'WinGet System'} else {'Windows Update'}
+ if (!(Test-HomeChannelPresent $other)) {Assert-HomeRetirementReady $installedGuard}
+}
 $script:disabledHomeTasks=@()
 $committedRemoval=$false
 $controller=$null
@@ -84,7 +113,7 @@ try {
   Assert-PlainPath (Join-Path $base 'controller.lock')
   $controller=[IO.File]::Open((Join-Path $base 'controller.lock'),'OpenOrCreate','ReadWrite','None')
   $other=if ($Channel -eq 'windows-update') {'WinGet System'} else {'Windows Update'}
-  $lastMachine=-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$other))) -and -not (Get-HomeTask ('Patchplan Home Agent - '+$other))
+  $lastMachine=-not (Test-HomeChannelPresent $other)
   if ($lastMachine) {Disable-IdleTask 'Patchplan Home Local Release Check'}
  }
  if (Test-Path -LiteralPath $dir) {
@@ -168,17 +197,8 @@ $settings=$null
 Write-Output 'Repeat for other installed channels.'
 
 if ($machine -and $FullRemoval) {
- $guard=Join-Path $env:ProgramFiles 'Patchplan Home Guard'
- $remaining=@(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -in 'Patchplan Home Agent - Windows Update','Patchplan Home Agent - WinGet System' })
- if ($remaining.Count -or (Test-Path "$env:ProgramFiles\PatchplanHomeAgent - Windows Update") -or (Test-Path "$env:ProgramFiles\PatchplanHomeAgent - WinGet System")) {
-  Write-Host 'Another channel is present. Shared Guard retained.'
- } elseif (Test-Path -LiteralPath $guard) {
-  Assert-NoReparseTree $guard
-  Assert-HomeProtected $guard
-  if (Test-Path -LiteralPath ($guard+'.retired')) {throw 'Existing protected archive requires review.'}
-  [IO.Directory]::Move($guard,($guard+'.retired'))
-  Write-Host 'Active release pins retired. Protected history retained for the next local installation.'
- }
+ try {Complete-HomeRetirement $installedGuard}
+ catch {throw ('Local channel removed, but Guard retirement did not complete. Local review required: '+$_.Exception.Message)}
 }
 
 } finally {Exit-HomeDeployment $deployment}

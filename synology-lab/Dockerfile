@@ -1,6 +1,6 @@
 # Deliberately separate, local-only derived image. NOT RELEASE APPROVED.
 # Never use this Dockerfile for release evidence or upload to a registry.
-FROM patchplan-home:3.3.0-rc4
+FROM patchplan-home:3.3.0-rc5
 USER 0:0
 LABEL org.patchplan.variant="synology-lab" org.patchplan.release-approved="false" org.patchplan.warning="SYNOLOGY LAB - NOT RELEASE APPROVED"
 COPY transform-image.mjs /tmp/patchplan-synology-transform.mjs

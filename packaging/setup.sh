@@ -72,7 +72,7 @@ fi
 if [[ $# == 1 && $1 == --full-remove ]]; then
  read -r -p 'Type FULL to remove the agent and retire its release pins: ' confirmation
  [[ $confirmation == FULL ]] || exit 1
- python3 -I "$package_dir/uninstall-linux.py" --confirm
+ python3 -I "$package_dir/uninstall-linux.py" --confirm --full
  python3 -I "$package_dir/recover-linux.py" --retire
  exit
 fi

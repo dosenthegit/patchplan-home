@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## RC5 follow-up K36
+
+The package release is now 3.2.3; server 3.3.0, runtime and Guard 3.2.0, API 1 remain unchanged. Full removal stages the exact approved Linux manifest, shares the deployment lock and preflights archive conflicts. Windows retains the shared Guard while either channel exists and preflights retirement before removing the final channel. The ISE clarification remains in the GUI and documentation. See [VERIFICATION-K36.md](VERIFICATION-K36.md). RC5 remains not release approved.
+
 ## RC4 follow-up K33–K35
 
 The package release is now 3.2.2; runtime/Guard components remain 3.2.0, server 3.3.0 and API 1. Exact root task lookup, pre-replacement normalization, clearer agent management and local interactive maintenance menus are implemented. The pinned migration fixture passed locally. Native Windows, Docker, real browser and complete acceptance tests remain outstanding. See [VERIFICATION-K33-K35.md](VERIFICATION-K33-K35.md) for the test results and required re-test. RC4 is not release approved.

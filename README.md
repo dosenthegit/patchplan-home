@@ -2,9 +2,9 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 RC4 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC5 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
-Versions: server 3.3.0, agent packages 3.2.2, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
+Versions: server 3.3.0, agent packages 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
 
 ## Server on Ubuntu with Dockhand and Synology
 
@@ -155,7 +155,7 @@ The server cannot change this choice, use Guard for an action prohibited by loca
 
 ### Hosts with the 3.2.3 agent (before 3.3.0)
 
-Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified package upgrade to 3.2.2, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
+Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified package upgrade to 3.2.3, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
 
 ### Hosts with the 3.3.0 tools
 
@@ -181,6 +181,8 @@ sudo patchplan-home-maint trust show|rotate "<rotation.json>" "<rotation.sig>"|a
 ```
 
 Windows (elevated 64-bit PowerShell):
+
+**Interactive menu:** use the Windows PowerShell 5.1 console (`powershell.exe`) or PowerShell 7 (`pwsh.exe`) in an interactive terminal. Windows PowerShell ISE (`powershell_ise.exe`) is not supported by the interactive menu.
 
 ```powershell
 $m='C:\Program Files\Patchplan Home Guard\Maint-Windows.ps1'
@@ -211,6 +213,7 @@ Use the new installation command and a new one-time code for the correct channel
 - Windows: first choose local permissions for any new installation. After package download, **RECOVER** or **CLEAN** is offered if Guard remains without an agent. RECOVER retains previous local Guard permissions and windows; confirm the displayed permission. CLEAN uses the new local choice and a new all-day maintenance window. Both retain replay markers and previous Guard identity where present. If another channel uses an older Guard, approve UPGRADE first. Both channels must be idle. An approved shared Guard upgrade may remain even if new enrollment fails.
 - Linux: choose RECOVER or CLEAN before entering permissions. With RECOVER choose the same profile as before. Manual alternatives are `bash setup.sh --recover https://home.example.se full` and `bash setup.sh --clean https://home.example.se inventory`. Choose the correct profile and follow the confirmation.
 - For uninstall, REMOVE means regular removal. FULL moves active version pins into protected history after the last channel. The manual equivalent is `bash setup.sh --full-remove` or `-FullRemoval` with Uninstall-Runner.ps1. Archived Guard data is used for integrity checking and replay protection during the next installation.
+- RC5 verifies and stages the exact installed Linux manifest before removing the runtime, and serializes removal and pin retirement against other local deployment operations. On both platforms a known conflicting retirement archive blocks full removal of the last channel before runtime removal. If an RC4 full removal removed the runtime but retained active pins, keep the protected state; use RECOVER or CLEAN with a fresh enrollment code and a verified package, or the verified package full-removal procedure after local review. Do not manually erase the trust store, pins or replay history.
 - Conflicting remnants, damaged files, unfinished jobs or a protected Restricted profile may require local investigation. Recovery following power failure during file replacement is not guaranteed. Always check last contact and reported permissions afterwards.
 - On Linux, `bash setup.sh --recover|--clean <server> <profile>`, `--resume`, `--upgrade`, `--uninstall` and `--full-remove` remain available from an extracted, verified package. `setup.sh` verifies the package first and aborts if its signature is invalid.
 
@@ -221,9 +224,9 @@ Agent management → Package downloads. Verify before extraction, either with `p
 Linux, as root (use the filename for the correct architecture):
 
 ```bash
-install -d -m 700 /root/patchplan-home-3.2.2
-unzip /root/patchplan-home-3.2.2-linux-amd64.zip -d /root/patchplan-home-3.2.2
-cd /root/patchplan-home-3.2.2
+install -d -m 700 /root/patchplan-home-3.2.3
+unzip /root/patchplan-home-3.2.3-linux-amd64.zip -d /root/patchplan-home-3.2.3
+cd /root/patchplan-home-3.2.3
 PATCHPLAN_HOME_TRUST_KEY="$RELEASE_PUBKEY" bash setup.sh https://home.example.se inventory
 systemctl status patchplan-home-agent-go.timer --no-pager
 ```

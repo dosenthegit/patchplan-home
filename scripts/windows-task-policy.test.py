@@ -46,6 +46,12 @@ def main():
     upgrade = ps['packaging/Upgrade-Windows.ps1']
     assert upgrade.index("Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)") < upgrade.index("$marker=Join-Path $base 'upgrade-transaction.json'")
     assert "$settings.Enabled=$current.Settings.Enabled" in normalize and "State -eq 'Running'" in normalize   # never enables, never touches a running task
+    uninstall = ps['packaging/Uninstall-Runner.ps1']
+    assert uninstall.index('Assert-HomeRetirementReady $installedGuard') < uninstall.index('Disable-IdleTask $taskName') < uninstall.index('Unregister-ScheduledTask -InputObject $task')
+    retire = body(uninstall, 'Complete-HomeRetirement')
+    assert "Test-HomeChannelPresent 'Windows Update'" in retire and "Test-HomeChannelPresent 'WinGet System'" in retire
+    assert retire.index('Assert-HomeRetirementReady $GuardPath') < retire.index('[IO.Directory]::Move')
+    assert uninstall.index('Send-HomeUninstallReceipt $settings $Channel') < uninstall.index('Complete-HomeRetirement $installedGuard')
     # Upgrade, repair, rollback and uninstall refuse while a mutation may run; nothing waits with a kill.
     assert "'executor.lock'" in ps['packaging/Uninstall-Runner.ps1'] and 'An installation step may still be running' in ps['packaging/Uninstall-Runner.ps1']
     assert 'executor.lock' in body(deploy, 'Get-HomeRecoveryPlan')

@@ -23,6 +23,10 @@
 | Native Windows tests / PSScriptAnalyzer, actual Docker final image smoke, real browser interaction | NOT RUN locally; GitHub CI and host testing required |
 | Strict server security boundary, agent executors, Guard runtime sources | Unchanged relative to RC3 |
 
+## Practical menu observations
+
+The operator reported that the RC3-to-RC4 Ubuntu agent upgrade and menu worked. On Windows, the package 3.2.2 menu opened successfully in both the Windows PowerShell 5.1 console and the PowerShell 7 console. The ISE host was rejected by the existing interactive-terminal check. This is expected: ISE is not supported by the interactive menu. The GUI and README now explicitly specify the supported consoles. These observations do not constitute full native acceptance or release approval.
+
 ## Required RC4 re-test
 
 1. Merge/push the complete source tree to main (do not replace sanitized Git history). Confirm every mandatory CI job, including migration and both PowerShell editions. The new native scheduler test must pass in both.

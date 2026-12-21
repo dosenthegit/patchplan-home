@@ -7,7 +7,8 @@ case "${1:-}" in
   ci) image=patchplan-home:ci-signed; metadata=signed-test-image-metadata.json ;;
   rc3) image=patchplan-home:3.3.0-rc3; metadata=rc3-image-metadata.json ;;
   rc4) image=patchplan-home:3.3.0-rc4; metadata=rc4-image-metadata.json ;;
-  *) echo 'Usage: build-lab-image.sh ci|rc3|rc4' >&2; exit 2 ;;
+  rc5) image=patchplan-home:3.3.0-rc5; metadata=rc5-image-metadata.json ;;
+  *) echo 'Usage: build-lab-image.sh ci|rc3|rc4|rc5' >&2; exit 2 ;;
 esac
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
 test ! -e release-packages

@@ -4,6 +4,10 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## RC5 update
+
+See [K36 verification](VERIFICATION-K36.md) for reproduction of the RC4 defect, fixed isolated Linux CLI/menu tests, migration and the new mandatory Windows full-removal fixture in both PowerShell editions. Native Windows full removal and strict final-image testing remain required.
+
 ## RC4 update
 
 See [RC4 verification and required re-test](VERIFICATION-K33-K35.md). The K33 native scheduler fixture is mandatory in both PowerShell editions. The K34 renderer and K35 interactive adapter have local regression tests; full native/browser acceptance remains pending.

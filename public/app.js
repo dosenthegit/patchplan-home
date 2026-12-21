@@ -1132,7 +1132,7 @@ function agentMaintenanceGuide(channel='linux'){
   const block=(title,desc,cmd)=>'<section class="agent-operation"><h3>'+title+'</h3><p>'+desc+'</p><pre class="runner-token">'+esc(cmd)+'</pre></section>';
   readOnlyDialog('Local maintenance','Run on the host as '+(linux?'root':'administrator in elevated 64-bit PowerShell')+'.',
     agentGuideTabs('agent-maintenance',channel)+
-    block('Interactive menu','Available from agent package 3.2.2. Older installations use the individual commands below.',menu)+
+    block('Interactive menu','Available from agent package 3.2.2. Older installations use the individual commands below.'+(linux?'':' Use an elevated interactive 64-bit Windows PowerShell console (powershell.exe) or PowerShell 7 (pwsh.exe). Windows PowerShell ISE is not supported by the interactive menu.'),menu)+
     block('Status and diagnosis','Inspect local release, credential-independent maintenance checks and holds.',command(linux?'status':'Status'))+
     block('Repair','Offline: verify and restore the existing deployment without changing permissions.',command(linux?'repair':'Repair'))+
     block('Upgrade','Verify a signed package against the local trust store and confirm locally. '+(linux?'':'Updates both installed Windows channels because they share the Guard.'),command(linux?'upgrade':'Upgrade',linux?'--download':'-Download'))+

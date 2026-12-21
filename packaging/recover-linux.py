@@ -17,7 +17,7 @@ def main(mode,*args):
     require(os.geteuid()==0 and mode in ('--recover','--clean','--retire'),'Invalid recovery operation')
     c,s,b,e=map(locate,(C,S,B,E))
     for path in (c,s):protected(path,directory=True,private=True)
-    for path in (c/'runner.json',c/'native.json',s/'pending.json',s/'go-migration.pending',R.parent,
+    for path in (c/'runner.json',c/'native.json',s/'pending.json',s/'go-migration.pending',s/'upgrade.json',R.parent,
                  Path('/etc/systemd/system/patchplan-home-agent-go.timer'),Path('/etc/systemd/system/patchplan-home-agent-go.service'),
                  Path('/etc/init.d/patchplan-home-agent-go'),Path('/usr/local/lib/patchplan-home-trust')):
         require(not exists(path),'Active or incomplete deployment: '+str(path))

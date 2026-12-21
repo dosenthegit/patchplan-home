@@ -51,3 +51,14 @@ test('per-host channel and role separation; unsigned images do not offer install
   assert.doesNotMatch(unsigned.run("agentInstallationGuide('linux')").body,/linux launcher/);
   assert.doesNotMatch(unsigned.run('agentDownloadsGuide()').body,/\/api\/home-packages/);
 });
+
+test('interactive menu guidance identifies supported Windows consoles and excludes ISE',()=>{
+  const {run}=fixture();
+  for (const channel of ['windows-update','winget']) {
+    const local=run("agentMaintenanceGuide('"+channel+"')").body;
+    assert.match(local,/powershell\.exe/);
+    assert.match(local,/pwsh\.exe/);
+    assert.match(local,/Windows PowerShell ISE is not supported by the interactive menu/);
+  }
+  assert.doesNotMatch(run("agentMaintenanceGuide('linux')").body,/Windows PowerShell ISE/);
+});

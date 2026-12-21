@@ -36,6 +36,15 @@ with patch.dict(g, {'installed': lambda: {'version':'3.2.2'}, 'verify_bundle': l
         assert invoke.call_count == 1
         assert invoke.call_args.args[0] == ['/usr/local/sbin/patchplan-home-maint', 'uninstall']
         assert 'shell' not in invoke.call_args.kwargs
+    # Failed removal must not report a successful exit from the menu.
+    with patch('sys.stdin.isatty', return_value=True), patch('sys.stdout.isatty', return_value=True), patch('builtins.input', side_effect=['9']), patch('subprocess.run', return_value=SimpleNamespace(returncode=1)) as invoke:
+        try:
+            tool['cmd_menu'](SimpleNamespace(confirm=None))
+        except SystemExit as exc:
+            assert exc.code == 1
+        else:
+            raise AssertionError('Failed full removal returned success')
+        assert invoke.call_args.args[0] == ['/usr/local/sbin/patchplan-home-maint', 'uninstall', '--full']
 windows = (ROOT / 'packaging/Maint-Windows.ps1').read_text().split('function Invoke-Menu {',1)[1].split('switch ($Operation)',1)[0]
 assert '[Console]::IsInputRedirected' in windows and '$Confirm' in windows
 assert '$params.Confirm' not in windows and 'Invoke-Expression' not in windows

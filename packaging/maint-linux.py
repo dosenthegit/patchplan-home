@@ -21,6 +21,7 @@ never establish trust, raise local permissions or change trusted keys.
 """
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -42,6 +43,7 @@ CONFIG = Path('/etc/patchplan-home-agent')
 STATE = Path('/var/lib/patchplan-home-agent')
 WORK = Path('/var/lib/patchplan-home-maint')
 GUARD = Path('/usr/local/libexec/patchplan-home-guard')
+SETUP_LOCK = Path('/run/patchplan-home-setup.lock')
 RUNTIME = Path('/usr/local/lib/patchplan-home-agent-go/patchplan-agent')
 BUNDLE = ('maint-linux.py', 'release_verify.py', 'trust-linux.py', 'configure-guard-linux.py',
           'uninstall-linux.py', 'recover-linux.py', 'upgrade-linux.py')
@@ -88,8 +90,8 @@ def target():
     return 'linux-' + arch
 
 
-def installed():
-    """The installed, locally approved manifest. Purely local."""
+def installed_manifest():
+    """Return the locally approved manifest and its exact original bytes."""
     protected(CONFIG, directory=True, private=True)
     raw = read(CONFIG / 'manifest.json', 65536, private=True)
     approval = json.loads(read(CONFIG / 'approval.json', 8192, private=True))
@@ -97,7 +99,27 @@ def installed():
     require(sha(raw) == approval.get('ManifestSHA256') and manifest.get('schema') == 'patchplan-release-v1' and
             manifest.get('profile') == 'home' and manifest.get('target') == target() and
             manifest.get('version') == approval.get('Version'), 'Installed manifest approval mismatch; local review required')
-    return manifest
+    return manifest, raw
+
+
+def installed():
+    return installed_manifest()[0]
+
+
+@contextlib.contextmanager
+def deployment_lock():
+    """Share the setup.sh lock for the entire local deployment transaction."""
+    protected(SETUP_LOCK.parent, directory=True)
+    fd = os.open(SETUP_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, 'r+b') as handle:
+        info = os.fstat(handle.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                'Unsafe Home setup lock')
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise MaintError('Another Home setup is running.') from None
+        yield handle.fileno()
 
 
 def verify_bundle(manifest):
@@ -115,17 +137,26 @@ def private_copy(manifest, stack):
     protected(WORK, directory=True, private=True)
     tmp = Path(tempfile.mkdtemp(prefix='bundle-', dir=WORK))
     stack.callback(shutil.rmtree, tmp, True)
-    for name in BUNDLE:
-        data = read(MAINT / name)
-        require(sha(data) == manifest['files'].get(name), 'Maintenance file changed: ' + name)
+    # recover-linux.py requires the original manifest bytes, not reconstructed JSON.
+    # Re-check the installed approval before copying any file. The staging directory
+    # contains neither the agent credential nor any private signing material.
+    current, raw = installed_manifest()
+    require(current == manifest, 'Installed manifest changed; local review required')
+    def copy_bytes(name, data):
         fd = os.open(tmp / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'wb') as f:
             f.write(data)
+    copy_bytes('manifest.json', raw)
+    for name in BUNDLE:
+        data = read(MAINT / name)
+        require(sha(data) == manifest['files'].get(name), 'Maintenance file changed: ' + name)
+        copy_bytes(name, data)
     return tmp
 
 
-def py(script, *args, stdin=None):
-    return subprocess.run([sys.executable, '-I', str(script), *args], env=ENV, cwd='/', input=stdin, text=True).returncode
+def py(script, *args, stdin=None, lock_fd=None):
+    return subprocess.run([sys.executable, '-I', str(script), *args], env=ENV, cwd='/', input=stdin, text=True,
+                          pass_fds=() if lock_fd is None else (lock_fd,)).returncode
 
 
 CONFIRMATION = None  # --confirm WORD: the same explicit local consent, for non-interactive root use
@@ -184,18 +215,19 @@ def cmd_status(_):
 
 def cmd_repair(_):
     """Offline: re-verify installed files and policy, then reactivate. Never downloads."""
-    cfg = init_system()
-    if os.path.lexists(STATE / 'upgrade.json'):
-        # H-11: an upgrade was interrupted. Restore its flushed backup before anything else.
-        with contextlib.ExitStack() as stack:
-            copy = private_copy_unverified(stack)
-            require(py(copy / 'upgrade-linux.py', '--recover') == 0, 'The interrupted upgrade could not be rolled back; see the message above.')
-    manifest = installed()
-    verify_bundle(manifest)
-    require(py(MAINT / 'configure-guard-linux.py', '--resume') == 0,
-            'Repair stopped at local verification. Credentials, policy, journal and hold were left unchanged.')
-    activate(cfg)
-    print('Home repair completed offline. Verify the next contact in Patchplan.')
+    with deployment_lock() as lock_fd:
+        cfg = init_system()
+        if os.path.lexists(STATE / 'upgrade.json'):
+            # H-11: an upgrade was interrupted. Restore its flushed backup before anything else.
+            with contextlib.ExitStack() as stack:
+                copy = private_copy_unverified(stack)
+                require(py(copy / 'upgrade-linux.py', '--recover', lock_fd=lock_fd) == 0, 'The interrupted upgrade could not be rolled back; see the message above.')
+        manifest = installed()
+        verify_bundle(manifest)
+        require(py(MAINT / 'configure-guard-linux.py', '--resume', lock_fd=lock_fd) == 0,
+                'Repair stopped at local verification. Credentials, policy, journal and hold were left unchanged.')
+        activate(cfg)
+        print('Home repair completed offline. Verify the next contact in Patchplan.')
 
 
 def private_copy_unverified(stack):
@@ -216,30 +248,35 @@ def private_copy_unverified(stack):
 
 def cmd_rollback(_):
     """Offline: restore the previous release that the last upgrade kept, after verifying it."""
-    no_interrupted_upgrade()
-    manifest = installed()
-    verify_bundle(manifest)
-    confirm('Type ROLLBACK to restore the previous locally verified release: ', 'ROLLBACK')
-    with contextlib.ExitStack() as stack:
-        copy = private_copy(manifest, stack)
-        require(py(copy / 'upgrade-linux.py', '--rollback') == 0, 'Rollback stopped; see the message above.')
-    activate(init_system())
-    print('Rollback completed. Verify the next contact in Patchplan.')
+    with deployment_lock() as lock_fd:
+        no_interrupted_upgrade()
+        manifest = installed()
+        verify_bundle(manifest)
+        confirm('Type ROLLBACK to restore the previous locally verified release: ', 'ROLLBACK')
+        with contextlib.ExitStack() as stack:
+            copy = private_copy(manifest, stack)
+            require(py(copy / 'upgrade-linux.py', '--rollback', lock_fd=lock_fd) == 0, 'Rollback stopped; see the message above.')
+        activate(init_system())
+        print('Rollback completed. Verify the next contact in Patchplan.')
 
 
 def cmd_uninstall(args):
     """Offline removal from a verified private copy of the installed tools."""
-    manifest = installed()
-    verify_bundle(manifest)
-    if args.full:
-        confirm('Type FULL to remove the agent and retire its release pins: ', 'FULL')
-    else:
-        confirm('Type REMOVE to remove the agent runtime and its credentials: ', 'REMOVE')
-    with contextlib.ExitStack() as stack:
-        copy = private_copy(manifest, stack)
-        require(py(copy / 'uninstall-linux.py', '--confirm') == 0, 'Removal stopped; see the message above.')
+    with deployment_lock() as lock_fd:
+        no_interrupted_upgrade()
+        manifest = installed()
+        verify_bundle(manifest)
         if args.full:
-            require(py(copy / 'recover-linux.py', '--retire') == 0, 'Runtime removed but pins were not retired; see the message above.')
+            confirm('Type FULL to remove the agent and retire its release pins: ', 'FULL')
+        else:
+            confirm('Type REMOVE to remove the agent runtime and its credentials: ', 'REMOVE')
+        with contextlib.ExitStack() as stack:
+            copy = private_copy(manifest, stack)
+            removal_args = ('--confirm', '--full') if args.full else ('--confirm',)
+            require(py(copy / 'uninstall-linux.py', *removal_args, lock_fd=lock_fd) == 0, 'Removal stopped; see the message above.')
+            if args.full:
+                require(py(copy / 'recover-linux.py', '--retire', lock_fd=lock_fd) == 0,
+                        'Runtime removed but pins were not retired; use Full removal from a matching verified package after local review.')
     print('Home agent removed locally. In Patchplan confirm the removal or retire the host.')
 
 
@@ -430,6 +467,8 @@ def cmd_menu(args):
             print('Operation did not complete (exit %d). See local output above.' % result.returncode)
         if command[0] in MENU_MUTATIONS:
             print('Open the menu again if the agent remains installed.')
+            if result.returncode:
+                raise SystemExit(result.returncode)
             return
 
 

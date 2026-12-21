@@ -143,4 +143,4 @@ python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" -
   --evidence evidence --evidence-pubkey "$ACCEPTANCE_PUBKEY" --git-commit "$RELEASE_COMMIT"
 ```
 
-Expected result: `RELEASE GATE: PASS for release 3.2.2` with `approved server image: <repo>@sha256:…` only when every item in `release/acceptance-requirements.json` has signed PASS evidence. Every FAIL line from the gate is an outstanding blocker. Never approve a release by lowering requirements, deleting test cases or fabricating evidence of unexecuted tests.
+Expected result: `RELEASE GATE: PASS for release 3.2.3` with `approved server image: <repo>@sha256:…` only when every item in `release/acceptance-requirements.json` has signed PASS evidence. Every FAIL line from the gate is an outstanding blocker. Never approve a release by lowering requirements, deleting test cases or fabricating evidence of unexecuted tests.

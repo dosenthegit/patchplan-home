@@ -5,6 +5,11 @@ Enrollment, the Go binary, Guard executable and service manager are fixtures.
 No host services or credentials are touched.
 """
 import hashlib
+import errno
+import fcntl
+import pty
+import select
+import time
 import json
 import os
 from pathlib import Path
@@ -451,6 +456,108 @@ U['RUNTIME'].write_bytes(b'half-written')
     assert not (state/'pending.json').exists() and len(list(state.glob('retained-*-pending.json')))==1
     assert (guard/'linux.json').exists() and (root/'etc/patchplan-home-release-trust/release-keys.json').exists()
     print('PASS: offline uninstall refuses during a possible mutation, retains idle job evidence, keeps Guard and trust store')
+
+    # K36: the local tool deletes itself before retiring the exact installed pins.
+    # Reinstall the same signed package from a verified protected fixture directory.
+    stage=root/'root/next-package';stage.mkdir(mode=0o700)
+    with zipfile.ZipFile(root/'root/next.zip') as archive:
+        for name in archive.namelist():write(root,'root/next-package/'+name,archive.read(name))
+    def enroll(mode,profile):
+        data=mode+' '+profile+'\n'+('home-'+'a'*64)+'\n'
+        r=subprocess.run(['/usr/sbin/chroot',str(root),'/bin/bash','/root/next-package/setup.sh',
+                          mode,'https://home.test',profile],input=data,text=True,capture_output=True,timeout=60,
+                         env=dict(os.environ,LC_ALL='C',PATCHPLAN_HOME_TRUST_KEY=owner['PATCHPLAN_RELEASE_PUBKEY']))
+        assert r.returncode==0 and 'Home setup completed' in r.stdout,r.stdout+r.stderr
+    enroll('--clean','full')
+    (guard/'linux/used-k36').mkdir()
+    guard_exe=root/'usr/local/libexec/patchplan-home-guard'
+    trust=root/'etc/patchplan-home-release-trust/release-keys.json'
+    lock=root/'run/patchplan-home-setup.lock'
+    original={p:p.read_bytes() for p in (config/'manifest.json',config/'approval.json',guard/'linux.json',trust,guard_exe)}
+    assert 'does not match' in maint('--confirm','REMOVE','uninstall','--full',ok=False)
+    assert (config/'runner.json').exists()
+    conflict=guard.with_name(guard.name+'.retired')
+    conflict.mkdir(mode=0o700)
+    assert 'Conflicting Home recovery paths' in maint('--confirm','FULL','uninstall','--full',ok=False)
+    assert (config/'runner.json').exists()
+    direct=subprocess.run(['/usr/sbin/chroot',str(root),'/bin/bash','/root/next-package/setup.sh','--full-remove'],
+                          input='FULL\n',text=True,capture_output=True,timeout=60,env=dict(os.environ,LC_ALL='C'))
+    assert direct.returncode!=0 and 'Conflicting Home recovery paths' in direct.stderr,direct.stdout+direct.stderr
+    assert (config/'runner.json').exists()
+    conflict.rmdir()
+    write(root,'var/lib/patchplan-home-agent/upgrade.json','{}')
+    assert 'needs local recovery first' in maint('--confirm','FULL','uninstall','--full',ok=False)
+    assert (config/'runner.json').exists()
+    (state/'upgrade.json').unlink()
+    raw_manifest=(config/'manifest.json').read_bytes()
+    (config/'manifest.json').write_bytes(raw_manifest+b' ')
+    assert 'approval mismatch' in maint('--confirm','FULL','uninstall','--full',ok=False)
+    assert (config/'runner.json').exists()
+    (config/'manifest.json').write_bytes(raw_manifest)
+    def verify_retirement():
+        for path in (config,state,guard,guard_exe):
+            retired=path.with_name(path.name+'.retired')
+            assert not path.exists() and retired.exists(),path
+        for path in (config/'manifest.json',config/'approval.json',guard/'linux.json'):
+            parent=path.parent
+            assert (parent.with_name(parent.name+'.retired')/path.name).read_bytes()==original[path]
+        assert guard_exe.with_name(guard_exe.name+'.retired').read_bytes()==original[guard_exe]
+        assert trust.read_bytes()==original[trust]
+        assert not (config.with_name(config.name+'.retired')/'runner.json').exists()
+        assert (guard.with_name(guard.name+'.retired')/'linux/used-k36').is_dir()
+        assert not maintdir.exists() and not (root/'usr/local/sbin/patchplan-home-maint').exists()
+        assert not (root/'etc/systemd/system/patchplan-home-agent-go.timer').exists()
+        assert not any((root/'var/lib/patchplan-home-maint').glob('bundle-*'))
+    # The previously untested CLI path must complete, not merely remove the runtime.
+    out=maint('--confirm','FULL','uninstall','--full')
+    assert 'Active Home pins retired' in out and 'Home agent removed locally' in out
+    verify_retirement()
+    print('PASS: K36 local full removal via CLI retires exact pins and preserves protected history')
+    # Serialise with the same setup lock before any removal. Refusal must be non-destructive.
+    enroll('--recover','full')
+    assert (guard/'linux/used-k36').is_dir()
+    assert json.loads((config/'runner.json').read_bytes())['allowPatchAll']
+    with lock.open('r+b') as handle:
+        fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        assert 'Another Home setup' in maint('--confirm','FULL','uninstall','--full',ok=False)
+        assert 'Another Home setup' in maint('repair',ok=False)
+        assert 'Another Home setup' in maint('--confirm','ROLLBACK','rollback',ok=False)
+        assert (config/'runner.json').exists() and (root/'usr/local/sbin/patchplan-home-maint').exists()
+    # Actual interactive menu with a pseudo-terminal; respond only after each prompt.
+    # It runs the same installed wrapper and its child process; not a mocked dispatch.
+    master,slave=pty.openpty()
+    process=subprocess.Popen(['/usr/sbin/chroot',str(root),'/usr/local/sbin/patchplan-home-maint','menu'],
+                             stdin=slave,stdout=slave,stderr=slave,
+                             env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},close_fds=True)
+    os.close(slave)
+    output=bytearray(); sent=0; deadline=time.monotonic()+90
+    prompts=[(b'Select: ',b'9\n'),(b'Type FULL to remove the agent and retire its release pins: ',b'FULL\n')]
+    try:
+        while time.monotonic()<deadline:
+            ready,_,_=select.select([master],[],[],0.5)
+            if ready:
+                try:chunk=os.read(master,65536)
+                except OSError as exc:
+                    if exc.errno==errno.EIO:break
+                    raise
+                if not chunk:break
+                output.extend(chunk)
+                if sent<len(prompts) and prompts[sent][0] in output:
+                    os.write(master,prompts[sent][1]);sent+=1
+            elif process.poll() is not None:break
+        assert sent==2 and process.wait(timeout=5)==0,output.decode(errors='replace')
+    finally:
+        if process.poll() is None:process.kill();process.wait()
+        os.close(master)
+    assert b'Active Home pins retired' in output and b'Home agent removed locally' in output,output.decode(errors='replace')
+    assert b'Operation did not complete' not in output
+    verify_retirement()
+    enroll('--clean','inventory')
+    settings=json.loads((config/'runner.json').read_bytes())
+    assert settings['profile']=='inventory' and not any(settings[k] for k in ('allowPatch','allowPatchAll','allowReboot'))
+    assert (guard.with_name(guard.name+'.retired')/'linux/used-k36').is_dir()
+    assert trust.read_bytes()==original[trust]
+    print('PASS: K36 actual menu full removal, setup lock, recover and clean inventory re-enrollment')
 
 if __name__=='__main__':
     if os.geteuid()!=0:
