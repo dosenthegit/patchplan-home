@@ -1,0 +1,42 @@
+name: K37.8 existing candidate review
+on:
+  push:
+    branches: [review/k37-8]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+  attestations: read
+jobs:
+  review:
+    if: github.repository == 'dosenthegit/patchplan-home' && github.ref == 'refs/heads/review/k37-8'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Run archive regressions
+        run: |
+          python3 -I scripts/security-hardening.test.py
+          python3 -I scripts/review-k3771.test.py
+      - name: Install registry reader
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Verify attestation and inspect stopped image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python3 -I scripts/review-k3771.py
+      - name: Save bounded diagnostic
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: k378-existing-candidate-review
+          path: ${{ runner.temp }}/k378-review.json
+          retention-days: 7
+          if-no-files-found: warn
