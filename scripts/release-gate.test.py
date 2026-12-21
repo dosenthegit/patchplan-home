@@ -243,21 +243,27 @@ def dockerfile_tests():
     bad(f'# syntax = docker/dockerfile:1\nFROM node:26{d64}\n', 'frontend not pinned')
     ok(f'# syntax=docker/dockerfile:1.10@sha256:{"b"*64}\n# check=error=true\nFROM node:26{d64}\n')
     bad('# release-gate: arg BROKEN\nFROM node:26' + d64 + '\n', 'unreadable release-gate annotation')
-    f, ext = check((ROOT / 'Dockerfile').read_text())
-    assert f and all('not pinned by a full sha256 digest' in x for x in f), f  # BLOCKED: registry access needed for real digests
-    assert 'node:26-bookworm-slim' in ext
+    # K37: all four external image references are now pinned to the digests
+    # actually resolved by the green RC5 build. Unpin the real Dockerfile in a
+    # negative fixture to retain the previous fail-closed regression coverage.
+    real = (ROOT / 'Dockerfile').read_text()
+    f, ext = check(real)
+    assert not f and len(ext) == 4 and all('@sha256:' in x for x in ext), f
+    assert any(x.startswith('node:26-bookworm-slim@sha256:') for x in ext)
+    unpinned = re.sub(r'@sha256:[a-f0-9]{64}(?=\s|$)', '', real)
+    f, _ = check(unpinned)
+    assert f and all('not pinned by a full sha256 digest' in x for x in f), f
     print('PASS: Dockerfile digest pinning (K-03): length, characters, algorithm, false stages, ARG resolution and override allowlist, '
           'scratch, --platform, stage index, COPY --from, RUN --mount, # syntax, ADD URL, ONBUILD; K-12: tabs, mixed whitespace, case, '
           'continuations with comments, JSON forms, unknown flags and instructions, heredocs, escape directive, unsupported variables, '
-          'local ARG, wrong stage references; repository Dockerfile still unpinned (BLOCKED)')
+          'local ARG, wrong stage references; repository Dockerfile pinned; removing the pins is rejected')
 
 
 def fixture_repo(work, dockerfile_text):
     """A throwaway git repository with the gate, its inputs and a digest-pinned fixture Dockerfile.
 
-    The positive CLI path needs a clean checkout whose Dockerfile is committed and pinned; the
-    repository's own Dockerfile is not pinned yet (no registry access, BLOCKED). The gate code is
-    the code under test, copied unchanged."""
+    The positive CLI path uses a disposable clean checkout and synthetic signatures,
+    never the production keys or evidence. The gate code is copied unchanged."""
     repo = Path(tempfile.mkdtemp(dir=work, prefix='repo-'))
     for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'release/acceptance-requirements.json'):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)

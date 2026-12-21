@@ -1,0 +1,79 @@
+name: K37 production release (full gate required)
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful CI run ID for this exact main commit
+        required: true
+        type: string
+      candidate_index:
+        description: Exact sha256 index digest from the private candidate build
+        required: true
+        type: string
+      evidence_artifact_id:
+        description: Private evidence artifact ID (all signed native evidence)
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+  packages: write
+  attestations: read
+concurrency:
+  group: patchplan-home-production
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    environment: production-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
+      ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
+      LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
+      GH_TOKEN: ${{ github.token }}
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
+      CANDIDATE_INDEX: ${{ inputs.candidate_index }}
+      EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence_artifact_id }}
+      DOCKER_CONFIG: ${{ runner.temp }}/patchplan-k37-publish-docker
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Require exact CI attestation and private staging registry
+        run: |
+          set -euo pipefail
+          python3 -I scripts/production-pipeline.py preflight
+          python3 -I scripts/production-pipeline.py private-candidate
+          umask 077
+          mkdir "$RUNNER_TEMP/patchplan-k37-publish" "$DOCKER_CONFIG"
+          python3 -I scripts/production-pipeline.py verify-ci "$CI_RUN_ID" "$RUNNER_TEMP/patchplan-k37-publish/ci"
+      - name: Download signed acceptance evidence from a separate private repository
+        env:
+          GH_TOKEN: ${{ secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN }}
+          EVIDENCE_REPO: ${{ secrets.PATCHPLAN_PRIVATE_EVIDENCE_REPO }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN"
+          work="$RUNNER_TEMP/patchplan-k37-publish"
+          python3 -I scripts/production-pipeline.py private-evidence "$EVIDENCE_REPO" "$EVIDENCE_ARTIFACT_ID" "$work/evidence.zip" "$work/evidence"
+      - name: Install digest-preserving registry copy tool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Verify the full release gate and publish only the approved digest
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          bash scripts/production-publish.sh
+      - name: Remove private evidence and registry credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/patchplan-k37-publish" "$DOCKER_CONFIG"

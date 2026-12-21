@@ -1,6 +1,6 @@
 # Patchplan Home – release acceptance and evidence (K-01, K-03, K-06, K-12, K-13)
 
-Applies only to Patchplan Home Edition. This document describes what `scripts/release-gate.py` requires before approving a release and how evidence is produced and verified. **3.3.0 is still NOT RELEASE-APPROVED.** Native evidence, Docker build, digest pinning and signing with the owner's key remain outstanding; the gate rejects the release.
+Applies only to Patchplan Home Edition. This document describes what `scripts/release-gate.py` requires before approving a release and how evidence is produced and verified. **3.3.0 is still NOT RELEASE-APPROVED.** K37 pins the Dockerfile and adds a protected GitHub production workflow. Actual production signing, digest-bound build/scan and signed native evidence remain outstanding. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md). The full gate below remains mandatory and unchanged.
 
 ## 1. Two gate levels
 

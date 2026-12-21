@@ -31,7 +31,7 @@ jobs:
       - name: Python suites
         run: |
           set -e
-          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu docker-build-sim; do python3 -I scripts/$t.test.py; done
+          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu docker-build-sim production-pipeline; do python3 -I scripts/$t.test.py; done
           python3 -I scripts/check-shared-sources.py
           python3 -I scripts/check-git-files.py
           python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1

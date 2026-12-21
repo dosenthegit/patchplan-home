@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""K37: build/evidence orchestration. Acceptance authority stays in release-gate.py."""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import stat
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+G = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
+V = G['load_verifier']()
+REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
+DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
+COMMIT = re.compile(r'[a-f0-9]{40}')
+REPO = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*')
+NUMBER = re.compile(r'[1-9][0-9]{0,19}')
+MAX_EVIDENCE = 512 * 1024 * 1024
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def cmd(*args, capture=False, **kwargs):
+    if capture:
+        kwargs['stdout'] = subprocess.PIPE
+    return subprocess.run(list(map(str, args)), check=True, **kwargs)
+
+
+def output(*args):
+    return cmd(*args, capture=True).stdout
+
+
+def api(endpoint):
+    return json.loads(output('gh', 'api', endpoint))
+
+
+def keys():
+    # All public roots are independently configured, not derived from candidate material.
+    vals = [os.environ.get(name, '') for name in
+            ('PRODUCTION_PUBKEY', 'ACCEPTANCE_PUBKEY', 'LAB_PUBKEY')]
+    parsed = [V['parse_public_key'](v) for v in vals]
+    require(len(set(parsed)) == 3, 'Production, acceptance and lab keys must be distinct')
+    require(all(v == v.strip() for v in vals), 'Public keys must have no whitespace')
+    return vals
+
+
+def checkout():
+    repo, commit = os.environ.get('GITHUB_REPOSITORY', ''), os.environ.get('GITHUB_SHA', '')
+    require(REPO.fullmatch(repo) and COMMIT.fullmatch(commit), 'Invalid release repository or commit')
+    require(os.environ.get('GITHUB_REF') == 'refs/heads/main', 'Production workflows run only on main')
+    require(Path.cwd().resolve() == ROOT, 'Run from the repository root')
+    require(output('git', 'rev-parse', 'HEAD').decode().strip() == commit, 'Wrong checkout')
+    require(not output('git', 'status', '--porcelain', '--untracked-files=all'), 'Modified source checkout')
+    fails, _ = G['check_dockerfile']((ROOT / 'Dockerfile').read_text())
+    require(not fails, 'Unpinned or invalid Dockerfile: ' + '; '.join(fails))
+    keys()
+    return repo, commit
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def ci_check(doc, repo, commit, run_id):
+    require(doc.get('commit') == commit and doc.get('run') == f'https://github.com/{repo}/actions/runs/{run_id}',
+            'CI result is for another commit or run')
+    require(doc.get('jobs') == {'linux': 'PASS', 'windows': 'PASS', 'migration-323': 'PASS'},
+            'CI result does not cover every mandatory job')
+    baseline = json.loads((ROOT / 'release/baseline-3.2.3.json').read_text())
+    m = doc.get('migration', {})
+    require(m.get('result') == 'PASS' and m.get('commit') == commit and
+            m.get('baselineSha256') == baseline['sha256'] and m.get('exitCode') == 0,
+            'Pinned migration evidence failed or differs')
+
+
+def verify_ci(run_id, destination):
+    repo, commit = checkout()
+    require(NUMBER.fullmatch(run_id), 'CI run ID must be numeric')
+    run = api(f'repos/{repo}/actions/runs/{run_id}')
+    require(run.get('head_sha') == commit and run.get('head_branch') == 'main' and
+            run.get('path') == '.github/workflows/ci.yml' and run.get('event') in ('push', 'workflow_dispatch') and
+            run.get('status') == 'completed' and run.get('conclusion') == 'success' and
+            (run.get('head_repository') or {}).get('full_name', '').lower() == repo.lower(),
+            'No successful trusted CI for the exact release commit')
+    destination.mkdir(parents=True, exist_ok=False)
+    cmd('gh', 'run', 'download', run_id, '--repo', repo, '--name', 'ci-results', '--dir', destination)
+    file = destination / 'ci-results.json'
+    ci_check(json.loads(file.read_text()), repo, commit, run_id)
+    # Verify a real GitHub attestation, not merely a hash of an uploaded bundle.
+    with (destination / 'ci-verification.json').open('wb') as out:
+        cmd('gh', 'attestation', 'verify', file, '--repo', repo,
+            '--signer-workflow', repo + '/.github/workflows/ci.yml',
+            '--source-digest', commit, '--source-ref', 'refs/heads/main',
+            '--deny-self-hosted-runners', '--format', 'json', stdout=out)
+    print('PASS: exact main commit, all CI jobs, pinned migration, verified CI attestation')
+
+
+def package_endpoint(candidate):
+    repo, _ = checkout()
+    owner, name = repo.lower().split('/')
+    account = api('repos/' + repo)['owner']
+    require(account['login'].lower() == owner and account['type'] in ('User', 'Organization'),
+            'Unexpected repository owner')
+    namespace = 'orgs' if account['type'] == 'Organization' else 'users'
+    name += '-candidate' if candidate else ''
+    return f'{namespace}/{owner}/packages/container/{name}'
+
+
+def private_candidate():
+    p = api(package_endpoint(True))
+    require(p.get('visibility') == 'private', 'Candidate GHCR package must already exist and be private')
+    print('PASS: private candidate registry confirmed')
+
+
+def raw_manifest(ref, digest):
+    require(DIGEST.fullmatch(digest), 'Invalid manifest digest')
+    raw = output('docker', 'buildx', 'imagetools', 'inspect', '--raw', ref)
+    # Some CLI versions add one trailing newline. Accept only the bytes matching the
+    # already-known registry digest, never invent a digest or reserialize the JSON.
+    if 'sha256:' + sha(raw) != digest and raw.endswith(b'\n'):
+        raw = raw[:-1]
+    require('sha256:' + sha(raw) == digest, 'Registry manifest bytes differ from expected digest')
+    return raw
+
+
+def select_manifest(raw):
+    doc = json.loads(raw)
+    if doc.get('mediaType') in G['MANIFEST_TYPES']:
+        return None
+    require(doc.get('mediaType') in G['INDEX_TYPES'], 'Unknown image media type')
+    choices = [m for m in doc.get('manifests', []) if m.get('platform', {}).get('os') == 'linux'
+               and m.get('platform', {}).get('architecture') == 'amd64']
+    require(len(choices) == 1 and DIGEST.fullmatch(choices[0].get('digest', '')),
+            'Expected exactly one linux/amd64 image manifest')
+    return choices[0]['digest']
+
+
+def candidate_manifest(directory):
+    repo, commit = checkout()
+    ref = 'ghcr.io/' + repo.lower() + '-candidate'
+    meta = json.loads((directory / 'build/server-image.metadata.json').read_text())
+    index = meta.get('containerimage.digest', '')
+    require(DIGEST.fullmatch(index), 'Buildx did not record an output digest')
+    top = raw_manifest(ref + '@' + index, index)
+    sub = select_manifest(top)
+    require(sub is not None, 'Expected OCI index with BuildKit provenance')
+    raw = raw_manifest(ref + '@' + sub, sub)
+    config = json.loads(raw).get('config', {}).get('digest')
+    require(DIGEST.fullmatch(config or '') and meta.get('containerimage.config.digest') == config,
+            'Build metadata and image config digest differ')
+    (directory / 'image').mkdir(exist_ok=True)
+    (directory / 'image/index.json').write_bytes(top)
+    (directory / 'image/manifest.json').write_bytes(raw)
+    data = dict(commit=commit, ref=ref, indexDigest=index, manifestDigest=sub, imageId=config)
+    (directory / 'candidate.json').write_text(json.dumps(data, sort_keys=True, indent=2) + '\n')
+    print(ref + '@' + sub)
+
+
+def artifact_ref(directory, name):
+    return {'file': name, 'sha256': sha((directory / name).read_bytes())}
+
+
+def inspect_candidate(directory, started):
+    repo, commit = checkout()
+    pub, _, _ = keys()
+    info = json.loads((directory / 'candidate.json').read_text())
+    expected_ref = 'ghcr.io/' + repo.lower() + '-candidate'
+    require(info['commit'] == commit and info['ref'] == expected_ref, 'Wrong candidate')
+    failures, images = G['check_dockerfile']((ROOT / 'Dockerfile').read_text())
+    require(not failures, 'Dockerfile pinning failed')
+    meta = artifact_ref(directory, 'build/server-image.metadata.json')
+    scan = artifact_ref(directory, 'scan/server-image.trivy.json')
+    tree = output('git', 'rev-parse', 'HEAD^{tree}').decode().strip()
+    df = sha((ROOT / 'Dockerfile').read_bytes())
+    doc = {'build': {'dockerfile': 'Dockerfile', 'dockerfileSha256': df, 'sourceTree': tree,
+                     'target': None, 'platform': 'linux/amd64',
+                     'buildArgs': {'PATCHPLAN_PACKAGES': 'prebuilt', 'PATCHPLAN_RELEASE_PUBKEY': pub},
+                     'buildContexts': {}, 'baseImages': [{'ref': x.split('@')[0], 'digest': x.split('@')[1]} for x in images],
+                     'metadata': meta},
+           'image': {'ref': expected_ref + '@' + info['manifestDigest'], 'indexDigest': info['indexDigest'],
+                     'indexFile': 'image/index.json', 'manifestDigest': info['manifestDigest'],
+                     'manifestFile': 'image/manifest.json', 'imageId': info['imageId'], 'platform': 'linux/amd64'},
+           'scan': {'scanner': 'trivy', 'version': (directory / 'scan/version.txt').read_text().strip(),
+                    'target': expected_ref + '@' + info['manifestDigest'], 'report': scan, 'exceptions': []},
+           'startedAt': started, 'finishedAt': (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    errors = []
+    def check(ok, message):
+        if not ok:
+            errors.append(message)
+        return bool(ok)
+    G['verify_server_image'](doc, directory, 'Candidate', {'dockerfileSha256': df, 'sourceTree': tree,
+        'gitCommit': commit, 'releasePubkey': pub}, images, REQ['serverImage'], V, check)
+    # An unapproved candidate can be retained for review of CRITICAL findings. The
+    # real release gate below has no such filtering and requires signed exceptions.
+    review = [e for e in errors if e.startswith('Candidate: unresolved CRITICAL findings without a written exception:')]
+    require(not [e for e in errors if e not in review], 'Candidate provenance/scan invalid: ' + '; '.join(errors))
+    for e in review:
+        print('REVIEW REQUIRED:', e)
+    info['criticalReviewRequired'] = bool(review)
+    info['releaseApproved'] = False
+    (directory / 'candidate.json').write_text(json.dumps(info, sort_keys=True, indent=2) + '\n')
+    print('Candidate build/scan bound to exact digest; NOT RELEASE-APPROVED')
+
+
+def safe_extract(archive, destination):
+    """Untrusted private evidence archive: only evidence grammar, no traversal or links."""
+    require(not destination.exists(), 'Evidence destination already exists')
+    destination.mkdir(mode=0o700, parents=True)
+    allowed_platforms = {p['id'] for p in REQ['platforms']}
+    total, seen = 0, set()
+    with zipfile.ZipFile(archive) as z:
+        require(len(z.infolist()) <= 2000, 'Too many evidence entries')
+        for i in z.infolist():
+            name = i.filename.rstrip('/')
+            parts = name.split('/')
+            require(name and not any(p in ('', '.', '..') for p in parts) and
+                    all(re.fullmatch(r'[A-Za-z0-9._-]{1,160}', p) for p in parts) and
+                    '\\' not in name and not name.startswith('/'), 'Unsafe evidence ZIP path')
+            mode = (i.external_attr >> 16) & 0xffff
+            require(stat.S_IFMT(mode) in (0, stat.S_IFDIR if i.is_dir() else stat.S_IFREG),
+                    'Evidence ZIP contains a nonregular entry')
+            require(name.casefold() not in seen, 'Duplicate or case-colliding evidence ZIP entry')
+            seen.add(name.casefold())
+            if i.is_dir():
+                require(parts[0] in ('logs', 'build', 'scan', 'image', 'attestations'), 'Unexpected evidence directory')
+                continue
+            ok = (len(parts) == 1 and any(name in (p + '.json', p + '.json.sig') for p in allowed_platforms)
+                  or len(parts) == 3 and parts[0] == 'logs' and parts[1] in allowed_platforms and
+                  (parts[2].endswith('.log') or parts[2].endswith('.result.json'))
+                  or len(parts) == 2 and parts[0] in ('build', 'scan', 'image', 'attestations')
+                  and parts[1].endswith(('.json', '.jsonl', '.txt')))
+            require(ok, 'Unexpected evidence file')
+            total += i.file_size
+            require(total <= MAX_EVIDENCE and i.file_size <= 96 * 1024 * 1024, 'Evidence archive exceeds size limits')
+            out = destination.joinpath(*parts)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(i) as src, out.open('xb') as dst:
+                while chunk := src.read(65536):
+                    dst.write(chunk)
+    print('Private evidence archive validated and extracted')
+
+
+def private_evidence(repo, artifact, archive, destination):
+    require(REPO.fullmatch(repo) and NUMBER.fullmatch(artifact), 'Invalid private evidence repository or artifact ID')
+    require(repo.lower() != os.environ.get('GITHUB_REPOSITORY', '').lower(), 'Evidence repository must be separate')
+    require(api('repos/' + repo).get('private') is True, 'Evidence repository must be private')
+    a = api(f'repos/{repo}/actions/artifacts/{artifact}')
+    require(a.get('name') == 'patchplan-release-evidence' and a.get('expired') is False and
+            0 < a.get('size_in_bytes', 0) <= MAX_EVIDENCE, 'Wrong, expired or oversized evidence artifact')
+    with archive.open('xb') as f:
+        cmd('gh', 'api', f'repos/{repo}/actions/artifacts/{artifact}/zip', stdout=f)
+    if a.get('digest'):
+        require(a['digest'] == 'sha256:' + sha(archive.read_bytes()), 'Evidence download digest mismatch')
+    safe_extract(archive, destination)
+
+
+def promotion_preflight(evidence, packages, candidate_index):
+    repo, commit = checkout()
+    pub, accept, _ = keys()
+    require(DIGEST.fullmatch(candidate_index), 'Candidate must be an exact index digest')
+    # Gate performs full cryptographic verification of all 12 platform documents;
+    # neither signing-only scope nor a fabricated CI PASS is accepted.
+    # Gate diagnostics can contain details from private evidence. Keep them
+    # local to the protected runner and never publish them in public CI logs.
+    gate = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/release-gate.py'), str(packages),
+        '--pubkey', pub, '--dockerfile', 'Dockerfile', '--evidence', str(evidence),
+        '--evidence-pubkey', accept, '--git-commit', commit], capture_output=True)
+    (packages.parent / 'release-gate.log').write_bytes(gate.stdout + gate.stderr)
+    require(gate.returncode == 0, 'Full release gate refused; run it locally with the private evidence to review blockers')
+    doc = json.loads((evidence / 'server-image.json').read_text())
+    img = doc['image']
+    staging = 'ghcr.io/' + repo.lower() + '-candidate'
+    require(img['indexDigest'] == candidate_index and img['ref'] == staging + '@' + img['manifestDigest'] and
+            doc['scan']['target'] == img['ref'], 'Evidence does not approve the selected private candidate')
+    report = json.loads((evidence / doc['scan']['report']['file']).read_text())
+    age = dt.datetime.now(dt.timezone.utc) - G['_report_time'](report['CreatedAt'])
+    require(dt.timedelta(minutes=-5) <= age <= dt.timedelta(days=7), 'Scan older than seven days or future-dated; rescan and re-sign')
+    # Bind packages extracted from the private candidate AND its frozen index.
+    top = raw_manifest(staging + '@' + candidate_index, candidate_index)
+    require(select_manifest(top) == img['manifestDigest'], 'Registry candidate differs from accepted manifest')
+    raw = raw_manifest(img['ref'], img['manifestDigest'])
+    require(json.loads(raw)['config']['digest'] == img['imageId'], 'Registry config differs from signed evidence')
+    print('PASS: full release gate, selected registry index, exact manifest/config, and fresh scan')
+
+
+def resolve_index(index):
+    repo, _ = checkout()
+    require(DIGEST.fullmatch(index), 'Candidate must be an exact index digest')
+    staging = 'ghcr.io/' + repo.lower() + '-candidate'
+    raw = raw_manifest(staging + '@' + index, index)
+    sub = select_manifest(raw)
+    require(sub is not None, 'Candidate is not a provenance-bearing OCI index')
+    print(staging + '@' + sub)
+
+
+def check_published(index):
+    repo, _ = checkout()
+    version = json.loads((ROOT / 'package.json').read_text())['version']
+    require(DIGEST.fullmatch(index), 'Invalid approved index digest')
+    raw_manifest('ghcr.io/' + repo.lower() + ':' + version, index)
+    print('PASS: production tag names the exact approved index')
+
+
+def verify_candidate_attestation(index):
+    repo, commit = checkout()
+    require(DIGEST.fullmatch(index), 'Invalid approved index digest')
+    cmd('gh', 'attestation', 'verify', 'oci://ghcr.io/' + repo.lower() + '-candidate@' + index,
+        '--repo', repo, '--signer-workflow', repo + '/.github/workflows/production-candidate.yml',
+        '--source-digest', commit, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners')
+    print('PASS: candidate image attestation verified')
+
+
+def no_release_tag():
+    repo, _ = checkout()
+    version = json.loads((ROOT / 'package.json').read_text())['version']
+    # Package must pre-exist; no network/permission failure is interpreted as absence.
+    ep = package_endpoint(False)
+    api(ep)
+    pages = json.loads(output('gh', 'api', '--paginate', '--slurp', ep + '/versions?per_page=100'))
+    tags = {t for page in pages for v in page for t in (v.get('metadata', {}).get('container', {}).get('tags') or [])}
+    require(version not in tags and 'v' + version not in tags, 'Production image version is already present; no overwrite')
+    releases = json.loads(output('gh', 'api', '--paginate', '--slurp', f'repos/{repo}/releases?per_page=100'))
+    require(not any(r.get('tag_name') == 'v' + version for page in releases for r in page),
+            'Production GitHub release or draft already exists; no overwrite')
+    proc = subprocess.run(['git', 'ls-remote', '--exit-code', '--tags', 'origin', 'refs/tags/v' + version],
+                          capture_output=True)
+    require(proc.returncode == 2, 'Release Git tag exists or remote check failed; no overwrite')
+    print('PASS: production version and Git tag are not present')
+
+
+def main():
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    sub = p.add_subparsers(dest='operation', required=True)
+    sub.add_parser('preflight')
+    ci = sub.add_parser('verify-ci'); ci.add_argument('run'); ci.add_argument('directory', type=Path)
+    sub.add_parser('private-candidate')
+    m = sub.add_parser('candidate-manifest'); m.add_argument('directory', type=Path)
+    m = sub.add_parser('inspect-candidate'); m.add_argument('directory', type=Path); m.add_argument('started')
+    ex = sub.add_parser('private-evidence'); ex.add_argument('repo'); ex.add_argument('artifact')
+    ex.add_argument('archive', type=Path); ex.add_argument('directory', type=Path)
+    pr = sub.add_parser('approve'); pr.add_argument('evidence', type=Path); pr.add_argument('packages', type=Path)
+    pr.add_argument('index')
+    sub.add_parser('no-release-tag')
+    for operation in ('resolve-index', 'check-published', 'verify-candidate-attestation'):
+        a = sub.add_parser(operation); a.add_argument('index')
+    a = p.parse_args()
+    if a.operation == 'preflight': checkout()
+    elif a.operation == 'verify-ci': verify_ci(a.run, a.directory)
+    elif a.operation == 'private-candidate': private_candidate()
+    elif a.operation == 'candidate-manifest': candidate_manifest(a.directory)
+    elif a.operation == 'inspect-candidate': inspect_candidate(a.directory, a.started)
+    elif a.operation == 'private-evidence': private_evidence(a.repo, a.artifact, a.archive, a.directory)
+    elif a.operation == 'approve': promotion_preflight(a.evidence, a.packages, a.index)
+    elif a.operation == 'no-release-tag': no_release_tag()
+    elif a.operation == 'resolve-index': resolve_index(a.index)
+    elif a.operation == 'check-published': check_published(a.index)
+    elif a.operation == 'verify-candidate-attestation': verify_candidate_attestation(a.index)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
+        # Never dump full API responses, credentials or evidence logs on a public runner.
+        print('K37 BLOCKED:', str(exc) if isinstance(exc, ValueError) else type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

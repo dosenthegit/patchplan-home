@@ -25,12 +25,12 @@
 # release-gate: arg PATCHPLAN_PACKAGES=build|prebuilt
 ARG PATCHPLAN_PACKAGES=build
 
-FROM python:3.12-slim AS build-args
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS build-args
 ARG PATCHPLAN_PACKAGES
 RUN case "$PATCHPLAN_PACKAGES" in build|prebuilt) mkdir -p /ok && echo "$PATCHPLAN_PACKAGES" > /ok/packages-mode ;; \
       *) echo "PATCHPLAN_PACKAGES must be build or prebuilt" >&2; exit 1 ;; esac
 
-FROM node:26-bookworm-slim AS build
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
 WORKDIR /app
 COPY package*.json ./
 COPY public/ public/
@@ -42,7 +42,7 @@ RUN printf '%s\n' \
     && node scripts/build.mjs
 
 # Go: every module is vetted and tested separately (nested modules are not part of ./...).
-FROM golang:1.27.5-bookworm AS go-agent
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS go-agent
 WORKDIR /src
 # The Guard cross-language test executes the bootstrap verifier with Python.
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
@@ -86,7 +86,7 @@ RUN mkdir -p /tests && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*
 # Python suites: release verification (RFC 8032, Go/OpenSSL cross-checks), packaging, launcher,
 # enrollment, Guard policy, shared sources, PowerShell structure and two clean builds. The chroot
 # installation test needs user namespaces and runs in CI (Linux job), not inside docker build.
-FROM golang:1.27.5-bookworm AS test-python
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS test-python
 RUN apt-get update && apt-get install -y --no-install-recommends python3 nodejs openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /repo
 COPY . .
@@ -98,7 +98,7 @@ RUN set -e; mkdir -p /tests; \
     python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1 >> /tests/python.log; \
     cp /tests/python.log /tests/python.passed
 
-FROM python:3.12-slim AS packages-build
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS packages-build
 WORKDIR /work
 COPY --from=go-agent /out/ /bin-home/
 COPY package.json .
@@ -107,7 +107,7 @@ COPY agents/ agents/
 COPY guard/main.go guard/main.go
 RUN python3 packaging/build.py /work /bin-home /packages
 
-FROM python:3.12-slim AS packages-prebuilt
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS packages-prebuilt
 ARG PATCHPLAN_RELEASE_PUBKEY
 WORKDIR /work
 # The gate's signing scope needs exactly these files: the verifier, the gate, package.json
@@ -126,9 +126,9 @@ FROM packages-${PATCHPLAN_PACKAGES} AS packages
 RUN unexpected="$(find /packages -mindepth 1 ! -type f -print)" && test -z "$unexpected" \
     && find /packages -type f -exec chmod 0444 {} + && chmod 0555 /packages
 
-FROM ghcr.io/aquasecurity/trivy:0.77.0 AS trivy
+FROM ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 AS trivy
 
-FROM node:26-bookworm-slim
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy

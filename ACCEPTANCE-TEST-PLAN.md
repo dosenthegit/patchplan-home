@@ -1,5 +1,7 @@
 # Patchplan Home 3.3.0 – acceptance test plan
 
+K37: repeat or record the required native acceptance on the exact new production candidate commit and package bytes. Use [the protected production workflow](docs/PRODUCTION-RELEASE.md); previous RC5 lab observations remain regression context, not production evidence.
+
 This plan applies only to Patchplan Home Edition and is intended for independent verification. It describes how to produce all evidence required by `scripts/release-gate.py`. The trust model and evidence format are in `docs/RELEASE-ACCEPTANCE.md`; mandatory platforms and cases are listed in `release/acceptance-requirements.json`.
 
 **Handover status: DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 is the official baseline. Never use production environments. Test only in isolated labs.

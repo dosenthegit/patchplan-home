@@ -1,0 +1,90 @@
+name: K37 production candidate (private, not release-approved)
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful ordinary CI run ID for this exact main commit
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+  packages: write
+  attestations: write
+  id-token: write
+concurrency:
+  group: patchplan-home-production
+  cancel-in-progress: false
+jobs:
+  candidate:
+    if: github.ref == 'refs/heads/main'
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
+      ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
+      LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
+      GH_TOKEN: ${{ github.token }}
+      CI_RUN_ID: ${{ inputs.ci_run_id }}
+      DOCKER_CONFIG: ${{ runner.temp }}/patchplan-k37-docker
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.5', cache: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Require pinned source, independent keys, verified CI and private registry
+        run: |
+          set -euo pipefail
+          python3 -I scripts/production-pipeline.py preflight
+          python3 -I scripts/production-pipeline.py private-candidate
+          umask 077
+          mkdir "$RUNNER_TEMP/patchplan-k37"
+          python3 -I scripts/production-pipeline.py verify-ci "$CI_RUN_ID" "$RUNNER_TEMP/patchplan-k37/ci"
+      - name: Build tested agent binaries and signer without any private key
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/patchplan-k37"
+          mkdir "$DOCKER_CONFIG"
+          docker buildx create --driver docker-container --use
+          (cd tools/release-sign && go build -trimpath -o "$work/release-sign" .)
+          docker buildx build --platform linux/amd64 --load --target go-agent -t patchplan-k37-go .
+          cid=$(docker create patchplan-k37-go)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid":/out "$work/bin-home"
+      - name: Sign release packages using the protected production key
+        env:
+          PRODUCTION_KEY: ${{ secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY }}
+        run: bash scripts/production-sign.sh
+      - name: Build, push privately, smoke-test and scan the exact candidate
+        id: candidate
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          bash scripts/production-candidate.sh
+      - name: Attest the privately staged candidate digest
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ${{ steps.candidate.outputs.subject_name }}
+          subject-digest: ${{ steps.candidate.outputs.subject_digest }}
+          push-to-registry: false
+      - name: Export non-secret candidate evidence inputs only
+        uses: actions/upload-artifact@v5
+        with:
+          name: k37-candidate-metadata-NOT-RELEASE-APPROVED
+          path: ${{ runner.temp }}/patchplan-k37/candidate-metadata/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove local private material and registry credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/patchplan-k37" "$DOCKER_CONFIG" release-packages

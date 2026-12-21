@@ -4,6 +4,10 @@
 
 Results: **PASS** means a test was executed successfully in the original review environment. **FAIL** means executed and failed. **BLOCKED** means the environment is unavailable, never PASS. **NOT APPLICABLE** includes a justification. Mocks and cross-compilation are not native. The following records the original implementation review results, not a new acceptance run.
 
+## K37 update
+
+The pipeline has local regression fixtures for CI/attestation checks, private staging and evidence validation, independent keys, stale scans, exact candidate identity and fail-closed publication ordering. The existing full release gate regression tests pass with a pinned Dockerfile. See [VERIFICATION-K37.md](VERIFICATION-K37.md). Actual production signing, private registry staging, BuildKit provenance, Trivy report and publication require GitHub testing; none is inferred from fixtures.
+
 ## RC5 update
 
 See [K36 verification](VERIFICATION-K36.md) for reproduction of the RC4 defect, fixed isolated Linux CLI/menu tests, migration and the new mandatory Windows full-removal fixture in both PowerShell editions. Native Windows full removal and strict final-image testing remain required.

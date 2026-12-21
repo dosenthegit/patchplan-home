@@ -2,7 +2,7 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 RC5 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC5 is functionally frozen; K37 release infrastructure is NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
 Versions: server 3.3.0, agent packages 3.2.3, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
 
@@ -205,6 +205,10 @@ Upgrades are transactional: backup, marker, file replacement and verification. I
 ### Local holds
 
 The agent stops accepting new jobs and retains evidence when the outcome of a job is unknown: unreadable journal, interruption after a package operation may have started, or incomplete upgrade. Hold codes are `OUTCOME_UNKNOWN`, `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` and `UPGRADE_INCOMPLETE`. The server displays the hold but cannot release it. Inspect the host, using `dpkg --audit` or equivalent if appropriate, then release the hold locally with `release-hold` / `ReleaseHold`. The agent never kills an active package operation or repairs dpkg automatically. Reports arriving after the server closed a job are retained only as evidence.
+
+## Production release process (K37)
+
+Maintainers: see [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md) for private candidate signing and staging, the required acceptance evidence, and separate, full-gate-controlled publication. Never deploy a lab or unapproved production candidate on production hosts.
 
 ## Reinstallation after uninstall
 
