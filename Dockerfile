@@ -91,7 +91,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 nodejs 
 WORKDIR /repo
 COPY . .
 RUN set -e; mkdir -p /tests; \
-    for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy; do \
+    for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu; do \
       python3 -I scripts/$t.test.py >> /tests/python.log 2>&1 || { cat /tests/python.log; exit 1; }; \
     done; \
     python3 -I scripts/check-shared-sources.py >> /tests/python.log; \

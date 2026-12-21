@@ -20,7 +20,7 @@
 # Untestable in the 3.3.0 build environment (no PowerShell): see TEST-MATRIX (BLOCKED).
 [CmdletBinding()]
 param(
- [Parameter(Mandatory)][ValidateSet('Status','Repair','Uninstall','Verify','Upgrade','HoldStatus','ReleaseHold','TrustRotate','TrustAddLocal','RecoverUpgrade','Rollback')][string]$Operation,
+ [Parameter(Mandatory)][ValidateSet('Menu','Status','Repair','Uninstall','Verify','Upgrade','HoldStatus','ReleaseHold','TrustRotate','TrustAddLocal','RecoverUpgrade','Rollback')][string]$Operation,
  [ValidateSet('windows-update','winget')][string]$Channel='windows-update',
  [switch]$Full,[string]$Zip,[switch]$Download,[string]$HoldCode,[switch]$PackageStateRepaired,[string]$Confirm,
  [string]$Statement,[string]$Signature,[string]$Key
@@ -134,7 +134,15 @@ function Invoke-Status {
   $state=Get-MaintenanceState
   Write-Host ("Channel {0}: maintenance check exit {1} {2}" -f $Channel,$state.code,($state.info | ConvertTo-Json -Compress))
   Invoke-HoldStatus
-  $t=Get-ScheduledTask -TaskName $task -TaskPath '\' -ErrorAction SilentlyContinue
+  $t=Get-HomeTask $task
+  Write-Host ('Scheduled task: '+$(if ($t) {$t.State} else {'Missing'}))
+  if (Test-Path -LiteralPath "$runtime\runner.json") {
+   Assert-HomeProtected "$runtime\runner.json"
+   $settings=Get-Content -LiteralPath "$runtime\runner.json" -Raw | ConvertFrom-Json
+   Assert-HomeSettings $settings ([uri]$settings.url) $Channel
+   Write-Host "Local profile: $($settings.profile)"
+   foreach ($flag in 'allowPatch','allowPatchAll','allowReboot') {Write-Host ($flag+': '+$settings.$flag)}
+  }
   if ($t -and !(Test-HomeTaskSettings $t)) {Write-Warning 'The scheduled task still has an execution time limit from an older release; run -Operation Repair when the channel is idle.'}
  } else {Write-Host "Channel $Channel is not installed."}
 }
@@ -153,7 +161,7 @@ function Invoke-Repair {
  Assert-NoActiveMutation
  $deployment=Enter-HomeDeployment
  try {
-  $current=Get-ScheduledTask -TaskName $task -TaskPath '\' -ErrorAction SilentlyContinue
+  $current=Get-HomeTask $task
   if (!$current) {New-HomeDisabledTask $task $runtime $Channel}
   else {
    Assert-HomeTask $current $runtime $Channel
@@ -433,7 +441,7 @@ function Invoke-Rollback {
     $null=& $exe --maintenance-check $dir
     if ($LASTEXITCODE -ne 0) {throw "Channel $ch is not idle (maintenance check exit $LASTEXITCODE). Wait; never kill an installation. No changes made."}
    }
-   $t=Get-ScheduledTask -TaskName $tn -TaskPath '\' -ErrorAction SilentlyContinue
+   $t=Get-HomeTask $tn
    if ($t) {
     if ($t.State -eq 'Running') {throw 'Wait until both channels are idle.'}
     if ($t.Settings.Enabled) {Disable-ScheduledTask -InputObject $t | Out-Null;$disabled+=$tn}
@@ -516,7 +524,74 @@ function Invoke-Rollback {
  Write-Host "Rolled back to the locally verified release $($old.version). Credentials, policy, Guard identity and replay state retained. Run -Operation Status for each channel."
 }
 
+# Interactive local adapter. Dispatch only existing operations and never supply
+# -Confirm: destructive operations must ask for the original local confirmation.
+function Invoke-Menu {
+ if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or $Confirm -or $Full -or $Zip -or $Download -or $HoldCode -or $PackageStateRepaired -or $Statement -or $Signature -or $Key) {throw 'Menu requires an interactive local terminal without operation parameters.'}
+ $selected=$Channel
+ $tool=Join-Path $guard 'Maint-Windows.ps1'
+ while ($true) {
+  $selectedName=if ($selected -eq 'winget') {'WinGet System'} else {'Windows Update'}
+  Write-Host ""
+  Write-Host "Patchplan Home | Windows | installed package $($manifest.version)"
+  foreach ($id in 'windows-update','winget') {
+   $label=if ($id -eq 'winget') {'WinGet System'} else {'Windows Update'}
+   $localDir=Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$label)
+   $localTask=Get-HomeTask ('Patchplan Home Agent - '+$label)
+   $state=if ($localTask) {$localTask.State} else {'No root task'}
+   $presence=if (Test-Path -LiteralPath $localDir) {'Runtime present'} else {'No runtime'}
+   Write-Host ("  {0}: {1}; {2}" -f $label,$presence,$state)
+  }
+  Write-Host "Selected channel: $selectedName"
+  Write-Host '1  Status and diagnostics    2  Repair (offline)'
+  Write-Host '3  Upgrade from server       4  Verify local ZIP'
+  Write-Host '5  Upgrade from local ZIP    6  Rollback (offline)'
+  Write-Host '7  Local hold status         8  Uninstall (retain Guard history)'
+  Write-Host '9  Full removal              C  Change channel'
+  Write-Host 'H  Enrollment, permissions and logs   0  Exit'
+  $choice=Read-Host 'Select'
+  if ($choice -in '0','') {return}
+  if ($choice -eq 'c') {
+   $selected=if ($selected -eq 'winget') {'windows-update'} else {'winget'}
+   continue
+  }
+  if ($choice -eq 'h') {
+   Write-Host 'Remove the selected channel locally, create a fresh enrollment code, then run the independently verified installer. Choose permissions locally.'
+   Write-Host 'CLEAN/RECOVER remain in the signed installer. Upgrade and rollback affect both installed channels because Guard is shared.'
+   Write-Host "Protected log: $(Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$selectedName+'\runner.log'))"
+   Write-Host 'Use the explicit existing CLI commands for hold release and trust rotation.'
+   continue
+  }
+  $params=@{Channel=$selected}
+  switch ($choice) {
+   '1' {$params.Operation='Status'}
+   '2' {$params.Operation='Repair'}
+   '3' {$params.Operation='Upgrade';$params.Download=$true}
+   '4' {$params.Operation='Verify'}
+   '5' {$params.Operation='Upgrade'}
+   '6' {$params.Operation='Rollback'}
+   '7' {$params.Operation='HoldStatus'}
+   '8' {$params.Operation='Uninstall'}
+   '9' {$params.Operation='Uninstall';$params.Full=$true}
+   default {Write-Host 'Unknown choice.';continue}
+  }
+  if (!$params.ContainsKey('Operation')) {continue}
+  if ($choice -in '4','5') {
+   $path=Read-Host 'Absolute path to signed ZIP (Enter to cancel)'
+   if (!$path -or $path -notmatch '^[A-Za-z]:[\\/]') {Write-Host 'Cancelled or not an absolute local path.';continue}
+   $params.Zip=$path
+  }
+  if ($params.Operation -in 'Upgrade','Rollback') {Write-Host 'This operation affects both installed Windows channels.'}
+  try {& $tool @params} catch {Write-Warning 'Operation did not complete. Run the corresponding explicit maintenance command for detailed diagnostics.'}
+  if ($params.Operation -in 'Repair','Upgrade','Rollback','Uninstall') {
+   Write-Host 'Open the menu again if the agent remains installed.'
+   return
+  }
+ }
+}
+
 switch ($Operation) {
+ 'Menu' {Invoke-Menu}
  'Status' {Invoke-Status}
  'Repair' {Invoke-Repair}
  'Uninstall' {Invoke-Uninstall}

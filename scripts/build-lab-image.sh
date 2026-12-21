@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build the actual signed prebuilt image for CI or a manually dispatched RC3 lab.
+# Build the actual signed prebuilt image for CI or a manually dispatched release-candidate lab.
 # Never use a production signing key here. The CI key is new for every run.
 set -euo pipefail
 umask 077
 case "${1:-}" in
   ci) image=patchplan-home:ci-signed; metadata=signed-test-image-metadata.json ;;
   rc3) image=patchplan-home:3.3.0-rc3; metadata=rc3-image-metadata.json ;;
-  *) echo 'Usage: build-lab-image.sh ci|rc3' >&2; exit 2 ;;
+  rc4) image=patchplan-home:3.3.0-rc4; metadata=rc4-image-metadata.json ;;
+  *) echo 'Usage: build-lab-image.sh ci|rc3|rc4' >&2; exit 2 ;;
 esac
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
 test ! -e release-packages

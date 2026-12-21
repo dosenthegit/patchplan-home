@@ -1,6 +1,6 @@
 # Overlay only; use the existing hardened Synology compose and secrets files.
 services:
   workspace:
-    image: patchplan-home:3.3.0-rc3-synology-lab
+    image: patchplan-home:3.3.0-rc4-synology-lab
     environment:
       PATCHPLAN_SYNOLOGY_LAB_ACK: isolated-test-only

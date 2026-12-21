@@ -444,3 +444,9 @@ body[data-page="signing"] #signing[hidden] { display:none }
 #permission-detail .permissions-table {min-width:0;width:100%}
 #permission-detail .permissions-table :is(td,th) {padding:.52rem .35rem;white-space:normal}
 #permission-detail .permissions-table .tag {white-space:nowrap}
+
+/* Agent management: one operation and channel at a time. */
+.agent-guide-tabs { display:flex; flex-wrap:wrap; gap:.5rem; margin:.75rem 0; align-items:center; }
+.agent-operation { border-top:1px solid var(--line); padding-block:.8rem; }
+.agent-operation h3 { margin:0 0 .4rem; display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
+.agent-operation pre { white-space:pre-wrap; overflow-wrap:anywhere; }

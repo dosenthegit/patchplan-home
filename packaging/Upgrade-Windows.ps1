@@ -65,7 +65,7 @@ try {
   $name=if ($channel -eq 'winget') {'WinGet System'} else {'Windows Update'}
   $dir=Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$name)
   if (!(Test-Path -LiteralPath $dir)) {
-   if (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq "Patchplan Home Agent - $name" }) {throw "Task without runtime: $name. Check local deployment."}
+   if (Get-HomeTask "Patchplan Home Agent - $name") {throw "Task without runtime: $name. Check local deployment."}
    $policyPath="$base\$channel.json";$manifestPath="$base\$channel.manifest.json"
    if (Test-Path -LiteralPath $policyPath) {
     Assert-Protected $policyPath
@@ -89,7 +89,7 @@ try {
   foreach ($leaf in 'runner.log','runner.log.1','last-result.json') {if (Test-Path -LiteralPath "$dir\$leaf") {Assert-HomeProtected "$dir\$leaf"}}
   $settings=Get-Content -LiteralPath "$dir\runner.json" -Raw | ConvertFrom-Json
   Assert-HomeSettings $settings $Server $channel
-  $task=Get-ScheduledTask -TaskName "Patchplan Home Agent - $name" -TaskPath '\' -ErrorAction SilentlyContinue
+  $task=Get-HomeTask "Patchplan Home Agent - $name"
   $requiresRepair=!$task
   $wasEnabled=$false
   if ($task) {
@@ -97,7 +97,7 @@ try {
    if ($task.State -eq 'Running') {throw 'Wait until both channels are idle.'}
    $wasEnabled=$task.Settings.Enabled
    if ($wasEnabled) {Disable-ScheduledTask -InputObject $task | Out-Null;$disabled+= $task.TaskName}
-   if ((Get-ScheduledTask -TaskName $task.TaskName -TaskPath '\').State -eq 'Running') {throw 'Channel became active.'}
+   if ((Get-HomeTask $task.TaskName -Required).State -eq 'Running') {throw 'Channel became active.'}
   }
   foreach ($lock in 'runner.lock','go-job.lock') {
    $path=Join-Path $dir $lock
@@ -164,6 +164,8 @@ try {
   }
   $replace[$local]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")
  }
+ # Normalize idle tasks before any signed file replacement or transaction marker.
+ foreach ($c in $channels) {if (!$c.repair) {Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)}}
  if ($oldPin -ceq $newPin) {
   foreach ($path in @($replace.Keys)) {
    if (!$path.StartsWith($base+'\') -or $path -in @("$base\patchplan-guard.exe","$base\Configure-Guard.ps1")) {$replace.Remove($path)}
@@ -246,8 +248,6 @@ try {
  }
 } finally {
  foreach ($l in $locks) {$l.Dispose()}
- # K-04: tasks created before 3.3.0 carry a 12-hour execution limit; remove it while they are disabled.
- if ($complete) {foreach ($c in $channels) {if (!$c.repair) {Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)}}}
  if ($restoreOK) {foreach ($name in $disabled) {Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null}}
 }
 if ($complete) {

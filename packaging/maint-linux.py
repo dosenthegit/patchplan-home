@@ -368,6 +368,71 @@ def cmd_trust(args):
     raise SystemExit(py(MAINT / 'trust-linux.py', args.action, *extra))
 
 
+# Local interactive adapter: only fixed existing commands, never shell interpretation,
+# never a supplied confirmation word, never an enrollment credential.
+MENU_COMMANDS = {
+    '1': ('status',), '2': ('repair',), '3': ('upgrade', '--download'),
+    '4': ('verify', '--zip'), '5': ('upgrade', '--zip'), '6': ('rollback',),
+    '7': ('hold-status',), '8': ('uninstall',), '9': ('uninstall', '--full'),
+}
+MENU_MUTATIONS = {'repair', 'upgrade', 'rollback', 'uninstall'}
+
+
+def menu_arguments(choice, ask=input):
+    command = MENU_COMMANDS.get(choice)
+    if command and command[-1] == '--zip':
+        path = ask('Absolute path to signed ZIP (Enter to cancel): ').strip()
+        if not path or not Path(path).is_absolute():
+            return None
+        return (*command, path)
+    return command
+
+
+def cmd_menu(args):
+    require(args.confirm is None and sys.stdin.isatty() and sys.stdout.isatty(),
+            'Menu requires an interactive local terminal and does not accept --confirm')
+    no_interrupted_upgrade()
+    while True:
+        manifest = installed()
+        verify_bundle(manifest)
+        cfg = init_system()
+        print('\nPatchplan Home | Linux | installed package ' + manifest['version'])
+        print('Local profile:', cfg.get('profile') if cfg.get('profile') in ('inventory', 'managed', 'restricted') else 'unknown')
+        for flag, label in (('allowPatch', 'Selected patches'), ('allowPatchAll', 'All patches'), ('allowReboot', 'Restart')):
+            value = cfg.get(flag)
+            print(label + ':', 'Allowed' if value is True else 'Blocked' if value is False else 'Unknown')
+        print('1  Status and diagnostics    2  Repair (offline)')
+        print('3  Upgrade from server       4  Verify local ZIP')
+        print('5  Upgrade from local ZIP    6  Rollback (offline)')
+        print('7  Local hold status         8  Uninstall (retain Guard history)')
+        print('9  Full removal              H  Enrollment, permissions and logs')
+        print('0  Exit')
+        try:
+            choice = input('Select: ').strip().lower()
+            if choice in ('0', ''):
+                return
+            if choice == 'h':
+                print('Remove locally first, then obtain a fresh enrollment code and use the independently verified installer.')
+                print('Choose permissions on this host. CLEAN/RECOVER remain in the signed installer.')
+                print('Logs: journalctl -u patchplan-home-agent-go.service (systemd); rc-service patchplan-home-agent-go status (OpenRC).')
+                print('For hold release or trust rotation use the existing explicit CLI commands: patchplan-home-maint --help.')
+                continue
+            command = menu_arguments(choice)
+        except (EOFError, KeyboardInterrupt):
+            print('\nCancelled.')
+            return
+        if not command:
+            print('Unknown choice or cancelled path.')
+            continue
+        # The installed wrapper starts a fresh verified tool for each operation.
+        result = subprocess.run([str(WRAPPER[1]), *command], env=ENV, cwd='/', check=False)
+        if result.returncode:
+            print('Operation did not complete (exit %d). See local output above.' % result.returncode)
+        if command[0] in MENU_MUTATIONS:
+            print('Open the menu again if the agent remains installed.')
+            return
+
+
 def main(argv):
     require(os.geteuid() == 0, 'Run as root on the host')
     os.umask(0o077)
@@ -376,6 +441,7 @@ def main(argv):
     ap.add_argument('--confirm', metavar='WORD', help='non-interactive confirmation, e.g. REMOVE, FULL, UPGRADE or "RELEASE CODE"')
     sub = ap.add_subparsers(dest='command', required=True)
     sub.add_parser('status')
+    sub.add_parser('menu', help='interactive local maintenance menu')
     sub.add_parser('repair')
     sub.add_parser('rollback')
     u = sub.add_parser('uninstall')
@@ -403,7 +469,7 @@ def main(argv):
     if args.command == 'trust':
         require((args.action == 'rotate') == bool(args.statement and args.signature) and (args.action == 'add-local') == bool(args.key),
                 'trust rotate needs STATEMENT SIG; trust add-local needs --key')
-    {'status': cmd_status, 'repair': cmd_repair, 'rollback': cmd_rollback, 'uninstall': cmd_uninstall, 'upgrade': cmd_upgrade, 'verify': cmd_verify,
+    {'menu': cmd_menu, 'status': cmd_status, 'repair': cmd_repair, 'rollback': cmd_rollback, 'uninstall': cmd_uninstall, 'upgrade': cmd_upgrade, 'verify': cmd_verify,
      'hold-status': cmd_hold, 'release-hold': cmd_hold, 'trust': cmd_trust}[args.command](args)
 
 

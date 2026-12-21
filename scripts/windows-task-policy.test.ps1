@@ -15,14 +15,23 @@ function New-ScheduledTaskSettingsSet {
     $script:created+=$s
     return $s
 }
-function Get-ScheduledTask {param($TaskName,$TaskPath,$ErrorAction) return $script:task}
+$script:providerFails=$false
+$script:decoy=$null
+function Get-ScheduledTask {
+    param($TaskName,$TaskPath,$ErrorAction)
+    if ($TaskName -or $PSBoundParameters.ContainsKey('TaskPath') -or $ErrorAction -ne 'Stop') {throw 'Expected exact local filtering of an unfiltered terminating query'}
+    if ($script:providerFails) {throw 'Synthetic scheduler provider failure'}
+    if ($script:decoy) { Write-Output $script:decoy }
+    if ($script:task) { Write-Output $script:task }
+}
 function Set-ScheduledTask {
     param($TaskName,$TaskPath,$Settings)
+    if ($TaskPath -ne '\' -or $TaskName -ne $script:task.TaskName) {throw 'Expected exact root task mutation'}
     $script:updates+=$Settings
-    if ($script:applied) {$script:task=[pscustomobject]@{State=$script:task.State;Settings=$Settings}}
+    if ($script:applied) {$script:task=[pscustomobject]@{TaskName=$script:task.TaskName;TaskPath=$script:task.TaskPath;State=$script:task.State;Settings=$Settings}}
 }
 function Old-Task([string]$State,[bool]$Enabled) {
-    [pscustomobject]@{State=$State;Settings=[pscustomobject]@{ExecutionTimeLimit='PT12H';MultipleInstances='IgnoreNew';StopIfGoingOnBatteries=$false;Enabled=$Enabled}}
+    [pscustomobject]@{TaskName='Patchplan Home Agent - Windows Update';TaskPath='\';State=$State;Settings=[pscustomobject]@{ExecutionTimeLimit='PT12H';MultipleInstances='IgnoreNew';StopIfGoingOnBatteries=$false;Enabled=$Enabled}}
 }
 
 # New installation: no limit, one instance at a time, not stopped on battery.
@@ -39,16 +48,25 @@ foreach ($enabled in $true,$false) {
     Assert-True ($script:updates[0].Enabled -eq $enabled) 'Normalizing must not change whether the task is enabled'
 }
 # Already compliant: nothing is written.
-$script:updates=@();$script:task=[pscustomobject]@{State='Ready';Settings=(New-HomeTaskSettings)}
-Set-HomeTaskSettings 'x'
+$script:updates=@();$script:task=[pscustomobject]@{TaskName='Patchplan Home Agent - Windows Update';TaskPath='\';State='Ready';Settings=(New-HomeTaskSettings)}
+Set-HomeTaskSettings 'Patchplan Home Agent - Windows Update'
 Assert-True ($script:updates.Count -eq 0) 'A compliant task must not be rewritten'
 # A running task (possible package mutation) is never modified.
 $script:updates=@();$script:task=Old-Task 'Running' $true;$denied=$false
-try {Set-HomeTaskSettings 'x'} catch {$denied=$_.Exception.Message -like 'PPH_TASK_BUSY*'}
+try {Set-HomeTaskSettings 'Patchplan Home Agent - Windows Update'} catch {$denied=$_.Exception.Message -like 'PPH_TASK_BUSY*'}
 Assert-True ($denied -and $script:updates.Count -eq 0) 'A running task must not be touched'
 # If Task Scheduler does not apply the change, the operation fails instead of continuing silently.
 $script:applied=$false;$script:task=Old-Task 'Ready' $false;$denied=$false
-try {Set-HomeTaskSettings 'x'} catch {$denied=$_.Exception.Message -like 'PPH_TASK_SETTINGS*'}
+try {Set-HomeTaskSettings 'Patchplan Home Agent - Windows Update'} catch {$denied=$_.Exception.Message -like 'PPH_TASK_SETTINGS*'}
 Assert-True $denied 'An unapplied normalization must fail'
 Assert-True (!(Test-HomeTaskSettings (Old-Task 'Ready' $true))) 'A 12-hour task is not compliant'
+$script:task=$null
+$script:decoy=[pscustomobject]@{TaskPath='\Other\';TaskName='Patchplan Home Agent - Windows Update'}
+Assert-True ($null -eq (Get-HomeTask 'Patchplan Home Agent - Windows Update')) 'Do not match a task in another folder'
+$denied=$false
+try {Get-HomeTask 'Patchplan Home Agent - Windows Update' -Required} catch {$denied=$_.Exception.Message -like 'PPH_TASK_LOOKUP*'}
+Assert-True $denied 'Required missing task must fail'
+$script:providerFails=$true;$denied=$false
+try {Get-HomeTask 'Patchplan Home Agent - Windows Update'} catch {$denied=$_.Exception.Message -like 'Synthetic scheduler*'}
+Assert-True $denied 'Provider failure must not look like missing task'
 Write-Host 'PASS: Windows task policy (no execution limit, IgnoreNew, safe normalization of existing tasks)'

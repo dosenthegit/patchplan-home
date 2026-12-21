@@ -71,7 +71,7 @@ $sha=[Security.Cryptography.SHA256]::Create()
 try {$pin=[BitConverter]::ToString($sha.ComputeHash($raw)).Replace('-','').ToLowerInvariant()} finally {$sha.Dispose()}
 $m=[Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json
 if ($pin -cne $approval.ManifestSHA256 -or $m.version -cne $approval.Version -or $m.schema -cne 'patchplan-release-v1' -or $m.profile -cne 'home' -or $m.target -cne 'windows-amd64') {throw 'Independent approval does not match the manifest.'}
-$task=Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction Stop
+$task=Get-HomeTask $taskName -Required
 if ($task.State -eq 'Running') {throw 'Wait until the agent is idle before provisioning Guard.'}
 $enabled=$task.Settings.Enabled
 $guardOK=$false

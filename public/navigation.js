@@ -25,7 +25,7 @@ const $ = selector => document.querySelector(selector);
 
 const sections=[
   ['Workspace',[
-    ['Overview','overview','grid'],['Host inventory','hosts','server'],['Agent status','agents','activity'],
+    ['Overview','overview','grid'],['Host inventory','hosts','server'],['Agent management','agents','activity'],
     ['Package inventory','package-inventory','box','/package-inventory']]],
   ['Patch management',[
     ['Patches','patches','layers','/patches'],['Vulnerabilities','vulnerabilities','shield','/vulnerabilities'],

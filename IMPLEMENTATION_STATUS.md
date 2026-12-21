@@ -2,6 +2,10 @@
 
 **DEVELOPMENT CANDIDATE – NOT RELEASE-APPROVED.** Native tests, production signing and Go 1.27 toolchain are unavailable in the original implementation environment. This record was updated and committed after each stage to allow resuming work without repeating analysis. The English edition preserves the historical decisions, results and traceability; full original wording remains in Git history.
 
+## RC4 follow-up K33–K35
+
+The package release is now 3.2.2; runtime/Guard components remain 3.2.0, server 3.3.0 and API 1. Exact root task lookup, pre-replacement normalization, clearer agent management and local interactive maintenance menus are implemented. The pinned migration fixture passed locally. Native Windows, Docker, real browser and complete acceptance tests remain outstanding. See [VERIFICATION-K33-K35.md](VERIFICATION-K33-K35.md) for the test results and required re-test. RC4 is not release approved.
+
 ## RC3 follow-up K32
 
 The migration job at commit `aa318264cfccb53a364348abef1d3c860937d2fe`

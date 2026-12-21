@@ -31,7 +31,7 @@ jobs:
       - name: Python suites
         run: |
           set -e
-          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy docker-build-sim; do python3 -I scripts/$t.test.py; done
+          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu docker-build-sim; do python3 -I scripts/$t.test.py; done
           python3 -I scripts/check-shared-sources.py
           python3 -I scripts/check-git-files.py
           python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
@@ -114,7 +114,7 @@ jobs:
           if (!(Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'Native Windows bridge missing' }
           $tests = @(Get-ChildItem scripts -Filter '*.test.ps1' -File | Sort-Object Name)
           if (!$tests.Count) { throw 'No Windows tests found' }
-          if ('windows-go-bridge.test.ps1' -notin $tests.Name) { throw 'Mandatory bridge test missing' }
+          if ('windows-go-bridge.test.ps1' -notin $tests.Name -or 'windows-task-native.test.ps1' -notin $tests.Name) { throw 'Mandatory bridge or native task test missing' }
           $failures = [Collections.Generic.List[string]]::new()
           foreach ($shell in 'powershell.exe','pwsh.exe') {
             foreach ($t in $tests) {

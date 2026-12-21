@@ -36,6 +36,15 @@ def main():
     assert 'Set-HomeTaskSettings $task' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Repair')
     assert "Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)" in ps['packaging/Upgrade-Windows.ps1']
     normalize = body(deploy, 'Set-HomeTaskSettings')
+    lookup = body(deploy, 'Get-HomeTask')
+    assert "Get-ScheduledTask -ErrorAction Stop" in lookup
+    assert "TaskPath -eq '\\'" in lookup and "TaskName -eq $Name" in lookup
+    assert "$Required" in lookup and "PPH_TASK_LOOKUP" in lookup
+    for name, source in ps.items():
+        assert "TaskPath ''" not in source, name
+        assert not re.search(r"Get-ScheduledTask -TaskName", source), name
+    upgrade = ps['packaging/Upgrade-Windows.ps1']
+    assert upgrade.index("Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)") < upgrade.index("$marker=Join-Path $base 'upgrade-transaction.json'")
     assert "$settings.Enabled=$current.Settings.Enabled" in normalize and "State -eq 'Running'" in normalize   # never enables, never touches a running task
     # Upgrade, repair, rollback and uninstall refuse while a mutation may run; nothing waits with a kill.
     assert "'executor.lock'" in ps['packaging/Uninstall-Runner.ps1'] and 'An installation step may still be running' in ps['packaging/Uninstall-Runner.ps1']

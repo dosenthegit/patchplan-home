@@ -65,7 +65,7 @@ if ($existing -and (Test-Path -LiteralPath $localMaint)) {
  }
  return
 }
-if (!$existing -and ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue))) {
+if (!$existing -and ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $taskName }))) {
  Write-Host 'An incomplete deployment exists without usable credentials. No new code will be requested until it is removed.'
  $removeMode=Read-Host 'Type REMOVE to remove the incomplete channel or press Enter to cancel'
  if ($removeMode -ceq 'REMOVE') {

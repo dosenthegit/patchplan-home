@@ -1,0 +1,89 @@
+name: RC4 Synology Lab (NOT RELEASE APPROVED)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Require successful CI at this exact main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f status=success -f per_page=100 | \
+            python3 -c 'import json, os, sys; runs=json.load(sys.stdin)["workflow_runs"]; assert any(r["head_sha"]==os.environ["GITHUB_SHA"] and r["head_branch"]=="main" and r["event"] in ("push","workflow_dispatch") and r["conclusion"]=="success" for r in runs), "No successful CI run for this exact main commit"'
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the RC4 candidate and unchanged strict security boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -c 'import json; d=json.load(open("package.json")); assert d["version"]=="3.3.0" and d["agentVersion"]=="3.2.2"'
+          git diff --exit-code 2ab338ca1000adf5d5e4a70c78cd3bda5630b066 HEAD -- server-lock.mjs home-login.mjs scripts/image-runtime-smoke.sh
+      - uses: actions/setup-node@v5
+        with: {node-version: '26'}
+      - name: Test Synology overlay and strict boundary
+        run: PATCHPLAN_TIMEZONE=Europe/Stockholm node --test synology-lab/overlay.test.mjs
+      - name: Refuse the derivative Dockerfile in the release gate
+        run: |
+          python3 -I - <<'PYTHON'
+          import runpy
+          from pathlib import Path
+          gate=runpy.run_path('scripts/release-gate.py')
+          failures,_=gate['check_dockerfile'](Path('synology-lab/Dockerfile').read_text())
+          assert failures, 'The isolated lab Dockerfile must never qualify for release'
+          print('PASS: Lab Dockerfile is not accepted by the release gate')
+          PYTHON
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.5', cache: false}
+      - uses: actions/setup-python@v6
+        with: {python-version: '3.12'}
+      - name: Build and sign RC4 lab packages with existing lab key
+        shell: bash
+        env:
+          LAB_KEY: ${{ secrets.RC1_LAB_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          bash scripts/build-lab-image.sh rc4
+      - name: Start the exact signed RC4 image before export
+        run: bash scripts/image-runtime-smoke.sh patchplan-home:3.3.0-rc4 prebuilt
+
+      - name: Build separate Synology derivative of the verified strict RC4
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx build --builder default --load --pull=false --metadata-file synology-lab-image-metadata.json -t patchplan-home:3.3.0-rc4-synology-lab synology-lab
+      - name: Check lab image with seccomp disabled only on the isolated runner
+        run: bash synology-lab/smoke.sh
+      - name: Export lab-only image, trust and traceability
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir synology-lab-output
+          docker save patchplan-home:3.3.0-rc4-synology-lab | gzip > synology-lab-output/patchplan-rc4-synology-lab.tar.gz
+          cp release-packages/RELEASE-TRUST.txt synology-lab-image-metadata.json synology-lab-output/
+          docker image inspect patchplan-home:3.3.0-rc4-synology-lab --format '{{.Id}}' > synology-lab-output/IMAGE-ID.txt
+          docker image inspect patchplan-home:3.3.0-rc4 --format '{{.Id}}' > synology-lab-output/BASE-IMAGE-ID.txt
+          git rev-parse HEAD > synology-lab-output/SOURCE-COMMIT.txt
+          printf '%s\n' 'SYNOLOGY LAB - NOT RELEASE APPROVED' 'Reduced kernel isolation. Isolated test devices only.' > synology-lab-output/NOT-RELEASE-APPROVED.txt
+          cp synology-lab/compose.synology-lab.yaml synology-lab-output/
+          (cd synology-lab-output && sha256sum patchplan-rc4-synology-lab.tar.gz RELEASE-TRUST.txt IMAGE-ID.txt BASE-IMAGE-ID.txt SOURCE-COMMIT.txt NOT-RELEASE-APPROVED.txt compose.synology-lab.yaml synology-lab-image-metadata.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: patchplan-rc4-synology-lab-amd64-NOT-RELEASE-APPROVED
+          path: synology-lab-output/
+          if-no-files-found: error
+          retention-days: 7

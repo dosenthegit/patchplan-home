@@ -145,13 +145,13 @@ if (!$Resume) {
  }
 } else {
  # A missing task after a successful enrollment can be recreated without a new code.
- $current=Get-ScheduledTask -TaskName $task -TaskPath '\' -ErrorAction SilentlyContinue
+ $current=Get-HomeTask $task
  if (!$current) {New-HomeDisabledTask $task $runtime $Channel}
  else {
   Assert-HomeTask $current $runtime $Channel
   if ($current.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle.'}
   Disable-ScheduledTask -InputObject $current | Out-Null
-  if ((Get-ScheduledTask -TaskName $task -TaskPath '\').State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle, then Repair again.'}
+  if ((Get-HomeTask $task -Required).State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle, then Repair again.'}
   Set-HomeTaskSettings $task  # K-04
  }
 }
@@ -159,7 +159,7 @@ Assert-HomeProtected $runtime
 Assert-HomeProtected "$runtime\runner.json"
 $actual=Get-Content -LiteralPath "$runtime\runner.json" -Raw | ConvertFrom-Json
 Assert-HomeSettings $actual $Server $Channel
-$current=Get-ScheduledTask -TaskName $task -TaskPath '\' -ErrorAction Stop
+$current=Get-HomeTask $task -Required
 Assert-HomeTask $current $runtime $Channel
 if ($Resume -and $PSBoundParameters.ContainsKey('TlsPolicy')) {
  $actual | Add-Member -NotePropertyName tlsPolicy -NotePropertyValue $TlsPolicy -Force

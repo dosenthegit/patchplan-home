@@ -4,8 +4,8 @@
 set -Eeuo pipefail
 trap 'rc=$?; echo "FAIL: Synology smoke line $LINENO (exit $rc)" >&2; exit "$rc"' ERR
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
-base=patchplan-home:3.3.0-rc3
-lab=patchplan-home:3.3.0-rc3-synology-lab
+base=patchplan-home:3.3.0-rc4
+lab=patchplan-home:3.3.0-rc4-synology-lab
 test "$(docker image inspect -f '{{index .Config.Labels "org.patchplan.release-approved"}}' "$lab")" = false
 test "$(docker image inspect -f '{{index .Config.Labels "org.patchplan.variant"}}' "$lab")" = synology-lab
 test "$(docker image inspect -f '{{.Id}}' "$base")" != "$(docker image inspect -f '{{.Id}}' "$lab")"

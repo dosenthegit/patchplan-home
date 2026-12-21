@@ -402,7 +402,7 @@ function inventory() {
 }
 function agentView() {
   const d = data(), agentCounts = agentViewStates.map(a => d.hosts.filter(h=>contact(h).status===a).length);
-  return header('Agent status','Identify hosts with missing agents, stale contact or unknown status.',btn('Install agent','agent-install','download')+btn('Refresh','refresh-contacts','history')+(securityInfo?.role==='admin'?'<a class="button" href="/settings?tab=agents">Agent settings</a>':''))+
+  return header('Agent management','Manage enrollment and inspect reported agent health. Maintenance runs locally on each host.',btn('Install agent','agent-install','download')+btn('Local maintenance','agent-maintenance','filter')+btn('Package downloads','agent-downloads','download')+btn('Refresh','refresh-contacts','history')+(securityInfo?.role==='admin'?'<a class="button" href="/settings?tab=agents">Agent settings</a>':''))+
     (!demo && contactError ? '<p class="scheduler-message" role="status">'+esc(contactError)+'</p>' : '')+
     metrics(agentViewStates.map((a,i)=>[a,agentCounts[i],
       ['All expected channels contacted recently','No registered agent','Last contact exceeds the threshold','Registered agent has yet to connect','Expected channels have different contact states','Contact status unavailable','Agent reported completed local removal'][i],
@@ -450,12 +450,11 @@ async function agentPermissions(host){
 function agentRow(host) {
   const summary = contact(host);
   const runners = agentContacts?.get(host.id) ?? [];
-  const admin = !demo && securityInfo?.role==='admin';
   const channelIds = host.os==='Windows' ? ['windows-update','winget'] : ['linux'];
   const [primaryChannel, secondaryChannel] = channelIds.map(channel=>{
     const runner = runners.find(entry=>entry.channel===channel);
     const status = channelContact(runner);
-    const labels={current:'Up to date',available:'Update available',required:'Update required',newer:'Newer than server package',unknown:'Version unknown'};
+    const labels={current:'Component matches target',available:'Component update available',required:'Component update required',newer:'Newer component than target',unknown:'Version unknown'};
     const updateStatus=runner && runner.agent_version ? (labels[runner.versionStatus]||'Version unknown')+
       (runner.versionStatus==='available'?' ('+runner.target+')':'')+' · Guard '+(runner.guard_version?runner.guard_version+' · '+labels[runner.guardStatus]:'unreported')+
       ' · API '+(runner.agent_api||'1 (legacy)')+(runner.update_available?' · Upgrade locally':'')+
@@ -475,7 +474,7 @@ function agentRow(host) {
     esc(host.name)+'</b></button><small>'+esc(host.os+' · '+host.site)+'</small></td><td>'+
     tag(summary.status)+'</td><td>'+primaryChannel+'</td><td>'+(secondaryChannel || scanner || '—')+'</td><td>'+
     (!demo?btn('Permissions','agent-permissions:'+esc(host.id),'shield')+(runners.some(r=>r.permissions?.state==='review')?tag('Review','amber'):''):'')+
-    btn('Agent logs','agent-logs:'+host.id,'history')+(admin?'<button type="button" class="button" data-action="agent-token:'+esc(host.id)+'">Manage token</button>':'')+'</td></tr>';
+    btn('Agent logs','agent-logs:'+host.id,'history')+(!demo?btn('Manage agent','agent-manage:'+esc(host.id),'filter'):'')+'</td></tr>';
 }
 
 const isAlpineHost = (os, version) => os==='Linux' && /\balpine\b/i.test(version || '');
@@ -486,20 +485,19 @@ function alpineHostSaved(hostId) {
   const canEnroll = securityInfo?.role==='admin';
   showDialog('Install the Alpine agent','Host saved. Complete these steps to bring it online.',
     alpinePrerequisites()+
-    '<p>'+ (canEnroll?'Open Manage token to create the Linux credential.':'Ask a Patchplan administrator to create the Linux credential in Manage token.')+
-    ' Run the Linux installation command on the host as root. Then check <a href="/#agents" data-nav="agents" data-close-dialog>Agent status</a> for first contact.</p>',
-    '',null,canEnroll?btn('Manage token','agent-token:'+hostId,'shield'):'');
+    '<p>'+ (canEnroll?'Open Manage agent to enroll the Linux channel.':'Ask a Patchplan administrator to create the Linux credential in Manage agent.')+
+    ' Run the Linux installation command on the host as root. Then check <a href="/#agents" data-nav="agents" data-close-dialog>Agent management</a> for first contact.</p>',
+    '',null,canEnroll?btn('Manage agent','agent-manage:'+hostId,'shield'):'');
 }
 
-function agentTokenForm(host) {
-  if (!host) return;
+function agentTokenForm(host, selectedChannel, action='create') {
+  if (!host || demo || securityInfo?.role!=='admin') return;
   const channels = (host.os==='Linux'?['linux']:['windows-update','winget']).map(c=>[channelName[c],c]);
-  showDialog('Register agent · '+host.name,'Use a five-minute, single-use enrollment code over HTTPS.',
-    field('Agent channel',select('channel',channels,channels[0][1]))+
-    field('Action',select('token-action',[['Create enrollment code','create'],['Revoke credentials','revoke']],'create'))+
-    '<p class="muted">Copy the command shown after creating the code. Choose permissions on the host.</p>',
-    'Apply',async form=>{
-      const revoke = get(form,'token-action') === 'revoke', channel = get(form,'channel');
+  showDialog((action==='revoke'?'Revoke credentials · ':'Enroll agent · ')+host.name,'Enrollment codes are single-use and expire after five minutes.',
+    field('Agent channel',select('channel',channels,channels.some(c=>c[1]===selectedChannel)?selectedChannel:channels[0][1]))+
+    (action==='revoke'?'<p>Revoking credentials stops authenticated reporting. It does not uninstall the agent, interrupt a running job, or change local permissions.</p><label class="check-inline"><input type="checkbox" required> I understand that this revokes the selected channel credential.</label>':'<p>New installations and re-enrollment require a new code. For an existing host, remove the selected agent locally before creating a replacement code. Choose permissions on the host.</p>'),
+    action==='revoke'?'Revoke credentials':'Create enrollment code',async form=>{
+      const revoke = action==='revoke', channel = get(form,'channel');
       busy = true;
       try {
         const response = await fetch('/api/schedule/runner',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -997,7 +995,7 @@ document.addEventListener('click', event => {
   }
   const button = event.target.closest('[data-action]');
   if (!button || button.disabled) return;
-  const [action,a] = button.dataset.action.split(':');
+  const [action,a,b] = button.dataset.action.split(':');
   const d = data();
   const actions = {
     'mode':()=>{
@@ -1056,7 +1054,12 @@ document.addEventListener('click', event => {
         status.textContent='Command selected. Use Ctrl+C or Cmd+C to copy.';
       }
     },
-    'agent-install':()=>agentInstallationGuide(),
+    'agent-install':()=>agentInstallationGuide(a),
+    'agent-maintenance':()=>agentMaintenanceGuide(a),
+    'agent-downloads':()=>agentDownloadsGuide(),
+    'agent-manage':()=>agentManage(d.hosts.find(h=>h.id===a)),
+    'agent-enroll':()=>agentTokenForm(d.hosts.find(h=>h.id===a),b),
+    'agent-revoke':()=>agentTokenForm(d.hosts.find(h=>h.id===a),b,'revoke'),
     'agent-token':()=>agentTokenForm(d.hosts.find(h=>h.id===a)),
     'guide-note':()=>guideForm(Number(a)),
     'close':()=>{if(!busy)dialog.close();},
@@ -1102,18 +1105,72 @@ document.addEventListener('change',async event=>{
     } finally { input.disabled=false; }
   }
 });
-async function agentInstallationGuide() {
-  const intro='Copy an installation command to the host. A new host also needs a one-time enrollment code.';
-  const channels = ['linux','windows-update','winget'];
-  if (!dialog.open) returnFocus = document.activeElement;
-  onSubmit = null;
-  dialog.innerHTML = '<header class="dialog-head"><div><h2 id="dialog-title" tabindex="-1">Install agent</h2><p>'+
-    esc(intro)+'</p></div><button type="button" class="icon-btn" data-action="close" aria-label="Close">'+icon('close')+
-    '</button></header><div class="dialog-body">'+
-    channels.map(channel=>'<section><h3>'+esc(channelName[channel])+'</h3>'+enrollmentInstructions(channel)+'</section>').join('')+'</div>'+ 
-    '<footer><button type="button" class="button" data-action="close">Close</button></footer>';
-  if (!dialog.open) dialog.showModal();
-  else $('#dialog-title').focus();
+const agentChannels=['linux','windows-update','winget'];
+function agentGuideTabs(action, channel){
+  return '<div class="agent-guide-tabs" aria-label="Agent channel">'+agentChannels.map(c=>
+    '<button type="button" class="button '+(c===channel?'primary':'')+'" aria-pressed="'+(c===channel)+'" data-action="'+action+':'+c+'">'+esc(channelName[c])+'</button>'
+  ).join('')+'</div>';
+}
+function readOnlyDialog(title, subtitle, body){
+  showDialog(title,subtitle,body,'',null);
+  dialog.querySelector('footer button').textContent='Close';
+}
+function agentInstallationGuide(channel='linux') {
+  if(!agentChannels.includes(channel))return;
+  readOnlyDialog('Install agent','New hosts and re-enrollment only.',
+    agentGuideTabs('agent-install',channel)+
+    '<ol><li>Select the host in Agent management and choose Manage agent, then Enroll.</li><li>Compare the independently published release trust sheet.</li><li>Run the command on the host and enter the enrollment code when asked.</li></ol>'+
+    enrollmentInstructions(channel)+
+    '<p>Already installed? Use local maintenance instead.</p>'+btn('Local maintenance','agent-maintenance:'+channel,'filter'));
+}
+function agentMaintenanceGuide(channel='linux'){
+  if(!agentChannels.includes(channel))return;
+  const linux=channel==='linux';
+  const base=linux?'sudo patchplan-home-maint':"& 'C:\\Program Files\\Patchplan Home Guard\\Maint-Windows.ps1'";
+  const command=(operation,extra='')=>base+(linux?' ':' -Operation ')+operation+(linux?'':' -Channel '+channel)+(extra?' '+extra:'');
+  const menu=command(linux?'menu':'Menu');
+  const block=(title,desc,cmd)=>'<section class="agent-operation"><h3>'+title+'</h3><p>'+desc+'</p><pre class="runner-token">'+esc(cmd)+'</pre></section>';
+  readOnlyDialog('Local maintenance','Run on the host as '+(linux?'root':'administrator in elevated 64-bit PowerShell')+'.',
+    agentGuideTabs('agent-maintenance',channel)+
+    block('Interactive menu','Available from agent package 3.2.2. Older installations use the individual commands below.',menu)+
+    block('Status and diagnosis','Inspect local release, credential-independent maintenance checks and holds.',command(linux?'status':'Status'))+
+    block('Repair','Offline: verify and restore the existing deployment without changing permissions.',command(linux?'repair':'Repair'))+
+    block('Upgrade','Verify a signed package against the local trust store and confirm locally. '+(linux?'':'Updates both installed Windows channels because they share the Guard.'),command(linux?'upgrade':'Upgrade',linux?'--download':'-Download'))+
+    block('Rollback','Restore the previous verified release. '+(linux?'':'Affects both installed Windows channels.'),command(linux?'rollback':'Rollback'))+
+    block('Uninstall or re-enroll','Remove this channel locally. Normal removal retains Guard history. For a new token or permission profile, enroll again after removal. Full removal requires explicit local confirmation.',command(linux?'uninstall':'Uninstall'))+
+    '<p>Use the supported cleanup/recovery options locally; the server cannot elevate permissions or remotely run maintenance.</p>');
+}
+function agentDownloadsGuide(){
+  const version=securityInfo?.agentVersion;
+  const signed=securityInfo?.releaseTrust?.status==='SIGNED';
+  const files=/^\d+\.\d+\.\d+$/.test(version)&&signed?['linux-amd64','linux-arm64','windows-amd64'].map(target=>{
+    const name='patchplan-home-'+version+'-'+target+'.zip';
+    return '<li><a download href="/api/home-packages/'+name+'">'+esc(name)+'</a></li>';
+  }).join(''):'';
+  readOnlyDialog('Package downloads','Manual signed packages, not enrollment codes.',
+    (files?'<ul>'+files+'</ul>'+releaseTrustNotice(true)+releaseTrustNotice(false):'<p>'+ (securityInfo?.role!=='admin'?'Package downloads require a Patchplan administrator.':'No signed Home packages are available.')+'</p>')+
+    '<p>Verify the package locally against your trusted release key before running any scripts. A download is not proof of verification.</p>'+
+    '<pre class="runner-token">'+esc(String.raw`sudo patchplan-home-maint verify --zip /path/to/package.zip
+& 'C:\Program Files\Patchplan Home Guard\Maint-Windows.ps1' -Operation Verify -Zip C:\path\package.zip`)+'</pre>');
+}
+function agentManage(host){
+  if(!host||demo)return;
+  const channels=host.os==='Windows'?['windows-update','winget']:['linux'];
+  const runners=agentContacts?.get(host.id)||[];
+  const admin=securityInfo?.role==='admin';
+  readOnlyDialog('Manage agent · '+host.name,'Reported contact and local maintenance are separate from enrollment credentials.',
+    (contactError?'<p class="error">Contact refresh failed; reported state may be stale.</p>':'')+
+    channels.map(channel=>{
+      const runner=runners.find(r=>r.channel===channel);
+      const status=channelContact(runner);
+      const active=runner&&!runner.uninstalled_at;
+      return '<section class="agent-operation"><h3>'+esc(channelName[channel])+' '+tag(status.status)+'</h3>'+
+        '<p>Reported runtime: '+esc(active?runner.agent_version||'Unknown':'Not reported')+' · Signed package offered: '+esc(securityInfo?.releaseTrust?.status==='SIGNED'?securityInfo.agentVersion:securityInfo?.agentVersion?securityInfo.agentVersion+' (signing status unavailable)':'Unavailable')+'</p>'+
+        (active?'<p>Last contact: '+fmt(status.lastSeen)+' · Local profile: '+esc(runner.permissions?.agentProfile||'Unknown')+'</p>':'')+
+        '<div class="agent-guide-tabs">'+(admin?btn(active?'Re-enroll':'Enroll','agent-enroll:'+esc(host.id)+':'+channel,'shield')+(active?btn('Revoke credentials','agent-revoke:'+esc(host.id)+':'+channel,'shield'):''):'')+
+        btn('Install command','agent-install:'+channel,'download')+btn('Local maintenance','agent-maintenance:'+channel,'filter')+'</div></section>';
+    }).join('')+
+    '<div class="agent-guide-tabs">'+btn('Permissions','agent-permissions:'+esc(host.id),'shield')+btn('Agent logs','agent-logs:'+esc(host.id),'history')+btn('Package downloads','agent-downloads','download')+'</div>');
 }
 
 function releaseTrustNotice(linux){
@@ -1129,16 +1186,10 @@ function enrollmentInstructions(channel){
  const url=securityInfo?.agentOrigin;
  if(!/^\d+\.\d+\.\d+$/.test(version)||!url?.startsWith('https://'))return '<p>Home agent unavailable.</p>';
  const linux=channel==='linux';
- const links=(linux?['linux-amd64','linux-arm64']:['windows-amd64']).map(target=>{
-  const name='patchplan-home-'+version+'-'+target+'.zip';
-  return '<p><a download href="/api/home-packages/'+name+'">Download '+name+'</a></p>';
- }).join('');
+ if(securityInfo?.releaseTrust?.status!=='SIGNED')return releaseTrustNotice(linux)||'<p>Installation commands and release trust metadata require a Patchplan administrator.</p>';
  const command=securityInfo?.installCommands?.[channel];
  if(!command)return '<p>Home installer unavailable.</p>';
- return '<p>Copy this command to '+(linux?'the Linux terminal (remove sudo if already root)':'an elevated 64-bit PowerShell')+'. The installer verifies the signed build before running, detects the architecture and asks for permissions locally. Use a fresh enrollment code for a new agent.</p>'+releaseTrustNotice(linux)+'<textarea class="runner-token" readonly rows="4" aria-label="Installation command">'+esc(command)+'</textarea>'+btn('Copy command','copy-installer','clipboard')+' <span role="status"></span>'+
-  (linux?'<p><strong>Existing hosts (3.3.0 or later):</strong> do not run the command above. Use the local tool on the host; repair and removal work offline:</p><pre class="runner-token">sudo patchplan-home-maint status\nsudo patchplan-home-maint repair\nsudo patchplan-home-maint uninstall\nsudo patchplan-home-maint upgrade --download</pre><p class="muted">Hosts installed before 3.3.0 migrate once with the command above (verified upgrade that installs the local tool).</p>':
-   '<p><strong>Existing hosts (3.3.0 or later):</strong> use the local tool in an elevated PowerShell; repair and removal work offline:</p><pre class="runner-token">&amp; \'C:\\Program Files\\Patchplan Home Guard\\Maint-Windows.ps1\' -Operation Status -Channel '+esc(channel)+'\n&amp; \'C:\\Program Files\\Patchplan Home Guard\\Maint-Windows.ps1\' -Operation Repair -Channel '+esc(channel)+'\n&amp; \'C:\\Program Files\\Patchplan Home Guard\\Maint-Windows.ps1\' -Operation Uninstall -Channel '+esc(channel)+'\n&amp; \'C:\\Program Files\\Patchplan Home Guard\\Maint-Windows.ps1\' -Operation Upgrade -Download -Channel '+esc(channel)+'</pre>')+
-  '<details><summary>Manual verified ZIP downloads</summary>'+links+'</details>';
+ return '<p>Copy this command to '+(linux?'the Linux terminal (remove sudo if already root)':'an elevated 64-bit PowerShell')+'. The installer verifies the signed build before running, detects the architecture and asks for permissions locally. Use a fresh enrollment code for a new agent.</p>'+releaseTrustNotice(linux)+'<textarea class="runner-token" readonly rows="4" aria-label="Installation command">'+esc(command)+'</textarea>'+btn('Copy command','copy-installer','clipboard')+' <span role="status"></span>';
 
 }
 
@@ -1154,8 +1205,8 @@ dialog.addEventListener('submit',async event=>{
       onSubmit = null;
       dialog.innerHTML = '<header class="dialog-head"><div><h2 id="dialog-title">'+(message.expires?'One-time enrollment code':'Agent token')+'</h2><p>'+
         (message.expires?'Enter this code on the matching device before '+esc(fmt(message.expires))+'.':'Save this token in the agent configuration. It is shown only once.')+'</p></div></header>'+
-        '<div class="dialog-body">'+enrollmentInstructions(message.channel)+
-        field(message.expires?'Enrollment code':'Token',input('token',message.token,'class="runner-token" readonly'))+'</div>'+
+        '<div class="dialog-body">'+field(message.expires?'Enrollment code':'Token',input('token',message.token,'class="runner-token" readonly autocomplete="off"'))+
+        enrollmentInstructions(message.channel)+'</div>'+
         '<footer><button type="button" class="button" data-action="close">Close</button></footer>';
       dialog.querySelector('[name="token"]').select();
       render();
@@ -1172,7 +1223,7 @@ dialog.addEventListener('submit',async event=>{
   } finally { submit.disabled=false; }
 });
 dialog.addEventListener('cancel',event=>{if(busy) event.preventDefault();});
-dialog.addEventListener('close',()=>{if(history.state?.card)history.replaceState({...history.state,card:null},'');if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});});
+dialog.addEventListener('close',()=>{if(!dialog.open){dialog.replaceChildren();onSubmit=null;} if(history.state?.card)history.replaceState({...history.state,card:null},'');if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});});
 function restoreView(){
   view=currentRoute();
   ({filters,hostPage,groupBy,searchQuery,historyPage}=history.state?.selection||{filters:{},hostPage:1,groupBy:'',searchQuery:'',historyPage:1});

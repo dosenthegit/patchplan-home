@@ -62,11 +62,11 @@ function Assert-NoReparseTree([string]$Path) {
  }
 }
 function Disable-IdleTask([string]$Name) {
- $task=Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
+ $task=Get-HomeTask $Name
  if ($task) {
   if ($task.State -eq 'Running') {throw ('A task is running: '+$Name+'; retry when it is idle.')}
   if ($task.Settings.Enabled) {$script:disabledHomeTasks+= $Name;Disable-ScheduledTask -InputObject $task | Out-Null}
-  if ((Get-ScheduledTask -TaskName $Name -TaskPath '\').State -eq 'Running') {throw 'Task became active; retry when idle.'}
+  if ((Get-HomeTask $Name -Required).State -eq 'Running') {throw 'Task became active; retry when idle.'}
  }
 }
 if (-not $PSCmdlet.ShouldProcess($dir,'Remove local Patchplan agent and enrollment credentials')) {return}
@@ -84,7 +84,7 @@ try {
   Assert-PlainPath (Join-Path $base 'controller.lock')
   $controller=[IO.File]::Open((Join-Path $base 'controller.lock'),'OpenOrCreate','ReadWrite','None')
   $other=if ($Channel -eq 'windows-update') {'WinGet System'} else {'Windows Update'}
-  $lastMachine=-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$other))) -and -not (Get-ScheduledTask -TaskName ('Patchplan Home Agent - '+$other) -TaskPath '\' -ErrorAction SilentlyContinue)
+  $lastMachine=-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$other))) -and -not (Get-HomeTask ('Patchplan Home Agent - '+$other))
   if ($lastMachine) {Disable-IdleTask 'Patchplan Home Local Release Check'}
  }
  if (Test-Path -LiteralPath $dir) {
@@ -130,19 +130,19 @@ try {
    if ($settings -and $settings.PSObject.Properties['channel'] -and $settings.channel -cne $Channel) {throw 'Installed channel does not match the requested removal.'}
   }
   # Commit removal only after all checks and local runner locks succeed.
-  $task=Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+  $task=Get-HomeTask $taskName
   if ($task) {Unregister-ScheduledTask -InputObject $task -Confirm:$false}
   $committedRemoval=$true
   $goJob.Dispose();$goJob=$null
   $runner.Dispose();$runner=$null
   Remove-Item -LiteralPath $dir -Recurse -Force
  } else {
-  $task=Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+  $task=Get-HomeTask $taskName
   if ($task) {Unregister-ScheduledTask -InputObject $task -Confirm:$false}
   $committedRemoval=$true
  }
  if ($lastMachine) {
-  $task=Get-ScheduledTask -TaskName 'Patchplan Home Local Release Check' -TaskPath '\' -ErrorAction SilentlyContinue
+  $task=Get-HomeTask 'Patchplan Home Local Release Check'
   if ($task) {Unregister-ScheduledTask -InputObject $task -Confirm:$false}
   foreach ($name in 'native.json','last-check.json') {
    $path=Join-Path $base $name;Assert-PlainPath $path
@@ -157,7 +157,7 @@ try {
   foreach ($pausedName in $script:disabledHomeTasks) {Enable-ScheduledTask -TaskName $pausedName -TaskPath '\' | Out-Null}
  }
 }
-if ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue)) {throw 'Agent components remain.'}
+if ((Test-Path -LiteralPath $dir) -or (Get-HomeTask $taskName)) {throw 'Agent components remain.'}
 Write-Output 'Local channel removed. Shared Guard and protected replay history retained.'
 if (Send-HomeUninstallReceipt $settings $Channel) {
  Write-Output 'PPH_UNINSTALLED: server acknowledged local removal; old agent credential revoked.'

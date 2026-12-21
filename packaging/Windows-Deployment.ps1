@@ -61,16 +61,23 @@ function Test-HomeTaskSettings($Task) {
     return ([string]$Task.Settings.ExecutionTimeLimit -in 'PT0S','' -and [string]$Task.Settings.MultipleInstances -eq 'IgnoreNew' -and
             -not $Task.Settings.StopIfGoingOnBatteries)
 }
+# Enumerate the scheduler once, then match the exact root task. A missing task is
+# different from a failed CIM/provider query; never turn a provider failure into absence.
+function Get-HomeTask([string]$Name,[switch]$Required) {
+    $found=@(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $Name })
+    if ($found.Count -gt 1 -or ($Required -and $found.Count -ne 1)) {throw 'PPH_TASK_LOOKUP: Expected one root scheduled task.'}
+    if ($found.Count -eq 1) {return $found[0]}
+}
 # Normalizes an existing task (created before 3.3.0 with a 12-hour limit) without changing whether
 # it is enabled, its action, triggers or principal. Callers have already checked it is not running.
 function Set-HomeTaskSettings([string]$Name) {
-    $current=Get-ScheduledTask -TaskName $Name -TaskPath '' -ErrorAction Stop
+    $current=Get-HomeTask $Name -Required
     if (Test-HomeTaskSettings $current) {return}
     if ($current.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle.'}
     $settings=New-HomeTaskSettings
     $settings.Enabled=$current.Settings.Enabled
-    Set-ScheduledTask -TaskName $Name -TaskPath '' -Settings $settings | Out-Null
-    if (!(Test-HomeTaskSettings (Get-ScheduledTask -TaskName $Name -TaskPath '' -ErrorAction Stop))) {throw 'PPH_TASK_SETTINGS: Could not remove the task time limit.'}
+    Set-ScheduledTask -TaskName $Name -TaskPath '\' -Settings $settings | Out-Null
+    if (!(Test-HomeTaskSettings (Get-HomeTask $Name -Required))) {throw 'PPH_TASK_SETTINGS: Could not remove the task time limit.'}
 }
 function New-HomeDisabledTask([string]$Name,[string]$Runtime,[string]$Channel) {
     $exe=Get-HomeTaskExecutable $Channel

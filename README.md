@@ -2,9 +2,9 @@
 
 Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 RC3 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
+**3.3.0 RC4 is a development candidate – NOT RELEASE-APPROVED.** Patchplan Home 3.2.3 remains the official baseline. See `IMPLEMENTATION_STATUS.md` for current status and `docs/` for the security model and compatibility.
 
-Versions: server 3.3.0, agent packages 3.2.1, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
+Versions: server 3.3.0, agent packages 3.2.2, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1 ([compatibility](docs/COMPATIBILITY.md)).
 
 ## Server on Ubuntu with Dockhand and Synology
 
@@ -135,13 +135,13 @@ the existing lab key and verifies health before exporting the image. See
 ## Install an agent (normal workflow)
 
 1. Sign in to Home over HTTPS. Add the host in Host inventory.
-2. Under Agent status, select the host and Manage token. Create a one-time code for the correct channel (Linux, Windows Update or WinGet). The code is valid for five minutes and can enroll only one agent once.
+2. Under Agent management, select Manage agent and Enroll. Create a one-time code for the correct channel (Linux, Windows Update or WinGet). The code is valid for five minutes and can enroll only one agent once.
 3. Click **Copy command** and **compare the launcher SHA-256 in the command against the independently published release trust sheet**. The launcher carries the public release key and verifier, making this comparison the trust decision. Then run the command on the host:
    - Linux: terminal with sudo or root (omit the initial sudo if already root). AMD64 and ARM64 are selected automatically. Bash, Python 3, curl, coreutils, flock, getent and user-management tooling, plus systemd or Alpine OpenRC, are required.
    - Windows: elevated 64-bit PowerShell on x64 Windows. Local execution policy must permit the verified installer. Do not weaken security requirements. WinGet is a separate optional system channel requiring its own code, WinGet for SYSTEM and locally accepted agreements.
 4. The launcher verifies the signature and all files before running any package code. On a new host it displays the key ID and asks you to type it to establish the local trust store (`/etc/patchplan-home-release-trust`, `C:\Program Files\Patchplan Home Release Trust`). An existing trust store is never replaced. The package installer independently verifies the package again.
 5. Choose local permissions. Confirm expanded permissions and enter the one-time code when prompted.
-6. Check last contact, agent version, Guard version and reported permissions under Agent status.
+6. Check last contact, agent version, Guard version and reported permissions under Agent management.
 
 | Local choice | Permission |
 |---|---|
@@ -155,15 +155,20 @@ The server cannot change this choice, use Guard for an action prohibited by loca
 
 ### Hosts with the 3.2.3 agent (before 3.3.0)
 
-Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified package upgrade to 3.2.1, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
+Run the installation command after comparing the launcher SHA-256. The launcher recognizes the older installation and offers **Migrate** (verified package upgrade to 3.2.2, installing the offline maintenance tool and trust store) or **Uninstall** using the verified package. The agent must be idle and saved journals are preserved.
 
 ### Hosts with the 3.3.0 tools
 
 Maintenance is local and works without the server or a valid token. None of the commands downloads code to execute without verification against the local trust store.
 
+In Agent management, **Manage agent** separates enrollment and credential revocation from local maintenance, with one Windows channel at a time. **Package downloads** is a separate manual verification workflow. The reported runtime version is not the installed signed package version.
+
+The interactive maintenance menu is available from package 3.2.2. It presents existing local commands and does not bypass their verification or confirmation rules. Repair, normal removal and enrollment are scoped to the selected Windows channel; upgrade and rollback affect both installed Windows channels. After an interrupted upgrade use the explicit recovery command before opening the menu. Hold release and trust rotation remain explicit CLI operations.
+
 Linux:
 
 ```bash
+sudo patchplan-home-maint menu
 sudo patchplan-home-maint status
 sudo patchplan-home-maint repair                 # resumes interrupted installation; recovers interrupted upgrade first
 sudo patchplan-home-maint upgrade --download     # or --zip "<file>"; newer signed release only
@@ -179,6 +184,7 @@ Windows (elevated 64-bit PowerShell):
 
 ```powershell
 $m='C:\Program Files\Patchplan Home Guard\Maint-Windows.ps1'
+& $m -Operation Menu -Channel windows-update
 & $m -Operation Status
 & $m -Operation Repair -Channel windows-update
 & $m -Operation Upgrade -Download -Channel windows-update        # or -Zip <file>
@@ -210,14 +216,14 @@ Use the new installation command and a new one-time code for the correct channel
 
 ## Manual installation and troubleshooting
 
-Agent status → Install agent → Manual verified ZIP downloads. Verify before extraction, either with `patchplan-home-maint verify --zip <file>` on a host with a trust store, or using the launcher (`--verify-zip`). Also compare the package SHA-256 with the release trust sheet.
+Agent management → Package downloads. Verify before extraction, either with `patchplan-home-maint verify --zip <file>` on a host with a trust store, or using the launcher (`--verify-zip`). Also compare the package SHA-256 with the release trust sheet.
 
 Linux, as root (use the filename for the correct architecture):
 
 ```bash
-install -d -m 700 /root/patchplan-home-3.2.1
-unzip /root/patchplan-home-3.2.1-linux-amd64.zip -d /root/patchplan-home-3.2.1
-cd /root/patchplan-home-3.2.1
+install -d -m 700 /root/patchplan-home-3.2.2
+unzip /root/patchplan-home-3.2.2-linux-amd64.zip -d /root/patchplan-home-3.2.2
+cd /root/patchplan-home-3.2.2
 PATCHPLAN_HOME_TRUST_KEY="$RELEASE_PUBKEY" bash setup.sh https://home.example.se inventory
 systemctl status patchplan-home-agent-go.timer --no-pager
 ```
@@ -278,7 +284,7 @@ The local test `./scripts/home-tls.test.ps1` simulates failures without network 
 
 ### Guard on Windows in 3.1.7
 
-After the server build, copy the new command for an already installed channel. Run in elevated 64-bit PowerShell and choose Upgrade when both channels are idle. Both use the same Guard and are upgraded together. Check agent version 3.1.10 under Agent status before the next job.
+After the server build, copy the new command for an already installed channel. Run in elevated 64-bit PowerShell and choose Upgrade when both channels are idle. Both use the same Guard and are upgraded together. Check agent version 3.1.10 under Agent management before the next job.
 
 The agent sends only job ID, action, deadline, packages, exclusions and the local profile as UTF-8 without BOM. Missing exclusions become an empty list. A missing package field for a patch job is rejected. The agent does not repeat Guard calls on failure.
 
@@ -314,4 +320,4 @@ Run the installation command on the host and select Upgrade. Upgrade checks that
 - reboot is checked against boot ID without requesting another reboot. After ten minutes without confirmation, the outcome is reported unknown.
 - An active run, unresolved reservation (claiming), pending migration or invalid journal blocks upgrade. Check the agent log and preserve the journal. Pending jobs still block uninstall.
 
-Linux results are reported on the next agent run. If the server is unreachable, the result remains saved. Check the last reported version and job status under Agent status after reconnecting.
+Linux results are reported on the next agent run. If the server is unreachable, the result remains saved. Check the last reported version and job status under Agent management after reconnecting.

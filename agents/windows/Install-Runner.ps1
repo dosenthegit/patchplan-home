@@ -87,12 +87,12 @@ if ($systemRunner) {
 
 # Avoid two copies of the previous and current runner claiming jobs with one token.
 $legacyTaskName = $taskName.Replace('Patchplan Home Agent - ', 'Patchplan Home Legacy - ')
-$legacyTask = Get-ScheduledTask -TaskName $legacyTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+$legacyTask = Get-HomeTask $legacyTaskName
 if ($legacyTask -and $legacyTask.State -ne 'Disabled') {
     throw ('After its running job finishes, disable the legacy scheduled task: ' + $legacyTaskName)
 }
 
-$existing = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+$existing = Get-HomeTask $taskName
 if ($existing -and $existing.State -eq 'Running') { throw 'Wait for the current agent run to finish before upgrading.' }
 if ($Update -and -not $existing) { throw 'Existing agent task not found. Run a fresh installation first.' }
 if (-not $Update -and ($existing -or (Test-Path -LiteralPath (Join-Path $directory 'runner.json')))) { throw 'Agent already installed. Use -Update or the local uninstaller before re-enrolling.' }
@@ -208,7 +208,7 @@ try {
         Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
         $paused = $true
     }
-    if ($existing -and (Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -eq 'Running') {
+    if ($existing -and (Get-HomeTask $taskName -Required).State -eq 'Running') {
         throw 'Wait for the current agent run to finish before upgrading.'
     }
     $lock = [IO.File]::Open((Join-Path $directory 'runner.lock'),[IO.FileMode]::OpenOrCreate,
@@ -274,7 +274,7 @@ if ($systemRunner) {
 if ($systemRunner) {
     Assert-HomeProtected $directory
     foreach ($artifact in 'Runner.ps1','Transport.ps1','Inventory.ps1','patchplan-windows-inventory.exe','runner.lock') {Assert-HomeProtected (Join-Path $directory $artifact)}
-    Assert-HomeTask (Get-ScheduledTask -TaskName $taskName -TaskPath '\') $directory $Channel
+    Assert-HomeTask (Get-HomeTask $taskName -Required) $directory $Channel
 }
 # Precreate a private credential file before redemption so local ACL errors do
 # not consume a one-time code. Persist the response before the task is enabled.

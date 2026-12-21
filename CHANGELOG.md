@@ -1,7 +1,10 @@
 # 3.3.0 – Security & Reliability (development candidate, not release-approved)
 
-Server 3.3.0, package release 3.2.1, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
+Server 3.3.0, package release 3.2.2, Linux and Windows agents 3.2.0, Guard 3.2.0, agent API 1.
 
+- RC4 (K33): resolve exact root scheduled tasks and normalize settings before replacing signed Windows files; distinguish absence from scheduler failure.
+- RC4 (K34): separate enrollment, credential revocation, per-channel management, local maintenance and downloads in the GUI.
+- RC4 (K35): add interactive local maintenance menus for Linux and Windows; retain existing local confirmation and verification rules.
 - RC3 (K32): derive strictly newer signed maintenance-test package versions from the installed fixture, use matching crash-recovery metadata, and verify that same-version upgrades and signed downgrades remain rejected. No production code, package version or release gate changes.
 - RC3 (K28): accept JSON API revision 1 as Int32 or Int64 in the Windows release verifier; retain strict rejection of incompatible/non-integer types, signature and file checks.
 - RC3 (K29): report completed local uninstallation over HTTPS using the retiring channel credential; revoke that credential, preserve host and job history, cancel queued work and keep unresolved jobs unknown. Offline removal remains supported.
