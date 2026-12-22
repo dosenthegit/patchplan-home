@@ -52,6 +52,8 @@ To update a base image:
 
 Never invent a digest.
 
+The runtime stage also installs exact versions of three BusyBox packages, because the pinned base image has uncorrected ones. Alpine keeps only the newest revision, so a later correction makes the build stop. Then either pin a base image that has the correction and remove the step, or commit the new version after reviewing it, and scan the image again.
+
 ## 4. Evidence
 
 ### 4.1 Requirements

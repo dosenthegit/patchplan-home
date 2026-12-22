@@ -149,6 +149,20 @@ ENV NODE_ENV=production
 # Node.js 26 before 26.15.1 has a remotely reachable JSON.parse memory corruption
 # (CVE-2026-143945). A later base image update must never fall below the fixed release.
 RUN node -e "const [a,b,c]=process.versions.node.split('.').map(Number); if (a!==26 || b<15 || (b===15 && c<1)) throw new Error('Node.js 26.15.1 or later 26.x required')"
+# The base image has BusyBox 1.38.0-r9. CVE-2026-124747, CVE-2026-38753, CVE-2026-38755 and
+# CVE-2025-60876 are corrected in 1.38.0-r13. apk verifies the signatures with the keys of the base
+# image. The build stops if exactly this version is not offered or if any other package changes; a
+# later version needs a new commit. Remove this step when a reviewed base image has the correction.
+RUN set -e; fixed=1.38.0-r13; family='(busybox|busybox-binsh|ssl_client)'; work=$(mktemp -d); \
+    apk info -v | sort > "$work/before"; \
+    apk add --no-cache "busybox=$fixed" "busybox-binsh=$fixed" "ssl_client=$fixed"; \
+    apk info -v | sort > "$work/after"; \
+    test "$(grep -cxE "$family-$fixed" "$work/after")" = 3; \
+    grep -vE "^$family-[0-9]" "$work/before" > "$work/others-before"; \
+    grep -vE "^$family-[0-9]" "$work/after" > "$work/others-after"; \
+    cmp "$work/others-before" "$work/others-after"; \
+    test "$(grep -c . "$work/before")" = "$(grep -c . "$work/after")"; \
+    cat "$work/after"; rm -rf "$work"
 COPY --from=patched-scanner /out/trivy /usr/local/bin/trivy
 COPY LICENSE /app/LICENSE
 COPY licenses/trivy/ /app/licenses/trivy/
