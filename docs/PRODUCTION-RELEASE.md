@@ -63,6 +63,6 @@ If the scan is older than seven days at publication, scan the same digest again,
 
 Upload the evidence directory as artifact `patchplan-release-evidence` in the private repository. Run **Production release** with the CI run ID, the candidate index digest and the artifact ID, and approve the environment. The workflow repeats the full gate and the CVE rule, checks the registry bytes and attestation, refuses an existing version, copies the approved digest without rebuilding and publishes the signed packages.
 
-The job summary ends with one entry for `release/published-packages.json`. Commit it at once: the gate and the workflow then refuse the same package version with other contents, also under another product version. The workflow compares with the published GitHub releases as well, so a forgotten entry is noticed.
+The job log ends with one entry (product version, package version, index digest) for `release/published-packages.json`. Commit it at once: the gate and the workflow then refuse the same package version with other contents, also under another product version. The workflow compares with the published GitHub releases as well, so a forgotten entry is noticed.
 
 Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by digest. If publication stops half-way, keep everything and investigate: never overwrite a version.

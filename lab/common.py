@@ -127,6 +127,7 @@ class Lab:
         conn._create_connection = lambda a, *k, **kw: socket.create_connection((ch, int(cp)), 60)
         h = {'Origin': self.c['server'], 'Content-Type': 'application/x-www-form-urlencoded' if form else 'application/json'}
         if self.cookie: h['Cookie'] = self.cookie
+        if path.startswith('/install/'): h = {}  # as a host asks: the server refuses a browser origin here
         conn.request(method, path, None if body is None else urllib.parse.urlencode(body) if form else json.dumps(body), h)
         r = conn.getresponse(); raw = r.read()
         return r, raw

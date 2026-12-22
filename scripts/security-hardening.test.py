@@ -121,7 +121,7 @@ def upgrade_commit_order():
                     shutil.rmtree(*a, **k)
             ns.update(os=Os(), shutil=Sh())
             try:
-                u['apply_changes']({target: (b'new', 0o600)}, {'operation': 'upgrade', 'from': {}, 'to': {}}, lambda: None, False)
+                u['apply_changes']({target: (b'new', 0o600)}, {'operation': 'upgrade', 'from': {'pin': '0'*64}, 'to': {}}, lambda: None, False)
                 assert crash_at is None
             except PowerLoss:
                 assert crash_at

@@ -155,7 +155,7 @@ Include `image/config-verification.json` (found automatically by `assemble`). Th
 
 ### 4.5 A published package version never changes
 
-`release/published-packages.json` lists every published package with version, target and SHA-256. The full gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
+`release/published-packages.json` lists for every published product version its package version and the SHA-256 of the release index, which names every package with its digest. The full gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
 
 ### 4.6 Synthetic fixtures
 
