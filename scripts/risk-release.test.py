@@ -90,6 +90,28 @@ for bad in ({'platform':p,'commands':{}},{'platform':'wrong','commands':config['
     try:N['validate_config'](bad,p)
     except SystemExit:pass
     else:raise AssertionError('bad native harness accepted')
+import os
+E=N['E']
+with tempfile.TemporaryDirectory() as w:
+    d=Path(w);(d/'logs'/p).mkdir(parents=True)
+    tested=('1'*64,'sha256:'+'2'*64,[{'name':'a.zip','sha256':'3'*64}])
+    def observe(header):
+        raw=header.encode()+b'RESULT PASS\n';(d/'logs'/p/'reboot.log').write_bytes(raw)
+        (d/'logs'/p/'reboot.result.json').write_text(json.dumps({'id':'reboot','result':'PASS','log':f'logs/{p}/reboot.log','logSha256':hashlib.sha256(raw).hexdigest()}))
+    header=lambda *t:E['GATE']['observation_header']('a'*40,p,'reboot',*t)
+    observe(header(*tested));assert N['already_passed'](d,p,'reboot','a'*40,tested)
+    for other in ((('9'*64),*tested[1:]),(tested[0],'sha256:'+'9'*64,tested[2]),(*tested[:2],[{'name':'a.zip','sha256':'9'*64}])):
+        observe(header(*other))
+        try:N['already_passed'](d,p,'reboot','a'*40,tested)
+        except SystemExit as e:assert 'other packages' in str(e)
+        else:raise AssertionError('observation of another release accepted')
+    # Development shortcuts cannot reach formal acceptance.
+    for script,args in (('native-acceptance.py',['run','--platform',p,'--config',str(d/'c'),'--dir',w,'--packages',w,'--candidate',str(d/'c'),'--pubkey',str(d/'c'),'--commit','a'*40,'--disposable-lab','isolated-native-vm']),
+                        ('acceptance-evidence.py',['record','--dir',w,'--platform',p,'--test','reboot','--commit','a'*40,'--','true'])):
+        (d/'c').write_text(json.dumps(config))
+        r=subprocess.run(['python3','-I',str(ROOT/'scripts'/script),*args],env={**os.environ,'LAB_REUSE':'1'},capture_output=True,text=True)
+        assert r.returncode and 'LAB_REUSE is for development only' in r.stderr,r.stderr
+print('PASS: earlier observations of other packages are refused and LAB_REUSE cannot be used in formal acceptance')
 print('PASS: no synthetic native commands or automatic PASS for absent cases')
 
 # The real component map: every tracked file is classified on purpose, and no module that serves

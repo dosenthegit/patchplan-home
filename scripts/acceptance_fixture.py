@@ -1,7 +1,7 @@
 """SYNTHETIC TEST FIXTURE ONLY - never release acceptance.
 
 Generates acceptance-evidence documents in the format that scripts/release-gate.py verifies
-(release/acceptance-requirements.json, schema patchplan-home-acceptance-evidence-v2), so that the
+(release/acceptance-requirements.json, schema patchplan-home-acceptance-evidence-v3), so that the
 gate's rules can be regression-tested (K-01, K-13). The server-image document comes with a
 synthetic build metadata file, OCI manifest and index, and Trivy report; none of them describes a
 real image. Every document is generated in a temporary
@@ -23,6 +23,7 @@ import runpy  # noqa: E402
 
 F = runpy.run_path(str(ROOT / 'scripts/release_fixture.py'))
 V = F['V']
+HEADER = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))['observation_header']
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 VERSIONS = {'debian-12': '12.8', 'debian-13': '13.1', 'ubuntu-24.04': '24.04.2', 'ubuntu-24.04-arm64': '24.04.2', 'rocky': '9.5',
             'fedora': '42', 'alpine': '3.21.2', 'opensuse-leap': '15.6', 'windows-11': '24H2', 'windows-server-2022': '21H2',
@@ -98,6 +99,7 @@ def documents(packages_dir, commit, external_images, synthetic=True, start='2026
     entries = {f['name']: f for f in index['files']}
     info = json.loads((ROOT / 'package.json').read_text())
     out = {}
+    candidate = server_image(commit, external_images, pubkey, index_sha=hashlib.sha256(index_raw).hexdigest())[1]['manifestDigest']
     for p in REQ['platforms']:
         pid = p['id']
         arts = []
@@ -116,8 +118,9 @@ def documents(packages_dir, commit, external_images, synthetic=True, start='2026
         logs, tests = {}, []
         for i, test_id in enumerate(p['tests']):
             path = f'logs/{pid}/{test_id}.log'
-            data = (f'SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN\nCOMMIT {commit}\nPLATFORM {pid}\nTEST {test_id}\n'
-                    + (f'IMAGE {image["manifestDigest"]}\n' if server else '') + 'RESULT PASS\n').encode()
+            data = ((f'COMMIT {commit}\nPLATFORM {pid}\nTEST {test_id}\nIMAGE {candidate}\n' if server
+                     else HEADER(commit, pid, test_id, hashlib.sha256(index_raw).hexdigest(), candidate, arts))
+                    + 'SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN\nRESULT PASS\n').encode()
             logs[path] = data
             tests.append({'id': test_id, 'result': 'PASS', 'log': path, 'logSha256': hashlib.sha256(data).hexdigest(),
                           'startedAt': start, 'finishedAt': end})
@@ -136,7 +139,7 @@ def documents(packages_dir, commit, external_images, synthetic=True, start='2026
             'schema': REQ['evidenceSchema'], 'synthetic': synthetic, 'product': 'patchplan-home', 'edition': 'home',
             'release': {'serverVersion': info['version'], 'agentVersion': info['agentVersion'], 'guardVersion': info['components']['guard'],
                         'apiVersion': info['components']['api'], 'gitCommit': commit, 'releaseIndexSha256': hashlib.sha256(index_raw).hexdigest(),
-                        'dockerfileSha256': dockerfile_sha256},
+                        'dockerfileSha256': dockerfile_sha256, 'candidateManifestDigest': candidate},
             'source': source,
             'environment': {'builder': 'synthetic-test-fixture (temporary directory, never release evidence)', 'tools': {'python': 'fixture'}},
             'platform': {'id': pid, 'os': p['os'], 'osVersion': VERSIONS[pid], 'arch': p['arch'], 'kind': kinds[0]},

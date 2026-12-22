@@ -125,8 +125,8 @@ def reused_release(doc, platform, expected, index_sha, now, repo=ROOT):
     required={'serverVersion':previous['version'],'agentVersion':previous['agentVersion'],
               'guardVersion':previous['components']['guard'],'apiVersion':previous['components']['api'],
               'gitCommit':old,'dockerfileSha256':hashlib.sha256(blob(repo,old,'Dockerfile')).hexdigest(),
-              'releaseIndexSha256':prior['releaseIndexSha256']}
-    if (not re.fullmatch(r'[a-f0-9]{64}', required['releaseIndexSha256']) or prior!=required
+              'releaseIndexSha256':prior['releaseIndexSha256'],'candidateManifestDigest':prior['candidateManifestDigest']}
+    if (not re.fullmatch(r'[a-f0-9]{64}', required['releaseIndexSha256']) or not re.fullmatch(r'sha256:[a-f0-9]{64}', required['candidateManifestDigest']) or prior!=required
             or any(required[k]!=expected[k] for k in ('agentVersion','guardVersion','apiVersion'))):
         raise ValueError('Prior release identity invalid')
     # A previous document must use the same acceptance requirements and trust roots.

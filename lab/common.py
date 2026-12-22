@@ -1,5 +1,5 @@
 """One disposable guest, one lab server and the switchboard between them (shared by all platforms)."""
-import http.client, json, os, pty, re, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid
+import hashlib, http.client, json, os, pty, re, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +19,13 @@ class Lab:
         doc = json.loads(Path(config).read_text()); self.platform = platform
         self.c = {**{k: v for k, v in doc.items() if k != 'platforms'}, **doc['platforms'][platform]}
         self.root = Path(self.c['state']); self.state = self.root / platform; self.state.mkdir(parents=True, exist_ok=True)
+        # Formal acceptance: scripts/native-acceptance.py names the signed set and the candidate.
+        self.formal = os.environ.get('PATCHPLAN_TEST_FORMAL') == '1'
+        self.reuse = bool(os.environ.get('LAB_REUSE'))
+        if self.formal and self.reuse: fail('LAB_REUSE is for development only')
+        if self.formal and Path(os.environ['PATCHPLAN_TEST_PACKAGES']).resolve() != Path(self.c['packages']).resolve(): fail('lab.json names other packages than the acceptance run')
+        self.index = (Path(self.c['packages']) / 'RELEASE-INDEX.json').read_bytes()
+        if self.formal and hashlib.sha256(self.index).hexdigest() != os.environ['PATCHPLAN_TEST_INDEX']: fail('the release index changed')
         self.slow = float(self.c.get('slowness', 1)); self.cookie = None; self.host = None; self.gaps = []
         self.driver = driver(self.c['vm']); self.marked = False
 
@@ -111,6 +118,21 @@ class Lab:
         r, raw = self.http(method, path, body)
         if r.status != 200: raise SystemExit(f'SERVER {method} {path}: HTTP {r.status} {raw[:400]!r}')
         return json.loads(raw)
+
+    def tested_server(self):
+        """The server hands out exactly the release set under test and, in formal runs, is the candidate image."""
+        r, raw = self.http('GET', '/install/release-index.json')
+        need(r.status == 200 and raw == self.index, 'the server distributes the release index under test: ' + hashlib.sha256(self.index).hexdigest())
+        if self.formal:
+            image = subprocess.run(self.c['server_image'], capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+            need(image.endswith('@' + os.environ['PATCHPLAN_TEST_MANIFEST']), 'the lab server runs the candidate image ' + image)
+
+    def packaged(self, target, *names):
+        """{file: SHA-256} inside the package under test, whose own hash the release index lists."""
+        f = next(Path(self.c['packages']).glob(f'*-{target}.zip')); raw = f.read_bytes()
+        listed = {x['name']: x['sha256'] for x in json.loads(self.index)['files']}
+        need(listed[f.name] == hashlib.sha256(raw).hexdigest(), 'package under test: ' + f.name)
+        with zipfile.ZipFile(f) as z: return {n: hashlib.sha256(z.read(n)).hexdigest() for n in names}
 
     def new_host(self, channel, system):
         w = self.api('GET', '/api/workspace'); data = w['data'] or dict(hosts=[], runs=[], history=[], guide=[], threshold=48)

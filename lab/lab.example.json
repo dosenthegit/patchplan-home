@@ -108,5 +108,12 @@
    "next_package": "/lab/releases/next/patchplan-home-3.3.1-windows-amd64.zip",
    "foreign_package": "/lab/releases/foreign/patchplan-home-3.3.1-windows-amd64.zip"
   }
- }
+ },
+ "server_image": [
+  "docker",
+  "inspect",
+  "--format",
+  "{{.Config.Image}}",
+  "pph-lab-server"
+ ]
 }

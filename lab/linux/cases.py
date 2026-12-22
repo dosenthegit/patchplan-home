@@ -175,7 +175,7 @@ class Linux(Lab):
     def forget(self): (self.state / 'profile').unlink(missing_ok=True)
 
     def install(self, profile):
-        if os.environ.get('LAB_REUSE') and (self.state / 'host').exists() and (self.state / 'profile').exists():
+        if self.reuse and (self.state / 'host').exists() and (self.state / 'profile').exists():
             self.host = (self.state / 'host').read_text()
             if (self.state / 'profile').read_text() == profile and self.sh(f'test -x /usr/local/sbin/{MAINT} && test ! -e {AG}/hold.json && test ! -e {AG}/pending.json', ok=False).returncode == 0:
                 self.marker(); self.upstream('real'); print('reuse existing idle', profile, 'installation'); return
@@ -184,6 +184,7 @@ class Linux(Lab):
 
     def enroll(self, profile, code, retained=None):
         """retained: RECOVER (previous rights) or CLEAN (new rights) on a host that kept Home history."""
+        self.tested_server()
         cmd = self.api('GET', '/api/security')['installCommands']['linux'].replace('sudo ', '', 1)
         sums = (Path(self.c['packages']) / 'INSTALL-SHA256SUMS').read_text()
         need(any(line.split()[0] in cmd for line in sums.splitlines() if '-linux-install.py' in line), 'the command shown by the server carries the launcher hash of the approved release sheet')
@@ -193,6 +194,10 @@ class Linux(Lab):
         rc, out = self.tty(cmd, ans)
         need(rc == 0 and 'Home setup completed' in out, f'launcher installed profile {profile} after key ID and code were typed locally')
         need(out.index('Verified Patchplan Home release') < out.index('Local Go runtime installed'), 'release signature verified before package code ran')
+        arch = {'x86_64': 'linux-amd64', 'aarch64': 'linux-arm64'}[self.sh('uname -m')]; agent = 'patchplan-agent-' + arch
+        want = self.packaged(arch, 'manifest.json', agent, 'patchplan-guard')
+        have = self.sh(f'sha256sum {CONF}/manifest.json {BIN}/patchplan-agent /usr/local/libexec/patchplan-home-guard').split()[::2]
+        need(have == [want['manifest.json'], want[agent], want['patchplan-guard']], 'installed manifest, agent and Guard are byte for byte those of the package under test')
 
     def start_slow_job(self, seconds):
         self.sh(f'rm -f {SLOW_START} {SLOW_DONE} {SLOW_RUNS}'); self.pm.slow(seconds); self.scan()

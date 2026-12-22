@@ -11,11 +11,13 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 REQ=json.loads((ROOT/'release/acceptance-requirements.json').read_text())
+E=runpy.run_path(str(ROOT/'scripts/acceptance-evidence.py'))
 NATIVE={p['id']:p for p in REQ['platforms'] if p['family']!='server'}
 
 
@@ -37,20 +39,23 @@ def validate_config(config, platform):
     return commands
 
 
-def already_passed(directory, platform, test, commit):
+def already_passed(directory, platform, test, commit, tested):
     p=directory/'logs'/platform/(test+'.result.json')
     l=directory/'logs'/platform/(test+'.log')
     if not p.exists() and not l.exists():return False
     insist(p.is_file() and l.is_file() and not p.is_symlink() and not l.is_symlink(),'Incomplete prior attempt')
     data=json.loads(p.read_bytes());lines=l.read_text(errors='replace').splitlines()
-    insist(data['id']==test and data['log']==l.relative_to(directory).as_posix() and data['logSha256']==digest(l)
-           and all(x in lines for x in ('COMMIT '+commit,'PLATFORM '+platform,'TEST '+test)),'Existing observation differs')
+    insist(data['id']==test and data['log']==l.relative_to(directory).as_posix() and data['logSha256']==digest(l),'Existing observation differs')
+    insist(l.read_bytes().startswith(E['GATE']['observation_header'](commit,platform,test,*tested).encode()),
+           'Existing observation belongs to other packages, another release index or another candidate; keep it elsewhere')
     insist(data['result']=='PASS' and 'RESULT PASS' in lines,'Preserve failed attempt privately before rerun')
     return True
 
 
 def run(args):
     os.umask(0o077)
+    # Formal acceptance starts every case from the clean snapshot.
+    insist('LAB_REUSE' not in os.environ,'LAB_REUSE is for development only; formal acceptance never reuses an installation')
     platform=args.platform
     commands=validate_config(json.loads(args.config.read_bytes()),platform)
     commit=args.commit
@@ -65,24 +70,28 @@ def run(args):
     insist(candidate['commit']==commit and candidate['releaseApproved'] is False
            and candidate['releaseIndexSha256']==digest(packages/'RELEASE-INDEX.json'),'Candidate or package mismatch')
     key=args.pubkey.read_text().strip()
+    roots=json.loads((ROOT/'release/trust-roots.json').read_text())['roots']
+    insist(key==roots['production']['publicKey'],'Formal acceptance needs packages signed with the committed production key')
     subprocess.run([sys.executable,'-I',str(ROOT/'scripts/release-gate.py'),str(packages),'--pubkey',key,'--scope','signing'],check=True,capture_output=True)
+    tested=E['tested_release'](args,NATIVE[platform])
     env=os.environ.copy()
     # Do not export signing keys or GHCR tokens to owner-provided native commands.
     for k in tuple(env):
         if any(s in k.upper() for s in ('TOKEN','PASSWORD','PRIVATE_KEY','PRODUCTION_KEY','ACCEPTANCE_KEY','LAB_KEY','SECRET')):
             del env[k]
     env.update(PATCHPLAN_TEST_PLATFORM=platform,PATCHPLAN_TEST_COMMIT=commit,
-               PATCHPLAN_TEST_PACKAGES=str(packages),PATCHPLAN_TEST_MANIFEST=candidate['manifestDigest'])
+               PATCHPLAN_TEST_FORMAL='1',PATCHPLAN_TEST_PACKAGES=str(packages),PATCHPLAN_TEST_INDEX=tested[0],PATCHPLAN_TEST_MANIFEST=candidate['manifestDigest'])
     failures=missing=0
     for test in NATIVE[platform]['tests']:
-        if already_passed(dest,platform,test,commit):print(platform,test,'existing PASS (review required)');continue
+        if already_passed(dest,platform,test,commit,tested):print(platform,test,'existing PASS (review required)');continue
         command=commands[test]
         if command is None:
             print(platform,test,'PENDING');missing+=1;continue
         # The controller must keep its own timeouts and guest state. No shell is
         # inserted, and all stdout/stderr is captured privately by the recorder.
         result=subprocess.run([sys.executable,'-I',str(ROOT/'scripts/acceptance-evidence.py'),'record',
-            '--dir',str(dest),'--platform',platform,'--test',test,'--commit',commit,'--',*command],env=env)
+            '--dir',str(dest),'--platform',platform,'--test',test,'--commit',commit,
+            '--packages',str(packages),'--candidate',str(args.candidate),'--',*command],env=env)
         if result.returncode:
             failures+=1
             print('Stopped after failed case. Inspect private logs and reset the lab.')

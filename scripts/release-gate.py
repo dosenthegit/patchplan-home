@@ -210,6 +210,25 @@ def _parse_time(value):
     return datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
+def observation_header(commit, platform, test, index_sha, candidate, artifacts):
+    """First lines of the log of a native test. They name exactly what was tested.
+
+    Written by scripts/acceptance-evidence.py before the test output, so nothing that a test prints
+    can stand in for them."""
+    return (f'COMMIT {commit}\nPLATFORM {platform}\nTEST {test}\nRELEASE-INDEX {index_sha}\nCANDIDATE {candidate}\n'
+            + ''.join(f"ARTIFACT {a['name']} {a['sha256']}\n" for a in sorted(artifacts, key=lambda a: a['name'])))
+
+
+def candidate_digest(directory):
+    """Manifest digest that the server-image document approves; that document is verified on its own."""
+    try:
+        doc = json.loads((directory / 'server-image.json').read_bytes())
+        digest = doc['image']['manifestDigest']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return digest if full_digest(digest) else None
+
+
 def verify_evidence(directory, evidence_public, release_public, V, expected, entries, index_raw, external_images, check, now=None):
     """Verify one signed evidence document per required platform. expected: versions and commit."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -219,6 +238,8 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                  'The acceptance key must differ from the release signing key (separate trust roles)'):
         return []
     index_sha = hashlib.sha256(index_raw).hexdigest()
+    candidate = candidate_digest(directory)
+    check(candidate, 'Evidence names no approved candidate image (server-image document)')
     approved = []
     documents = sorted(p.name for p in directory.glob('*.json'))
     known = {p['id'] for p in req['platforms']}
@@ -254,7 +275,7 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
         binding = {'serverVersion': expected['serverVersion'], 'agentVersion': expected['agentVersion'],
                    'guardVersion': expected['guardVersion'], 'apiVersion': expected['apiVersion'],
                    'gitCommit': expected['gitCommit'], 'releaseIndexSha256': index_sha,
-                   'dockerfileSha256': expected['dockerfileSha256']}
+                   'dockerfileSha256': expected['dockerfileSha256'], 'candidateManifestDigest': candidate}
         if isinstance(rel, dict) and rel.get('gitCommit') != expected['gitCommit'] and platform['family'] != 'server':
             try:
                 policy = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))
@@ -296,7 +317,8 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
             check(False, where + ': ' + str(exc))
             start = end = None
         arts = doc['artifacts']
-        if check(isinstance(arts, list) and all(isinstance(a, dict) and set(a) == {'name', 'sha256'} for a in arts), where + ': invalid artifacts'):
+        ok_arts = check(isinstance(arts, list) and all(isinstance(a, dict) and set(a) == {'name', 'sha256'} and all(isinstance(v, str) for v in a.values()) for a in arts), where + ': invalid artifacts')
+        if ok_arts:
             names = [a['name'] for a in arts]
             check(len(names) == len(set(names)), where + ': duplicate artifact')
             for a in arts:
@@ -339,10 +361,13 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                 check(data and hashlib.sha256(data).hexdigest() == t['logSha256'], label + ': log missing or altered')
                 check(binding['gitCommit'].encode() in data and ('TEST ' + str(t['id'])).encode() in data and b'RESULT PASS' in data,
                       label + ': log is not bound to this commit and test (header and RESULT line required)')
-                if binding['gitCommit'] != expected['gitCommit']:
-                    lines = set(data.decode('utf-8', 'replace').splitlines())
-                    check(all(line in lines for line in ('COMMIT '+binding['gitCommit'], 'PLATFORM '+pid,
-                        'TEST '+str(t['id']), 'RESULT PASS')), label + ': reused evidence log identity mismatch')
+                if platform['family'] != 'server':
+                    # The release that was tested, also for reused evidence: its own commit, index and
+                    # candidate, and artifacts that are byte-identical to the ones being released.
+                    wanted = observation_header(binding['gitCommit'], pid, t['id'], binding['releaseIndexSha256'],
+                                                binding['candidateManifestDigest'], arts if ok_arts else [])
+                    check(data.startswith(wanted.encode()) and data.endswith(b'\nRESULT PASS\n'),
+                          label + ': the observation names other packages, another release index or another candidate')
                 if bound_images:
                     lines = set(data.decode('utf-8', 'replace').splitlines())
                     check(any(isinstance(i, str) and 'IMAGE ' + i in lines for i in bound_images),

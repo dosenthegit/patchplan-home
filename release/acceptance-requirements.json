@@ -1,6 +1,6 @@
 {
  "edition": "home",
- "evidenceSchema": "patchplan-home-acceptance-evidence-v2",
+ "evidenceSchema": "patchplan-home-acceptance-evidence-v3",
  "familyKinds": {
   "linux": [
    "vm",
@@ -18,7 +18,8 @@
   ]
  },
  "obsoleteEvidenceSchemas": [
-  "patchplan-home-acceptance-evidence-v1"
+  "patchplan-home-acceptance-evidence-v1",
+  "patchplan-home-acceptance-evidence-v2"
  ],
  "platformKinds": [
   "vm",

@@ -61,18 +61,22 @@ class Windows(Lab):
         return set(rows.split())
 
     def install(self, profile):
-        if os.environ.get('LAB_REUSE') and (self.state / 'profile').exists() and (self.state / 'profile').read_text() == profile:
+        if self.reuse and (self.state / 'profile').exists() and (self.state / 'profile').read_text() == profile:
             self.host = (self.state / 'host').read_text(); self.marker(); self.upstream('real'); return
         self.forget(); self.upstream('real'); self.vm('reset'); self.wait_up(); self.marker()
         self.enroll(profile, self.new_host(CH, 'Windows')); (self.state / 'profile').write_text(profile)
 
     def enroll(self, profile, code, retained=None):
+        self.tested_server()
         cmd = self.api('GET', '/api/security')['installCommands']['windows']
         sums = (Path(self.c['packages']) / 'INSTALL-SHA256SUMS').read_text()
         need(any(l.split()[0].lower() in cmd.lower() for l in sums.splitlines() if '-windows-install.ps1' in l), 'the command shown by the server carries the launcher hash of the approved release sheet')
         choice = {'inventory': '1', 'managed': '2', 'full': '3'}[profile]
         ans = [(r'Select \[1\]: ', choice), (r'Type the key ID[^:]*: ', self.c['key_id']), (r'One-time enrollment code: ', code)] + ([(r'Type RECOVER or CLEAN[^:]*: ', retained)] if retained else []) + ([(r'Type (?:Managed|Full): ', profile.capitalize())] if profile != 'inventory' else [])
         rc, out = self.tty(cmd, ans, timeout=1200); need(rc == 0 and 'PPH_VERIFY' in out, f'launcher verified the release and installed profile {profile}')
+        want = self.packaged('windows-amd64', 'manifest.json', 'patchplan-windows-inventory.exe', 'patchplan-guard.exe')
+        have = self.ps(f"Get-FileHash '{G}\\manifest.json','{A}\\patchplan-windows-inventory.exe','{G}\\patchplan-guard.exe' | % {{$_.Hash.ToLower()}}").split()
+        need(have == list(want.values()), 'installed manifest, engine and Guard are byte for byte those of the package under test')
 
     def begin(self, kb):
         """Start a real update job and return when the transaction is running."""

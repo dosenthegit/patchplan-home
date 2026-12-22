@@ -3,9 +3,12 @@
   record    run one test command (or record a manual observation) and keep its log with the
             header the release gate requires:
               acceptance-evidence.py record --dir evidence --platform debian-12 --test install-clean \\
-                  --commit <40 hex> -- <command> [args...]
+                  --commit <40 hex> --packages release-packages --candidate candidate.json -- <command> [args...]
               acceptance-evidence.py record --dir evidence --platform debian-12 --test power-loss \\
-                  --commit <40 hex> --observed PASS --notes observations.txt
+                  --commit <40 hex> --packages release-packages --candidate candidate.json --observed PASS --notes observations.txt
+            --packages and --candidate are what was tested: the log names the release index, the
+            candidate image and the SHA-256 of each package and launcher read from that directory.
+            Assembly and the gate refuse an observation of any other set.
             server-image tests also name the image (K-13): --image sha256:<manifest digest> or
             --image-metadata <buildx --metadata-file output>; the log then carries "IMAGE <digest>".
   assemble  write evidence/<platform>.json (canonical, unsigned) from the recorded tests:
@@ -36,6 +39,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -45,10 +49,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 PLATFORMS = {p['id']: p for p in REQ['platforms']}
+GATE = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))  # one definition of the log header
 
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def tested_release(args, platform):
+    """(release index SHA-256, candidate digest, artifacts) of the files on disk, checked against each other."""
+    if not (args.packages and args.candidate):
+        raise SystemExit(f'{platform["id"]} needs --packages <signed release set> and --candidate <candidate.json>: every observation names what was tested')
+    packages, candidate = Path(args.packages), json.loads(Path(args.candidate).read_text())
+    index_raw = (packages / 'RELEASE-INDEX.json').read_bytes()
+    index_sha = hashlib.sha256(index_raw).hexdigest()
+    digest = candidate.get('manifestDigest')
+    if candidate.get('commit') != args.commit or candidate.get('releaseIndexSha256') != index_sha or not re.fullmatch(r'sha256:[a-f0-9]{64}', str(digest)):
+        raise SystemExit('The candidate was built from another commit or carries another release index than --packages')
+    arts = platform_artifacts(platform, {f['name']: f for f in json.loads(index_raw)['files']})
+    for a in arts:
+        if hashlib.sha256((packages / a['name']).read_bytes()).hexdigest() != a['sha256']:
+            raise SystemExit('Package file differs from the release index: ' + a['name'])
+    return index_sha, digest, arts
+
+
+def platform_artifacts(platform, entries):
+    arts = []
+    for need in platform['artifacts']:
+        kind, _, value = need.partition(':')
+        for n in sorted(entries):
+            if (kind == 'package' and n.endswith('-' + value + '.zip')) or (kind == 'launcher' and n.endswith('-' + value + '-install.' + ('py' if value == 'linux' else 'ps1'))):
+                arts.append({'name': n, 'sha256': entries[n]['sha256']})
+    if len(arts) != len(platform['artifacts']):
+        raise SystemExit('The release set lacks a package or launcher for ' + platform['id'])
+    return arts
 
 
 def record(args):
@@ -61,6 +95,9 @@ def record(args):
         raise SystemExit(f'{args.platform} needs --image sha256:<digest> or --image-metadata <file> (K-13: every log names the image)')
     if args.image and not re.fullmatch(r'sha256:[a-f0-9]{64}', args.image):
         raise SystemExit('--image must be sha256:<64 hex>')
+    if 'LAB_REUSE' in os.environ:
+        raise SystemExit('LAB_REUSE is for development only; nothing is recorded')
+    tested = tested_release(args, platform) if platform['family'] != 'server' else None
     started = now()
     if args.command:
         run = subprocess.run(args.command, capture_output=True)
@@ -72,6 +109,8 @@ def record(args):
             raise SystemExit('A manual record needs --observed <result> and --notes <file>')
         result = args.observed
         body = b'MANUAL OBSERVATION\n' + Path(args.notes).read_bytes() + b'\n'
+    if tested and tested != tested_release(args, platform):
+        raise SystemExit('The release set changed during the test; nothing was recorded')
     finished = now()
     image = ''
     if platform['family'] == 'server':
@@ -79,8 +118,9 @@ def record(args):
             image = json.loads(Path(args.image_metadata).read_text()).get('containerimage.digest', '')
         elif args.image:
             image = args.image
-    header = (f'COMMIT {args.commit}\nPLATFORM {args.platform}\nTEST {args.test}\n' + (f'IMAGE {image}\n' if image else '')
-              + f'STARTED {started}\nFINISHED {finished}\n').encode()
+    first = (GATE['observation_header'](args.commit, args.platform, args.test, *tested) if tested
+             else f'COMMIT {args.commit}\nPLATFORM {args.platform}\nTEST {args.test}\nIMAGE {image}\n')
+    header = (first + f'STARTED {started}\nFINISHED {finished}\n').encode()
     log = header + body + f'RESULT {result}\n'.encode()
     base = Path(args.dir) / 'logs' / args.platform
     base.mkdir(parents=True, exist_ok=True)
@@ -106,12 +146,15 @@ def assemble(args):
     missing = [t for t in platform['tests'] if t not in {x['id'] for x in tests}]
     if missing:
         print('WARNING: not recorded (the gate will refuse): ' + ', '.join(missing), file=sys.stderr)
-    arts = []
-    for need in platform['artifacts']:
-        kind, _, value = need.partition(':')
-        for n in sorted(entries):
-            if (kind == 'package' and n.endswith('-' + value + '.zip')) or (kind == 'launcher' and n.endswith('-' + value + '-install.' + ('py' if value == 'linux' else 'ps1'))):
-                arts.append({'name': n, 'sha256': entries[n]['sha256']})
+    if platform['family'] == 'server':
+        arts, candidate = [], 'sha256:' + hashlib.sha256((d / args.image_manifest).read_bytes()).hexdigest() if args.image_manifest else None
+    else:
+        index_sha, candidate, arts = tested_release(args, platform)
+        for t in tests:
+            wanted = GATE['observation_header'](args.commit, args.platform, t['id'], index_sha, candidate, arts).encode()
+            log = (d / t['log']).read_bytes()
+            if hashlib.sha256(log).hexdigest() != t['logSha256'] or not log.startswith(wanted):
+                raise SystemExit(f"{args.platform} / {t['id']}: recorded for other packages, another release index or another candidate, or altered. Test again.")
     info = json.loads((ROOT / 'package.json').read_text())
     tools = dict(t.split('=', 1) for t in args.tool)
     repo = Path(args.repo or ROOT)
@@ -159,7 +202,7 @@ def assemble(args):
         'schema': REQ['evidenceSchema'], 'synthetic': False, 'product': 'patchplan-home', 'edition': 'home',
         'release': {'serverVersion': info['version'], 'agentVersion': info['agentVersion'], 'guardVersion': info['components']['guard'],
                     'apiVersion': info['components']['api'], 'gitCommit': args.commit, 'releaseIndexSha256': hashlib.sha256(index_raw).hexdigest(),
-                    'dockerfileSha256': hashlib.sha256(dockerfile).hexdigest()},
+                    'dockerfileSha256': hashlib.sha256(dockerfile).hexdigest(), 'candidateManifestDigest': candidate},
         'source': {'kind': args.source_kind, 'id': args.source_id, 'url': args.source_url, 'operator': args.operator, 'attestation': attestation},
         'environment': {'builder': args.builder, 'tools': tools},
         'platform': {'id': args.platform, 'os': args.os, 'osVersion': args.os_version, 'arch': args.arch, 'kind': args.kind},
@@ -180,6 +223,7 @@ def main(argv):
     r.add_argument('--dir', required=True); r.add_argument('--platform', required=True); r.add_argument('--test', required=True)
     r.add_argument('--commit', required=True); r.add_argument('--observed'); r.add_argument('--notes')
     r.add_argument('--image'); r.add_argument('--image-metadata')
+    r.add_argument('--packages'); r.add_argument('--candidate')
     r.add_argument('command', nargs=argparse.REMAINDER)
     a = sub.add_parser('assemble')
     for name in ('--dir', '--platform', '--packages', '--commit', '--source-id', '--operator', '--os', '--os-version', '--arch', '--builder'):
@@ -187,6 +231,7 @@ def main(argv):
     a.add_argument('--source-kind', choices=REQ['sourceKinds'], required=True)
     a.add_argument('--source-url')
     a.add_argument('--attestation', help='path inside --dir, required for --source-kind ci')
+    a.add_argument('--candidate', help='candidate.json of the tested candidate (native platforms)')
     a.add_argument('--kind', choices=REQ['platformKinds'], required=True)
     a.add_argument('--tool', action='append', default=[], help='name=version, repeatable')
     a.add_argument('--repo', help='git checkout holding --commit (default: this checkout)')

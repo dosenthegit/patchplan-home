@@ -24,7 +24,7 @@ RUNNER = {'linux': ROOT / 'lab/linux/cases.py', 'windows': ROOT / 'lab/windows/c
 
 def load(path):
     doc = json.loads(Path(path).read_text())
-    for name in ('lab', 'state', 'server', 'listen', 'real', 'stub_port', 'ca', 'tls_cert', 'tls_key', 'password_file', 'packages', 'key_id', 'next_key', 'next_key_id', 'next_version', 'platforms'):
+    for name in ('lab', 'state', 'server', 'listen', 'real', 'stub_port', 'ca', 'tls_cert', 'tls_key', 'password_file', 'packages', 'key_id', 'next_key', 'next_key_id', 'next_version', 'server_image', 'platforms'):
         if name not in doc: sys.exit('lab.json lacks ' + name)
     if not doc['lab'].startswith('pph-lab-'): sys.exit('The lab name must start with pph-lab-')
     unknown = set(doc['platforms']) - set(NATIVE)

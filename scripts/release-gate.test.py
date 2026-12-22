@@ -588,13 +588,16 @@ def evidence_tests(rel, good):
     # The recording tool (scripts/acceptance-evidence.py) produces documents the gate accepts, and a
     # failed command is recorded as FAIL, never as PASS. It takes the Dockerfile hash from the commit.
     tool = [sys.executable, '-I', str(ROOT / 'scripts/acceptance-evidence.py')]
+    candidate = work / 'candidate.json'
+    candidate.write_text(json.dumps({'commit': commit, 'manifestDigest': base_docs[S][0]['image']['manifestDigest'], 'releaseIndexSha256': hashlib.sha256(index_raw).hexdigest()}))
+    tested = ['--packages', str(good), '--candidate', str(candidate)]
     for failing in (None, 'reboot'):
         d = Path(tempfile.mkdtemp(dir=work, prefix='rec-'))
         AF['write'](d, {k: v for k, v in base_docs.items() if k != 'debian-12'}, seed)
         for test_id in json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['platforms'][0]['tests']:
             cmd = 'false' if test_id == failing else 'true'
-            subprocess.run(tool + ['record', '--dir', str(d), '--platform', 'debian-12', '--test', test_id, '--commit', commit, '--', cmd], capture_output=True)
-        subprocess.run(tool + ['assemble', '--dir', str(d), '--platform', 'debian-12', '--packages', str(good), '--commit', commit, '--repo', str(repo),
+            subprocess.run(tool + ['record', '--dir', str(d), '--platform', 'debian-12', '--test', test_id, '--commit', commit, *tested, '--', cmd], capture_output=True)
+        subprocess.run(tool + ['assemble', '--dir', str(d), '--platform', 'debian-12', *tested, '--commit', commit, '--repo', str(repo),
                                '--source-kind', 'manual', '--source-id', 'fixture-run', '--operator', 'SYNTHETIC FIXTURE', '--os', 'Debian', '--os-version', '12.8',
                                '--arch', 'amd64', '--kind', 'vm', '--builder', 'fixture', '--tool', 'python=3'], check=True, capture_output=True)
         raw = (d / 'debian-12.json').read_bytes()
@@ -606,6 +609,56 @@ def evidence_tests(rel, good):
             assert any('debian-12 / reboot: FAIL is not acceptance' in f for f in failures), failures
         else:
             assert failures == [], failures
+            recorded = d
+    # G1: an observation belongs to the signed set, release index and candidate that were tested.
+    # The same tests are never assembled for, or accepted with, another set.
+    other = work / 'other-set'; shutil.copytree(good, other)
+    (other / 'RELEASE-INDEX.json').write_bytes(index_raw.replace(b'"files":[', b'"files": [', 1))
+    def candidate_for(name, **change):
+        f = work / name; f.write_text(json.dumps(dict(json.loads(candidate.read_text()), **change))); return str(f)
+    other_index = hashlib.sha256((other / 'RELEASE-INDEX.json').read_bytes()).hexdigest()
+    def evidence(cmd, d, packages, candidate_file, *more):
+        base = ['--dir', str(d), '--platform', 'debian-12', '--commit', commit]
+        if packages: base += ['--packages', str(packages)]
+        if candidate_file: base += ['--candidate', str(candidate_file)]
+        return subprocess.run(tool + [cmd, *base, *more], capture_output=True, text=True)
+    fields = ['--repo', str(repo), '--source-kind', 'manual', '--source-id', 'fixture-run', '--operator', 'x', '--os', 'Debian', '--os-version', '12.8', '--arch', 'amd64', '--kind', 'vm', '--builder', 'x', '--tool', 'a=1']
+    fresh = Path(tempfile.mkdtemp(dir=work, prefix='bind-')); one = ['--test', 'reboot', '--', 'true']
+    for packages, cand, needle in ((None, None, 'names what was tested'), (good, None, 'names what was tested'), (other, candidate, 'another release index'),
+                                   (good, candidate_for('c1', commit='b' * 40), 'built from another commit'), (good, candidate_for('c2', manifestDigest='latest'), 'another release index')):
+        r = evidence('record', fresh, packages, cand, *one)
+        assert r.returncode and needle in r.stderr and not list(fresh.rglob('*.log')), (needle, r.stderr)
+    broken = work / 'broken-set'; shutil.copytree(good, broken)
+    z = next(broken.glob('*-linux-amd64.zip')); z.write_bytes(z.read_bytes() + b'x')
+    assert 'differs from the release index' in evidence('record', fresh, broken, candidate, *one).stderr
+    # A set that is exchanged while the test runs is noticed.
+    swap = work / 'swap-set'; shutil.copytree(good, swap); z = next(swap.glob('*-linux-amd64.zip'))
+    r = evidence('record', fresh, swap, candidate, '--test', 'reboot', '--', 'sh', '-c', f'echo x >> {z}')
+    assert r.returncode and not list(fresh.rglob('*.log')), r.stderr
+    for packages, cand in ((other, candidate_for('c3', releaseIndexSha256=other_index)), (good, candidate_for('c4', manifestDigest='sha256:' + '9' * 64))):
+        r = evidence('assemble', recorded, packages, cand, *fields)
+        assert r.returncode and 'recorded for other packages' in r.stderr, r.stderr
+    log = recorded / 'logs/debian-12/reboot.log'; original = log.read_bytes()
+    log.write_bytes(original.replace(b'RESULT PASS', b'RESULT PASS '))
+    assert 'or altered' in evidence('assemble', recorded, good, candidate, *fields).stderr
+    log.write_bytes(original)
+
+    def relabel(old, new):  # a signed document whose logs were made with something else
+        def edit(d):
+            doc, logs, _ = d['debian-12']
+            for t in doc['tests']:
+                logs[t['log']] = logs[t['log']].replace(old, new, 1); t['logSha256'] = hashlib.sha256(logs[t['log']]).hexdigest()
+        return changed(edit)
+    index_line = ('RELEASE-INDEX ' + hashlib.sha256(index_raw).hexdigest()).encode()
+    package_line = next(l for l in base_docs['debian-12'][1]['logs/debian-12/reboot.log'].splitlines() if l.startswith(b'ARTIFACT ') and b'.zip ' in l)
+    for label, docs in (('lab index', relabel(index_line, b'RELEASE-INDEX ' + b'1' * 64)), ('other candidate', relabel(base_docs[S][0]['image']['manifestDigest'].encode(), b'sha256:' + b'7' * 64)),
+                        ('other package', relabel(package_line, package_line[:-1] + (b'0' if package_line[-1:] != b'0' else b'1'))), ('no package named', relabel(package_line + b'\n', b'')),
+                        ('binding only in the test output', relabel(index_line + b'\n', b'')), ('claims inside the output', relabel(b'SYNTHETIC', b'RELEASE-INDEX x\nRESULT FAIL\nSYNTHETIC'))):
+        failures = run(docs)
+        if label == 'claims inside the output': assert failures == [], failures; continue  # output cannot replace the header
+        assert any('names other packages' in f for f in failures), (label, failures)
+    assert any('another release' in f for f in run(changed(lambda d: d['debian-12'][0]['release'].__setitem__('candidateManifestDigest', 'sha256:' + '7' * 64))))
+    print('PASS: native observations are bound to signed packages, release index and candidate when recorded, assembled and accepted')
     # Server image: record binds each log to the image; assemble derives digests from the manifest, index and metadata files.
     d = Path(tempfile.mkdtemp(dir=work, prefix='rec-server-'))
     AF['write'](d, {k: v for k, v in base_docs.items() if k != S}, seed)
@@ -756,6 +809,11 @@ def reuse_tests(rel, good):
     assert 'prior evidence requires fresh' in cli().stdout
     AF['write'](evidence,prior,seed)
     assert 'Evidence server-image: evidence is for another release' in cli().stdout
+    # Reused observations keep the binding to the release that was tested.
+    bad=copy.deepcopy(mixed);doc,logs,_=bad['debian-12'];t=doc['tests'][0]
+    logs[t['log']]=logs[t['log']].replace(doc['release']['candidateManifestDigest'].encode(),b'sha256:'+b'7'*64);t['logSha256']=hashlib.sha256(logs[t['log']]).hexdigest()
+    AF['write'](evidence,bad,seed)
+    assert 'names other packages' in cli().stdout
     AF['write'](evidence,mixed,seed)
     # A change in the security boundary cannot use the old platform reports.
     (repo/'server.mjs').write_text('// synthetic changed boundary\n')
