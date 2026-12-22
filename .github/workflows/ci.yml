@@ -137,7 +137,7 @@ jobs:
           if (!(Test-Path -LiteralPath $bridge -PathType Leaf)) { throw 'Native Windows bridge missing' }
           $tests = @(Get-ChildItem scripts -Filter '*.test.ps1' -File | Sort-Object Name)
           if (!$tests.Count) { throw 'No Windows tests found' }
-          if ('windows-go-bridge.test.ps1' -notin $tests.Name -or 'windows-task-native.test.ps1' -notin $tests.Name -or 'windows-full-removal.test.ps1' -notin $tests.Name) { throw 'Mandatory bridge, native task or full-removal test missing' }
+          if ('windows-go-bridge.test.ps1' -notin $tests.Name -or 'windows-task-native.test.ps1' -notin $tests.Name -or 'windows-full-removal.test.ps1' -notin $tests.Name -or 'windows-upgrade-recovery.test.ps1' -notin $tests.Name) { throw 'Mandatory bridge, native task or full-removal test missing' }
           $failures = [Collections.Generic.List[string]]::new()
           foreach ($shell in 'powershell.exe','pwsh.exe') {
             foreach ($t in $tests) {

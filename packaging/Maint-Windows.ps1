@@ -35,38 +35,86 @@ if ($PSScriptRoot -ne $guard) {throw 'Run the installed maintenance tool from th
 # Runs before self-verification, because after a crash the installed files may belong to either
 # release. It restores only backup files whose SHA-256 the upgrade recorded, only to paths in the
 # Guard directory or the two agent directories, and changes nothing else.
-$upgradeMarker=Join-Path $guard 'upgrade-transaction.json'
-if ($Operation -eq 'RecoverUpgrade') {
- if (!(Test-Path -LiteralPath $upgradeMarker)) {Write-Host 'No interrupted upgrade.';return}
- $markerData=Get-Content -LiteralPath $upgradeMarker -Raw | ConvertFrom-Json
- $tx=[string]$markerData.backup
- if ($markerData.phase -cne 'replacing' -or (Split-Path -Parent $tx) -ne $guard -or (Split-Path -Leaf $tx) -cnotmatch '^upgrade-backup-[0-9TZ]+$') {throw 'Unexpected upgrade marker; local review required.'}
- if ((Get-Item -LiteralPath $tx -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unsafe upgrade backup.'}
- $doc=Get-Content -LiteralPath (Join-Path $tx 'backup.json') -Raw | ConvertFrom-Json
- $allowed=@($guard,(Join-Path $env:ProgramFiles 'PatchplanHomeAgent - Windows Update'),(Join-Path $env:ProgramFiles 'PatchplanHomeAgent - WinGet System'))
+# BEGIN HOME RECOVERY
+# Restores the backup that an interrupted upgrade or rollback recorded. The same text is part of
+# Windows-Deployment.ps1 (verified package, Setup.ps1 -Upgrade/-Resume) and Maint-Windows.ps1
+# (installed tool), because after a crash the installed files may belong to either release and
+# a first migration may not have installed the tool yet. The caller holds the deployment mutex.
+function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve) {
+ $marker=Join-Path $Root 'upgrade-transaction.json'
+ if (!(Test-Path -LiteralPath $marker)) {return $false}
+ $data=[IO.File]::ReadAllText($marker) | ConvertFrom-Json
+ $tx=[string]$data.backup
+ if ($data.schema -ne 1 -or $data.phase -cne 'replacing' -or (Split-Path -Parent $tx) -ne $Root -or (Split-Path -Leaf $tx) -cnotmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$') {throw 'PPH_UPGRADE: unexpected upgrade marker; local review required.'}
+ if (!(Test-Path -LiteralPath $tx)) {throw 'PPH_UPGRADE: the recorded backup is missing; local review required. Nothing was changed.'}
+ if ((Get-Item -LiteralPath $tx -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'PPH_UPGRADE: unsafe upgrade backup.'}
+ $doc=[IO.File]::ReadAllText((Join-Path $tx 'backup.json')) | ConvertFrom-Json
  $plan=@()
  foreach ($r in @($doc.files)) {
-  if ((Split-Path -Parent ([string]$r.path)) -notin $allowed) {throw "Unexpected path in upgrade backup: $($r.path)"}
+  $path=[string]$r.path
+  if ((Split-Path -Parent $path) -notin (@($Root)+$RuntimeRoots)) {throw "PPH_UPGRADE: unexpected path in upgrade backup: $path"}
   if ($r.existed) {
+   if ([string]$r.blob -cnotmatch '^[0-9]{3}\.bin$') {throw 'PPH_UPGRADE: invalid backup record.'}
    $blob=Join-Path $tx ([string]$r.blob)
-   if ((Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash -ne [string]$r.sha256) {throw "Upgrade backup changed: $($r.path)"}
-   $plan+=@{path=[string]$r.path;bytes=[IO.File]::ReadAllBytes($blob)}
-  } else {$plan+=@{path=[string]$r.path;bytes=$null}}
+   if ((Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash -ne [string]$r.sha256) {throw "PPH_UPGRADE: upgrade backup changed: $path"}
+   $plan+=@{path=$path;bytes=[IO.File]::ReadAllBytes($blob);hash=[string]$r.sha256}
+  } else {$plan+=@{path=$path;bytes=$null;hash=$null}}
  }
- if ($Confirm) {if ($Confirm -cne 'RECOVER') {throw "Confirmation does not match 'RECOVER'; no changes made."}}
- elseif ((Read-Host "Type RECOVER to restore release $($doc.from) from the recorded backup") -cne 'RECOVER') {throw 'Not confirmed; no changes made.'}
+ if ($Approve) {& $Approve $doc}
  foreach ($item in $plan) {
+  $leaf=Split-Path -Leaf $item.path
+  # Temporary files of this item that a power loss left behind (own names only).
+  foreach ($old in @(Get-ChildItem -LiteralPath (Split-Path -Parent $item.path) -File -Force -ErrorAction SilentlyContinue |
+     Where-Object {$_.Name -cmatch ('^'+[regex]::Escape($leaf)+'\.(home-new|home-recover|home-rollback|new)-[a-f0-9]{32}(\.bak)?$')})) {Remove-Item -LiteralPath $old.FullName -Force}
   if ($null -eq $item.bytes) {if (Test-Path -LiteralPath $item.path) {Remove-Item -LiteralPath $item.path -Force}; continue}
+  if ((Test-Path -LiteralPath $item.path) -and (Get-FileHash -LiteralPath $item.path -Algorithm SHA256).Hash -eq $item.hash) {continue}
   $tmp=$item.path+'.home-recover-'+[guid]::NewGuid().ToString('N')
   try {
    $stream=[IO.File]::Open($tmp,'CreateNew','Write','None')
    try {$stream.Write($item.bytes,0,$item.bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
    if (Test-Path -LiteralPath $item.path) {[IO.File]::Replace($tmp,$item.path,($tmp+'.bak'));Remove-Item -LiteralPath ($tmp+'.bak') -Force} else {[IO.File]::Move($tmp,$item.path)}
   } finally {Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
+  if ((Get-FileHash -LiteralPath $item.path -Algorithm SHA256).Hash -ne $item.hash) {throw "PPH_UPGRADE: restored file differs: $($item.path)"}
  }
- Remove-Item -LiteralPath $upgradeMarker -Force
+ Remove-Item -LiteralPath $marker -Force
  Remove-Item -LiteralPath $tx -Recurse -Force
- Write-Host "Interrupted upgrade to $($doc.to) rolled back to $($doc.from). Run -Operation Repair for each installed channel."
+ Write-Host "PPH_UPGRADE: interrupted $($doc.operation) to $($doc.to) rolled back to $($doc.from)."
+ return $true
+}
+# END HOME RECOVERY
+$upgradeMarker=Join-Path $guard 'upgrade-transaction.json'
+if ($Operation -eq 'RecoverUpgrade') {
+ # K38: the marker also exists while an upgrade or rollback is still running. The deployment mutex
+ # (same name as Enter-HomeDeployment, which cannot be loaded here) proves that none is.
+ $mutex=[Threading.Mutex]::new($false,'Global\PatchplanHomeDeployment')
+ $owned=$false
+ try {
+  try {$owned=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$owned=$true}
+  if (!$owned) {throw 'PPH_DEPLOY_BUSY: Another local Home installation, upgrade or removal is running. Nothing was changed.'}
+  $roots=@((Join-Path $env:ProgramFiles 'PatchplanHomeAgent - Windows Update'),(Join-Path $env:ProgramFiles 'PatchplanHomeAgent - WinGet System'))
+  $locks=@()
+  try {
+   # The agent files are in use while a cycle runs. Hold both channel locks for the restore.
+   foreach ($dir in $roots) {foreach ($lock in 'runner.lock','go-job.lock') {
+    $path=Join-Path $dir $lock
+    if (!(Test-Path -LiteralPath $path)) {continue}
+    $deadline=[DateTime]::UtcNow.AddMinutes(3);$handle=$null
+    while (!$handle) {
+     try {$handle=[IO.File]::Open($path,'Open','ReadWrite','None')}
+     catch [IO.IOException] {
+      if ([DateTime]::UtcNow -ge $deadline) {throw 'PPH_TASK_BUSY: The agent is running a cycle or a package operation. Never kill it; run the same command again when it is idle.'}
+      Start-Sleep -Milliseconds 500
+     }
+    }
+    $locks+=$handle
+   }}
+   $done=Restore-HomeUpgrade $guard $roots {param($doc)
+    if ($Confirm) {if ($Confirm -cne 'RECOVER') {throw "Confirmation does not match 'RECOVER'; no changes made."}}
+    elseif ((Read-Host "Type RECOVER to restore release $($doc.from) from the recorded backup") -cne 'RECOVER') {throw 'Not confirmed; no changes made.'}
+   }
+  } finally {foreach ($l in $locks) {$l.Dispose()}}
+ } finally {if ($owned) {$mutex.ReleaseMutex()};$mutex.Dispose()}
+ if ($done) {Write-Host 'Run -Operation Repair for each installed channel.'} else {Write-Host 'No interrupted upgrade.'}
  return
 }
 if (Test-Path -LiteralPath $upgradeMarker) {throw 'An upgrade was interrupted. Run this tool with -Operation RecoverUpgrade first.'}
@@ -449,7 +497,7 @@ function Invoke-Rollback {
   }
   $marker=Join-Path $guard 'upgrade-transaction.json'
   if (Test-Path -LiteralPath $marker) {throw 'An interrupted upgrade needs local recovery first: -Operation RecoverUpgrade'}
-  $txDir=Join-Path $guard ('upgrade-backup-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
+  $txDir=Join-Path $guard ('upgrade-backup-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
   New-Item -ItemType Directory -Path $txDir -ErrorAction Stop | Out-Null
   Assert-Private $txDir
   $records=@();$index=0;$saved=@{}

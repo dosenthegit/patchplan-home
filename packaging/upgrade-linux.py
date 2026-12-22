@@ -219,8 +219,14 @@ def apply_changes(replacement,meta,verify,systemd):
     # order left a marker without a backup, which repair could neither restore nor finish.
     MARKER.unlink();fsync_dir(S)
     # The previous release stays available for a locally verified rollback.
-    if os.path.lexists(PREVIOUS):shutil.rmtree(PREVIOUS)
-    os.rename(backup,PREVIOUS);fsync_dir(WORK)
+    try:
+        if os.path.lexists(PREVIOUS):shutil.rmtree(PREVIOUS)
+        os.rename(backup,PREVIOUS);fsync_dir(WORK)
+    except OSError as exc:
+        # The new release is verified and active; say plainly that this host has no rollback copy.
+        print('PPH_ROLLBACK_UNAVAILABLE: the previous release could not be kept for rollback:',exc.strerror,file=sys.stderr)
+        return False
+    return True
 
 def recover_interrupted(systemd):
     """After a crash during replacement: restore the backup recorded in the marker."""
@@ -267,8 +273,9 @@ def with_paused_agent(cfg,body):
             G['recovery_phase'](S)
             if not systemd and was_active:
                 run('rc-service','patchplan-home-agent-go','stop');paused=True
-            body(systemd)
+            result=body(systemd)
             success=True
+            return result
     finally:
         # On success setup/maint re-activates after the final checks; on failure resume as before,
         # unless an interrupted upgrade marker remains (the agent then claims nothing anyway).
@@ -296,8 +303,9 @@ def upgrade():
         require(sha(RUNTIME.read_bytes())==new['files']['patchplan-agent-'+new['target']] and sha(GUARD.read_bytes())==new['files']['patchplan-guard'],'New runtime hash mismatch')
         if cfg['profile']!='inventory':G['check_guard'](cfg['profile'])
     meta={'from':dict(version=old['version'],pin=oldpin),'to':dict(version=new['version'],pin=newpin),'operation':'upgrade'}
-    with_paused_agent(cfg,lambda systemd:apply_changes(replacement,meta,verify,systemd))
-    print('Local runtime upgraded. Credentials, policy, identity and replay state retained. Previous release kept for rollback.')
+    kept=with_paused_agent(cfg,lambda systemd:apply_changes(replacement,meta,verify,systemd))
+    print('Local runtime upgraded. Credentials, policy, identity and replay state retained.',
+          'Previous release kept for rollback.' if kept else 'WARNING: no previous release is kept; rollback is not possible for this upgrade.')
 
 def rollback():
     """Restore the locally verified previous release kept by the last upgrade."""

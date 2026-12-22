@@ -14,7 +14,11 @@ $trust='C:\Program Files\PatchplanHomeTrust'
 . "$PSScriptRoot\ReleaseVerify.ps1"
 $installedVersion=''
 if (Test-Path -LiteralPath "$guard\approval.json") {$installedVersion=[string](Get-Content -LiteralPath "$guard\approval.json" -Raw | ConvertFrom-Json).Version}
-$verifyMode=if ($Upgrade) {'upgrade'} elseif ($Resume -or $installedVersion -or (Test-Path -LiteralPath ($guard+'.retired'))) {'inspect'} else {'install'}
+# K38: after an interrupted upgrade the approval may belong to either release. The signature and all
+# files are verified now; the version order is checked again after the recorded backup is restored.
+$interrupted=Test-Path -LiteralPath "$guard\upgrade-transaction.json"
+if ($interrupted -and !$Upgrade -and !$Resume) {throw 'An interrupted upgrade needs local recovery first: choose Upgrade or Repair.'}
+$verifyMode=if ($Upgrade -and !$interrupted) {'upgrade'} elseif ($Resume -or $installedVersion -or (Test-Path -LiteralPath ($guard+'.retired'))) {'inspect'} else {'install'}
 $null=Assert-PatchplanPackage $PSScriptRoot $verifyMode $(if ($verifyMode -eq 'upgrade') {$installedVersion} else {''}) $TrustKey
 $pin=(Get-FileHash "$PSScriptRoot\manifest.json").Hash
 $payload=Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw | ConvertFrom-Json
@@ -28,6 +32,16 @@ $deployment=Enter-HomeDeployment
 try {
 if ($Upgrade -and $Resume) {throw 'Select one local operation.'}
 if ($TrustKey) {Initialize-PatchplanTrust $TrustKey}
+if ($interrupted) {
+ $roots=@((Join-Path $env:ProgramFiles 'PatchplanHomeAgent - Windows Update'),(Join-Path $env:ProgramFiles 'PatchplanHomeAgent - WinGet System'))
+ foreach ($n in 'Windows Update','WinGet System') {$t=Get-HomeTask "Patchplan Home Agent - $n";if ($t -and $t.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until both channels are idle, then run the same command again.'}}
+ Assert-HomeProtected $guard
+ $null=Restore-HomeUpgrade $guard $roots $null
+ if ($Upgrade) {
+  $installedVersion=[string](Get-Content -LiteralPath "$guard\approval.json" -Raw | ConvertFrom-Json).Version
+  $null=Assert-PatchplanPackage $PSScriptRoot 'upgrade' $installedVersion $TrustKey
+ }
+}
 if ($Upgrade) {& "$PSScriptRoot\Upgrade-Windows.ps1" -Server $Server;return}
 if (Test-Path $trust) {throw 'Existing incompatible deployment. Stop.'}
 $name=if ($Channel -eq 'winget') {'WinGet System'} else {'Windows Update'}

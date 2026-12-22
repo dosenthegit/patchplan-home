@@ -160,3 +160,51 @@ function Send-HomeSavedResult($Plan,$Settings,[uri]$Server) {
         else {Write-Host "PPH_RESULT_CONFIRMED: $($Plan.id) archived."}
     } catch {Write-Warning "PPH_REPORT_DEFERRED: $($Plan.id) retained for the scheduled agent. No installation retry."}
 }
+
+# BEGIN HOME RECOVERY
+# Restores the backup that an interrupted upgrade or rollback recorded. The same text is part of
+# Windows-Deployment.ps1 (verified package, Setup.ps1 -Upgrade/-Resume) and Maint-Windows.ps1
+# (installed tool), because after a crash the installed files may belong to either release and
+# a first migration may not have installed the tool yet. The caller holds the deployment mutex.
+function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve) {
+ $marker=Join-Path $Root 'upgrade-transaction.json'
+ if (!(Test-Path -LiteralPath $marker)) {return $false}
+ $data=[IO.File]::ReadAllText($marker) | ConvertFrom-Json
+ $tx=[string]$data.backup
+ if ($data.schema -ne 1 -or $data.phase -cne 'replacing' -or (Split-Path -Parent $tx) -ne $Root -or (Split-Path -Leaf $tx) -cnotmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$') {throw 'PPH_UPGRADE: unexpected upgrade marker; local review required.'}
+ if (!(Test-Path -LiteralPath $tx)) {throw 'PPH_UPGRADE: the recorded backup is missing; local review required. Nothing was changed.'}
+ if ((Get-Item -LiteralPath $tx -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'PPH_UPGRADE: unsafe upgrade backup.'}
+ $doc=[IO.File]::ReadAllText((Join-Path $tx 'backup.json')) | ConvertFrom-Json
+ $plan=@()
+ foreach ($r in @($doc.files)) {
+  $path=[string]$r.path
+  if ((Split-Path -Parent $path) -notin (@($Root)+$RuntimeRoots)) {throw "PPH_UPGRADE: unexpected path in upgrade backup: $path"}
+  if ($r.existed) {
+   if ([string]$r.blob -cnotmatch '^[0-9]{3}\.bin$') {throw 'PPH_UPGRADE: invalid backup record.'}
+   $blob=Join-Path $tx ([string]$r.blob)
+   if ((Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash -ne [string]$r.sha256) {throw "PPH_UPGRADE: upgrade backup changed: $path"}
+   $plan+=@{path=$path;bytes=[IO.File]::ReadAllBytes($blob);hash=[string]$r.sha256}
+  } else {$plan+=@{path=$path;bytes=$null;hash=$null}}
+ }
+ if ($Approve) {& $Approve $doc}
+ foreach ($item in $plan) {
+  $leaf=Split-Path -Leaf $item.path
+  # Temporary files of this item that a power loss left behind (own names only).
+  foreach ($old in @(Get-ChildItem -LiteralPath (Split-Path -Parent $item.path) -File -Force -ErrorAction SilentlyContinue |
+     Where-Object {$_.Name -cmatch ('^'+[regex]::Escape($leaf)+'\.(home-new|home-recover|home-rollback|new)-[a-f0-9]{32}(\.bak)?$')})) {Remove-Item -LiteralPath $old.FullName -Force}
+  if ($null -eq $item.bytes) {if (Test-Path -LiteralPath $item.path) {Remove-Item -LiteralPath $item.path -Force}; continue}
+  if ((Test-Path -LiteralPath $item.path) -and (Get-FileHash -LiteralPath $item.path -Algorithm SHA256).Hash -eq $item.hash) {continue}
+  $tmp=$item.path+'.home-recover-'+[guid]::NewGuid().ToString('N')
+  try {
+   $stream=[IO.File]::Open($tmp,'CreateNew','Write','None')
+   try {$stream.Write($item.bytes,0,$item.bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
+   if (Test-Path -LiteralPath $item.path) {[IO.File]::Replace($tmp,$item.path,($tmp+'.bak'));Remove-Item -LiteralPath ($tmp+'.bak') -Force} else {[IO.File]::Move($tmp,$item.path)}
+  } finally {Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
+  if ((Get-FileHash -LiteralPath $item.path -Algorithm SHA256).Hash -ne $item.hash) {throw "PPH_UPGRADE: restored file differs: $($item.path)"}
+ }
+ Remove-Item -LiteralPath $marker -Force
+ Remove-Item -LiteralPath $tx -Recurse -Force
+ Write-Host "PPH_UPGRADE: interrupted $($doc.operation) to $($doc.to) rolled back to $($doc.from)."
+ return $true
+}
+# END HOME RECOVERY

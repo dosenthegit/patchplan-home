@@ -59,7 +59,7 @@ Assert-Protected "$base\approval.json"
 Assert-Protected "$base\home.id"
 Assert-Hash $oldManifest $oldPin
 $files=@('Runner.ps1','Transport.ps1','Inventory.ps1','patchplan-windows-inventory.exe')
-$replace=@{};$backup=@{};$channels=@();$disabled=@();$locks=@();$complete=$false;$restoreOK=$true
+$replace=@{};$backup=@{};$channels=@();$disabled=@();$locks=@();$complete=$false;$restoreOK=$true;$rollbackCopy=$true
 try {
  foreach ($channel in 'windows-update','winget') {
   $name=if ($channel -eq 'winget') {'WinGet System'} else {'Windows Update'}
@@ -182,7 +182,10 @@ try {
  # and Maint-Windows.ps1 -Operation RecoverUpgrade restores the recorded backup.
  $marker=Join-Path $base 'upgrade-transaction.json'
  if (Test-Path -LiteralPath $marker) {throw 'An interrupted upgrade needs local recovery first: Maint-Windows.ps1 -Operation RecoverUpgrade'}
- $txDir=Join-Path $base ('upgrade-backup-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'))
+ # Without a marker, a backup directory is a leftover of an operation that ended before the
+ # marker was written or after it was removed.
+ foreach ($orphan in @(Get-ChildItem -LiteralPath $base -Directory -Force | Where-Object {$_.Name -cmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$'})) {Assert-Protected $orphan.FullName;Remove-Item -LiteralPath $orphan.FullName -Recurse -Force}
+ $txDir=Join-Path $base ('upgrade-backup-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
  New-Item -ItemType Directory -Path $txDir -ErrorAction Stop | Out-Null
  Assert-Protected $txDir
  $records=@();$index=0
@@ -232,7 +235,7 @@ try {
   try {
    if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
    [IO.Directory]::Move($txDir,$previous)
-  } catch {Write-Warning 'The new release is verified and active, but the previous release could not be kept for rollback.'}
+  } catch {$rollbackCopy=$false;Write-Warning 'The new release is verified and active, but the previous release could not be kept for rollback.'}
  } catch {
   foreach ($path in $written) {
    try {
@@ -256,6 +259,8 @@ try {
 }
 if ($complete) {
  Write-Host 'Home build verified for all installed Windows channels; credentials, Guard permissions and replay history retained.'
+ # A failed archive is part of the result, never hidden behind the success message.
+ if (!$rollbackCopy) {Write-Warning 'PPH_ROLLBACK_UNAVAILABLE: no previous release is kept on this host; -Operation Rollback is not possible for this upgrade.'}
  foreach ($c in $channels) {if ($c.repair) {Write-Warning ('PPH_REPAIR_REQUIRED: '+$c.name+' remains inactive. Choose Repair to finish local setup.')}}
 }
 
