@@ -112,7 +112,20 @@ func syncDir(dir string) error {
 }
 
 // readPrivate reads a small root-owned private regular file without following links.
+// State files are replaced by rename. A reader that opened the earlier file just before that sees a
+// file without a name (link count 0): not unsafe, only outdated. It reads the new one instead.
 func readPrivate(path string, limit int64) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
+		b, err := readPrivateOnce(path, limit)
+		if !errors.Is(err, errReplaced) || attempt == 20 {
+			return b, err
+		}
+	}
+}
+
+var errReplaced = errors.New("local state file was replaced while it was opened")
+
+func readPrivateOnce(path string, limit int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
@@ -123,6 +136,9 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
+	if ok && sys.Nlink == 0 {
+		return nil, errReplaced
+	}
 	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || !ok || sys.Uid != uint32(os.Geteuid()) || sys.Nlink != 1 || st.Size() > limit {
 		return nil, errors.New("unsafe or oversized local state file")
 	}

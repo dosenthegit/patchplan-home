@@ -549,8 +549,8 @@ func (a *agent) execute(journalPath string,offered *job) error {
 				}
 			}
 		}
-		entry.Executor=unit
-		if err:=saveJournal(journalPath,entry); err!=nil { return err }
+		// The running executor reads this journal: write it again only if something changed.
+		if entry.Executor!=unit { entry.Executor=unit; if err:=saveJournal(journalPath,entry); err!=nil { return err } }
 		return a.observe(journalPath,entry)
 	}
 	entry.Phase="result"

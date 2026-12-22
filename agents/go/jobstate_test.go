@@ -705,3 +705,53 @@ func TestArchivesAreBounded(t *testing.T) {
 		t.Fatalf("second attempt: %d", n)
 	}
 }
+
+// The agent and its executor share the journal. A read during a replacement must return one of the
+// complete versions, never "unsafe file" (which refused an admitted job).
+func TestStateFileIsReadableWhileItIsReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pending.json")
+	old, next := bytes.Repeat([]byte("a"), 3000), bytes.Repeat([]byte("b"), 5000)
+	if err := writeAtomic(path, old); err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			data := old
+			if i%2 == 0 {
+				data = next
+			}
+			// Same steps as writeAtomic without the disk sync, to meet the reader often.
+			if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
+				done <- err
+				return
+			}
+			if err := os.Rename(path+".tmp", path); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	for i := 0; i < 20000; i++ {
+		b, err := readPrivate(path, 1<<20)
+		if err != nil || !bytes.Equal(b, old) && !bytes.Equal(b, next) {
+			t.Fatal(i, len(b), err)
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, path+".second"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readPrivate(path, 1<<20); err == nil {
+		t.Fatal("a state file with a second name was accepted")
+	}
+}

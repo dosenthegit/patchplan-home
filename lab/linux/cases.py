@@ -163,6 +163,15 @@ class Linux(Lab):
     def exists(self, path): return self.sh(f'test -e {path}', ok=False).returncode == 0
     def hold(self): return self.sh(f'{MAINT} hold-status', ok=False).stdout
     def maint(self, *words, ok=True, **k): return self.sh(MAINT + ' ' + ' '.join(shlex.quote(w) for w in words), ok=ok, **k)
+    def uninstall(self):
+        """Local removal of an idle agent. A cycle that happens to run is refused by design; wait for it."""
+        for _ in range(60):
+            r = self.maint('--confirm', 'REMOVE', 'uninstall', ok=False)
+            if r.returncode == 0: return r.stdout
+            if 'is busy' not in r.stdout + r.stderr: break
+            time.sleep(10)
+        raise SystemExit('Removal failed: ' + (r.stdout + r.stderr)[-600:])
+
     def forget(self): (self.state / 'profile').unlink(missing_ok=True)
 
     def install(self, profile):
@@ -239,7 +248,7 @@ def local_policy(L):
     L.install('inventory'); before = L.sh(f'sha256sum {CONF}/runner.json')
     for what, k in (('bulk', {}), ('selected', {'packages': ['tzdata']}), ('restart', {'action': 'reboot'})): L.denied('Inventory only, ' + what, 'LOCAL_POLICY_DENIED', **k)
     need(L.sh(f'sha256sum {CONF}/runner.json') == before and not L.exists(GP), 'local policy unchanged and no Guard policy was created')
-    L.upstream('real'); L.maint('--confirm', 'REMOVE', 'uninstall'); L.enroll('managed', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
+    L.upstream('real'); L.uninstall(); L.enroll('managed', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
     pol = L.sh(f'sha256sum {GP}/linux.json'); need(json.loads(L.sh(f'cat {GP}/linux.json'))['allowPatchAll'] is False, 'changed locally to Managed: no bulk or restart right')
     boot = L.boot(); L.denied('Managed, bulk', 'BULK_PATCH_NOT_ALLOWED'); L.denied('Managed, restart', 'REBOOT_NOT_ALLOWED', action='reboot')
     L.denied('Managed, expired start time', 'START_WINDOW_EXPIRED', packages=['tzdata'], deadline=1)
@@ -256,7 +265,7 @@ p='{GP}/linux.json'; d=json.load(open(p)); d.update(startUTC={start},endUTC={sta
 P""")
     need(admit() == 12, 'outside the local maintenance window: refused (12)')
     time.sleep(75); need(L.boot() == boot, 'no restart happened')
-    L.upstream('real'); L.maint('--confirm', 'REMOVE', 'uninstall'); L.enroll('full', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
+    L.upstream('real'); L.uninstall(); L.enroll('full', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
     p = json.loads(L.sh(f'cat {GP}/linux.json')); need(p['allowPatchAll'] and p['allowReboot'], 'Full exists only after local confirmation'); L.forget()
 
 
@@ -356,7 +365,7 @@ def offline_repair(L):
 def online_uninstall(L):
     L.install('managed'); L.cycle(); L.scan(); L.plan('linux', ['tzdata']); v = L.pm.version('tzdata')
     tok = L.sh(f'python3 -c "import json;print(json.load(open(\'{CONF}/runner.json\'))[\'token\'])"')
-    need('PPH_UNINSTALLED' in L.maint('--confirm', 'REMOVE', 'uninstall'), 'server acknowledged the removal')
+    need('PPH_UNINSTALLED' in L.uninstall(), 'server acknowledged the removal')
     d = L.api('GET', '/api/schedule/agents'); need(any(u['host'] == L.host for u in d['uninstalled']) and not L.agent(), 'explicit Uninstalled status, channel gone')
     need(any(h['id'] == L.host for h in L.api('GET', '/api/workspace')['data']['hosts']), 'host and history remain')
     u = L.sh(f'curl -s -o /dev/null -w %{{http_code}} -X POST -H "Content-Type: application/json" -H "Authorization: Bearer {tok}" -d "{{}}" {L.c["server"]}/api/runner/poll')
@@ -370,7 +379,7 @@ def offline_uninstall(L):
     L.install('managed'); L.start_slow_job(60 * max(1, L.slow)); L.sh(L.service('stop')); L.upstream('down')
     r = L.maint('--confirm', 'REMOVE', 'uninstall', ok=False); need(r.returncode != 0 and 'may still be running' in r.stdout + r.stderr, 'refused while a package transaction runs')
     need(L.slow_running(), 'transaction was not touched'); L.wait_slow(600 * L.slow); time.sleep(8)
-    need('PPH_UNINSTALL_UNCONFIRMED' in L.maint('--confirm', 'REMOVE', 'uninstall'), 'idle agent removed offline')
+    need('PPH_UNINSTALL_UNCONFIRMED' in L.uninstall(), 'idle agent removed offline')
     need(L.sh(f'ls {AG} | grep -c retained-') != '0' and L.exists(f'{GP}/linux') and L.exists('/etc/patchplan-home-release-trust/release-keys.json'), 'evidence, Guard and trust store retained')
     L.upstream('real'); L.forget()
 
@@ -455,7 +464,7 @@ def compromised_server(L):
 def kernel_update(L):
     L.install('managed'); s = L.scan(); meta = next((u['id'] for u in s['updates'] if re.fullmatch(L.pm.kernels, u['id'])), None)
     need(meta, 'a kernel package has an update'); before = set(L.sh('ls /lib/modules').split()); print('restart hook installed:', L.exists('/etc/kernel/postinst.d/update-notifier'))
-    L.plan('linux', [meta]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown', tries=300); need(j['state'] in ('installed', 'verified'), f'{meta} installed')
+    L.plan('linux', [meta]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown', tries=300); need(j['state'] in ('installed', 'verified'), f"{meta}: {j['state']} {j['report'].get('code')}")
     new = set(L.sh('ls /lib/modules').split()) - before; need(len(new) == 1, f'new kernel modules {new}'); k = new.pop()
     need(all(L.sh(f'test -s {f}', ok=False).returncode == 0 for f in L.pm.kernel_files(k)), 'kernel and initramfs were generated by the package scripts')
     if not L.openrc: need(L.sh("journalctl --no-pager | grep -ciE 'read-only file system|operation not permitted.*(modules|initramfs)' || true") == '0', 'no sandbox errors')
