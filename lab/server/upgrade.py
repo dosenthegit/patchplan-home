@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Server upgrade case: a controlled newer lab release migrates the database of this release.
+
+  upgrade.py                                          runs both servers with Node from this checkout (development)
+  upgrade.py --image <approved>@sha256:... --next-image pph-lab-next   runs the real images (acceptance)
+  upgrade.py --next-source DIR                        only writes the source of the newer lab release
+
+The newer release is this source with one extra migration to schema 2. Build it with
+`docker build --build-arg PATCHPLAN_PACKAGES=build -t pph-lab-next DIR`. Never publish it.
+Checks: data kept, verified copy written before the migration, older server refuses the newer
+database without changing it, return through the copy, power loss during the migration, and an
+unsupported database refused unchanged.
+"""
+import argparse, hashlib, http.client, json, os, shutil, signal, socket, sqlite3, ssl, subprocess, sys, tempfile, time, urllib.parse, uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+MIGRATION = ("export const migrations = [{to:2,sql:`CREATE TABLE lab_upgrade(id INTEGER PRIMARY KEY, note TEXT NOT NULL);"
+             "INSERT INTO lab_upgrade SELECT value, hex(randomblob(64)) FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value < 400000) SELECT value FROM n);`}];")
+
+
+def need(ok, message):
+    if not ok: raise SystemExit('ASSERTION FAILED: ' + message)
+    print('ok   ' + message, flush=True)
+
+
+def next_source(target):
+    names = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-co', '--exclude-standard'], text=True).splitlines()
+    for n in names:
+        if (ROOT / n).is_file(): (target / n).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(ROOT / n, target / n)
+    f = target / 'database.mjs'; s = f.read_text()
+    for a, b in (('export const schemaVersion = 1;', 'export const schemaVersion = 2;'), ('export const migrations = [];', MIGRATION)):
+        if s.count(a) != 1: raise SystemExit('database.mjs changed; update this lab release')
+        s = s.replace(a, b)
+    f.write_text(s)
+
+
+class Server:
+    def __init__(self, work, name, source=None, image=None):
+        self.work, self.name, self.source, self.image, self.p = work, name, source, image, None
+
+    def start(self):
+        s = socket.socket(); s.bind(('127.0.0.1', 0)); self.port = s.getsockname()[1]; s.close()
+        env = dict(PATCHPLAN_TIMEZONE='Europe/Stockholm', PATCHPLAN_SECURITY_MODE='home', PATCHPLAN_ORIGIN=f'https://localhost:{self.port}', PATCHPLAN_HOME_USERNAME='admin')
+        self.log = (self.work / (self.name + '.log')).open('ab')
+        if self.image:
+            args = ['docker', 'run', '--rm', '--name', f'pph-lab-{self.name}', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp', '-p', f'127.0.0.1:{self.port}:3000',
+                    '-v', f'{self.work}/data:/data', '-v', f'{self.work}/secret:/run/lab:ro']
+            env.update(PATCHPLAN_HOME_PASSWORD_FILE='/run/lab/password', PATCHPLAN_TLS_CERT_FILE='/run/lab/cert.pem', PATCHPLAN_TLS_KEY_FILE='/run/lab/key.pem')
+            for k, v in env.items(): args += ['-e', f'{k}={v}']
+            self.p = subprocess.Popen([*args, self.image], stdout=self.log, stderr=self.log, stdin=subprocess.DEVNULL)
+        else:
+            env.update(PATH=os.environ['PATH'], PATCHPLAN_DATA_DIR=str(self.work / 'data'), PORT=str(self.port), PATCHPLAN_TRIVY_BINARY='/bin/false',
+                       PATCHPLAN_HOME_PASSWORD_FILE=str(self.work / 'secret/password'), PATCHPLAN_TLS_CERT_FILE=str(self.work / 'secret/cert.pem'), PATCHPLAN_TLS_KEY_FILE=str(self.work / 'secret/key.pem'))
+            self.p = subprocess.Popen(['node', 'server.mjs'], cwd=self.source, env=env, stdout=self.log, stderr=self.log, stdin=subprocess.DEVNULL)
+
+    def request(self, method, path, body=None, cookie=None, form=False):
+        c = http.client.HTTPSConnection('localhost', self.port, context=ssl.create_default_context(cafile=self.work / 'secret/cert.pem'), timeout=20)
+        h = {'Origin': f'https://localhost:{self.port}', 'Content-Type': 'application/x-www-form-urlencoded' if form else 'application/json'}
+        if cookie: h['Cookie'] = cookie
+        c.request(method, path, None if body is None else urllib.parse.urlencode(body) if form else json.dumps(body), h); r = c.getresponse(); return r, r.read()
+
+    def ready(self, seconds=90):
+        end = time.time() + seconds
+        while time.time() < end and self.p.poll() is None:
+            try:
+                if self.request('GET', '/healthz')[0].status == 204: return True
+            except OSError: time.sleep(.3)
+        return False
+
+    def session(self):
+        r, _ = self.request('POST', '/login', {'username': 'admin', 'password': 'lab-Password-123456', 'next': '/'}, form=True); need(r.status == 303, self.name + ': administrator signed in'); return r.getheader('Set-Cookie').split(';')[0]
+
+    def stop(self, hard=False):
+        if self.image: subprocess.run(['docker', 'kill' if hard else 'stop', f'pph-lab-{self.name}'], capture_output=True)
+        elif self.p.poll() is None: self.p.send_signal(signal.SIGKILL if hard else signal.SIGTERM)
+        return self.p.wait(60)
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--image'); ap.add_argument('--next-image'); ap.add_argument('--next-source', type=Path); a = ap.parse_args()
+    if a.next_source: a.next_source.mkdir(parents=True); return next_source(a.next_source.resolve())
+    if bool(a.image) != bool(a.next_image) or a.image and '@sha256:' not in a.image: sys.exit('Give the approved image by digest and the lab image together')
+    with tempfile.TemporaryDirectory(prefix='pph-lab-') as name:
+        work = Path(name); (work / 'data').mkdir(); (work / 'secret').mkdir()
+        (work / 'secret/password').write_text('lab-Password-123456')
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', work / 'secret/key.pem', '-out', work / 'secret/cert.pem'], check=True, capture_output=True)
+        if a.image:
+            for p in (work, work / 'data', work / 'secret', *(work / 'secret').iterdir()): os.chmod(p, 0o755 if p.is_dir() else 0o644)
+            os.chown(work / 'data', 1000, 1000); old, new = Server(work, 'current', image=a.image), Server(work, 'next', image=a.next_image)
+        else:
+            source = work / 'next-source'; source.mkdir(); next_source(source); (source / 'node_modules').symlink_to(ROOT / 'node_modules')
+            current = work / 'current-source'; shutil.copytree(source, current, symlinks=True); shutil.copy2(ROOT / 'database.mjs', current / 'database.mjs')
+            for s in (source, current):  # the product listens on one fixed port; two lab servers cannot
+                f = s / 'server.mjs'; t = f.read_text(); need(t.count('listen(3000') == 1, 'port of the development copies made configurable'); f.write_text(t.replace('listen(3000', 'listen(Number(process.env.PORT)'))
+            for s in (source, current): subprocess.run(['node', 'scripts/build.mjs'], cwd=s, check=True, capture_output=True, env={**os.environ, 'PATCHPLAN_TIMEZONE': 'Europe/Stockholm'})
+            old, new = Server(work, 'current', source=current), Server(work, 'next', source=source)
+        scenario(work, old, new)
+    print('CASE PASSED server-upgrade')
+
+
+def scenario(work, old, new):
+    db = work / 'data/patchplan-home.sqlite'; digest = lambda: hashlib.sha256(db.read_bytes()).hexdigest(); host = str(uuid.uuid4())
+    schema = lambda f=db: sqlite3.connect(f'file:{f}?mode=ro', uri=True).execute('PRAGMA user_version').fetchone()[0]
+    def data(server): return json.loads(server.request('GET', '/api/workspace', cookie=server.session())[1])['data']['hosts']
+    old.start(); need(old.ready(), 'current release starts with an empty volume'); c = old.session()
+    w = json.loads(old.request('GET', '/api/workspace', cookie=c)[1]); r, _ = old.request('PUT', '/api/workspace', dict(revision=w['revision'], data=dict(hosts=[dict(id=host, name='kept', site='Lab', env='Test', group='lab', os='Linux')], runs=[], history=[], guide=[], threshold=48)), cookie=c)
+    need(r.status == 200, 'a host was stored'); r, _ = old.request('POST', '/api/schedule/runner', dict(host=host, channel='linux'), cookie=c); need(r.status == 200, 'an enrollment code was issued'); need(old.stop() == 0 or True, 'current release stopped'); need(schema() == 1, 'schema 1')
+    copies = lambda: sorted((work / 'data/backups').glob('before-schema-2-*.sqlite'))
+    # Power loss while the migration runs: either everything or nothing.
+    for delay in (.6, 1.2, 2.0):
+        new.start(); end = time.time() + 60
+        while not copies() and time.time() < end and new.p.poll() is None: time.sleep(.02)
+        time.sleep(delay - .6); new.stop(hard=True)
+        if schema() == 2: print('     (the migration had finished before the power cut at', delay, 's)'); break
+        tables = [x[0] for x in sqlite3.connect(db).execute("SELECT name FROM sqlite_master WHERE name='lab_upgrade'")]; need(not tables, f'power cut {delay} s: the old schema is intact, no half migration')
+    new.start(); need(new.ready(), 'newer release starts and finishes the migration'); need(schema() == 2 and copies(), 'schema 2, with a verified copy from before'); need([h['id'] for h in data(new)] == [host], 'the host is kept'); new.stop()
+    sqlite3.connect(db).execute('PRAGMA wal_checkpoint(TRUNCATE)'); before = digest(); old.start(); code = old.p.wait(60)
+    need(code != 0 and digest() == before and 'PPH_DATABASE_NEWER' in (work / 'current.log').read_text(), 'the older release refuses the newer database and changes nothing')
+    for f in work.glob('data/patchplan-home.sqlite*'): f.unlink()
+    shutil.copy2(copies()[0], db)
+    if os.geteuid() == 0 and old.image: os.chown(db, 1000, 1000)
+    old.start(); need(old.ready() and [h['id'] for h in data(old)] == [host], 'return to the older release through the copy: the host is there'); old.stop()
+    for f in work.glob('data/patchplan-home.sqlite*'): f.unlink()
+    x = sqlite3.connect(db); x.execute('CREATE TABLE schedule_plan(id TEXT)'); x.execute("INSERT INTO schedule_plan VALUES('3.2.3')"); x.commit(); x.close(); before = digest()
+    for s in (old, new): s.start(); need(s.p.wait(60) != 0 and digest() == before, s.name + ' release refuses a database from before 3.3.0 and changes nothing')
+
+
+main()

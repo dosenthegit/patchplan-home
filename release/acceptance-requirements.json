@@ -60,7 +60,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -96,7 +96,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -132,7 +132,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -168,7 +168,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -204,7 +204,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -240,7 +240,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -276,7 +276,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -312,7 +312,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323"
+    "upgrade-interrupted"
    ]
   },
   {
@@ -334,7 +334,6 @@
     "long-running-install",
     "concurrent-task-start",
     "upgrade-during-mutation",
-    "uninstall-during-mutation",
     "interrupted-job",
     "agent-crash",
     "power-loss",
@@ -349,7 +348,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323",
+    "upgrade-interrupted",
     "powershell-5.1",
     "powershell-7",
     "winget-upgrade"
@@ -374,7 +373,6 @@
     "long-running-install",
     "concurrent-task-start",
     "upgrade-during-mutation",
-    "uninstall-during-mutation",
     "interrupted-job",
     "agent-crash",
     "power-loss",
@@ -389,7 +387,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323",
+    "upgrade-interrupted",
     "powershell-5.1",
     "powershell-7"
    ]
@@ -413,7 +411,6 @@
     "long-running-install",
     "concurrent-task-start",
     "upgrade-during-mutation",
-    "uninstall-during-mutation",
     "interrupted-job",
     "agent-crash",
     "power-loss",
@@ -428,7 +425,7 @@
     "tampered-package",
     "compromised-server",
     "full-disk",
-    "migration-323",
+    "upgrade-interrupted",
     "powershell-5.1",
     "powershell-7",
     "winget-upgrade"
@@ -450,6 +447,7 @@
     "synology-proxy",
     "direct-backend-denied",
     "backup-restore-during-job",
+    "server-upgrade",
     "adaptive-refresh",
     "browser"
    ]

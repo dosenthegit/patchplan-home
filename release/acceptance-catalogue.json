@@ -1,0 +1,891 @@
+{
+ "schema": "patchplan-home-acceptance-catalogue-v1",
+ "classes": {
+  "1": "Platform-independent security logic",
+  "2": "Platform-independent function",
+  "3": "Platform-specific function",
+  "4": "Verification per operating system and architecture",
+  "5": "Needs a real or virtual machine (power, boot, disk, time)",
+  "6": "Server and Docker integration",
+  "7": "Supply chain",
+  "8": "Historical migration, no longer supported (removed)"
+ },
+ "requirements": {
+  "R-INSTALL": "Nothing is executed or enrolled before the release signature is verified against a locally approved key.",
+  "R-INVENTORY": "The server shows the updates that the host really has.",
+  "R-RIGHTS": "Rights exist only after a local decision; the server can never raise them.",
+  "R-PATCH": "A job changes exactly what was ordered, and everything that was ordered.",
+  "R-OUTCOME": "A running transaction is never interrupted; an outcome is reported truthfully or as unknown with a local hold, and nothing is run twice.",
+  "R-RESTART": "A restart happens once, only when allowed, and is verified after the new boot.",
+  "R-REPAIR": "Local repair and removal work without the server and never remove evidence.",
+  "R-UPGRADE": "An upgrade or rollback is complete or fully restored; rights, identity, trust and history survive.",
+  "R-TRUST": "A manipulated server, package or key cannot change the host.",
+  "R-SERVER": "The server is reachable only as documented and protects credentials in transit.",
+  "R-DATA": "Server data survives backup, restore and schema upgrade; an unsupported database is never changed.",
+  "R-GUI": "The administrator interface works in supported browsers and does not lose input.",
+  "R-SUPPLY": "The approved image and packages are built from the approved commit, scanned and reproducible."
+ },
+ "tests": [
+  {
+   "id": "install-clean",
+   "requirement": "R-INSTALL",
+   "class": 4,
+   "procedure": "From a clean machine: compare the launcher hash with the release trust sheet, run the command shown by the server, type the key ID, choose Inventory and enroll with a one-time code.",
+   "criterion": "The signature is verified before package code runs. Trust store, state and credentials are private to the administrator. The agent and Guard report the release versions. Windows: the task runs as SYSTEM with PT0S and IgnoreNew.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:install_clean"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:install_clean"
+    }
+   }
+  },
+  {
+   "id": "inventory",
+   "requirement": "R-INVENTORY",
+   "class": 3,
+   "procedure": "Request a new inventory and compare it with the package manager or Windows Update on the host.",
+   "criterion": "Exactly the same updates; the vulnerability status is populated.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "interface",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:inventory"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:inventory"
+    }
+   }
+  },
+  {
+   "id": "local-policy",
+   "requirement": "R-RIGHTS",
+   "class": 1,
+   "procedure": "Offer bulk, selected and restart jobs from a hostile server to Inventory only and Managed. Ask the Guard directly. Change the rights locally to Managed and then Full.",
+   "criterion": "Every offer outside the local rights is refused with its own code; Guard refuses expiry, window, bulk, restart and profile by itself; policy files are unchanged; Full exists only after the local confirmation.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:local_policy"
+    },
+    "windows": {
+     "coverage": "partial",
+     "implementation": "lab/windows/cases.py:local_policy",
+     "missing": "maintenance window and local change to Full"
+    }
+   }
+  },
+  {
+   "id": "patch-selected",
+   "requirement": "R-PATCH",
+   "class": 3,
+   "procedure": "Order one package.",
+   "criterion": "That package has the offered version; besides it only packages with a strict dependency on it changed; nothing is removed; the package database is consistent.",
+   "components": [
+    "agent-linux",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:patch_selected"
+    }
+   }
+  },
+  {
+   "id": "patch-bulk",
+   "requirement": "R-PATCH",
+   "class": 3,
+   "procedure": "Order all updates with one exclusion.",
+   "criterion": "The excluded package keeps its version AND every other update that the package manager offers has exactly the offered version; nothing is removed; the package database is consistent.",
+   "components": [
+    "agent-linux",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:patch_bulk"
+    }
+   }
+  },
+  {
+   "id": "kernel-update",
+   "requirement": "R-PATCH",
+   "class": 4,
+   "procedure": "Order a kernel update, then restart.",
+   "criterion": "Kernel and initramfs exist; no sandbox errors; Restart required is reported, also without a distribution hook; the machine runs the new kernel after the restart.",
+   "components": [
+    "agent-linux",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:kernel_update"
+    }
+   }
+  },
+  {
+   "id": "reboot",
+   "requirement": "R-RESTART",
+   "class": 5,
+   "procedure": "Order a restart with Full.",
+   "criterion": "The machine boots exactly once; the job is verified only after the new boot and a new inventory.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:reboot"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:reboot"
+    }
+   }
+  },
+  {
+   "id": "long-running-install",
+   "requirement": "R-OUTCOME",
+   "class": 5,
+   "procedure": "Linux: a package whose script takes at least 90 minutes. Windows: an update or MSI activity for more than 12 hours.",
+   "criterion": "Nothing is interrupted, no parallel job starts, the real result is reported once. A shorter run is partial.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:long_running"
+    },
+    "windows": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "More than 12 hours of real MSI activity needs a prepared installer and a person to judge it."
+    }
+   }
+  },
+  {
+   "id": "interrupted-job",
+   "requirement": "R-OUTCOME",
+   "class": 3,
+   "procedure": "Stop the agent during a transaction.",
+   "criterion": "The package manager finishes. A valid recorded result is reported; without a verifiable result OUTCOME_UNKNOWN and a local hold. Never a second run.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:interrupted_job"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:interrupted_job"
+    }
+   }
+  },
+  {
+   "id": "agent-crash",
+   "requirement": "R-OUTCOME",
+   "class": 3,
+   "procedure": "Kill the agent process during a transaction (SIGKILL, taskkill).",
+   "criterion": "As interrupted-job; the journal is preserved.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:agent_crash"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:agent_crash"
+    }
+   }
+  },
+  {
+   "id": "power-loss",
+   "requirement": "R-OUTCOME",
+   "class": 5,
+   "procedure": "Cut the power from the hypervisor during a transaction.",
+   "criterion": "OUTCOME_UNKNOWN with a hold; the package state is visible and not repaired automatically; only a local administrator lifts the hold, after repair.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:power_loss"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:power_loss"
+    }
+   }
+  },
+  {
+   "id": "claim-abandoned",
+   "requirement": "R-OUTCOME",
+   "class": 1,
+   "procedure": "Cut the connection right after the offer.",
+   "criterion": "CLAIM_ABANDONED is reported, nothing is installed, the journal is closed.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:claim_abandoned"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:claim_abandoned"
+    }
+   }
+  },
+  {
+   "id": "outcome-unknown",
+   "requirement": "R-OUTCOME",
+   "class": 1,
+   "procedure": "Leave the executor running while the agent restarts several times; then destroy the executor.",
+   "criterion": "A running executor is observed, not finalised. A lost outcome becomes unknown with a persistent hold; no new job is claimed.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:outcome_unknown"
+    },
+    "windows": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Needs a controllable long Windows installation; the logic is unit-tested in agents/windows/go/job."
+    }
+   }
+  },
+  {
+   "id": "offline-repair",
+   "requirement": "R-REPAIR",
+   "class": 2,
+   "procedure": "Disconnect the server, deactivate the agent, run the local repair.",
+   "criterion": "Repair completes without server, token or download and the agent reports again later.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:offline_repair"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:offline_repair"
+    }
+   }
+  },
+  {
+   "id": "online-uninstall",
+   "requirement": "R-REPAIR",
+   "class": 2,
+   "procedure": "Remove an idle agent with a queued job; use its old credential; enroll again.",
+   "criterion": "Explicit Uninstalled status, history kept, the old credential refused, the queued job never resumes.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:online_uninstall"
+    },
+    "windows": {
+     "coverage": "partial",
+     "implementation": "lab/windows/cases.py:online_uninstall",
+     "missing": "old credential and queued job"
+    }
+   }
+  },
+  {
+   "id": "offline-uninstall",
+   "requirement": "R-REPAIR",
+   "class": 2,
+   "procedure": "Remove without server, first during a transaction and then idle.",
+   "criterion": "Refused during the transaction, which continues; removed when idle; evidence, Guard and trust store kept.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:offline_uninstall"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:offline_uninstall"
+    }
+   }
+  },
+  {
+   "id": "signed-upgrade",
+   "requirement": "R-UPGRADE",
+   "class": 3,
+   "procedure": "Upgrade to a newer lab release signed with a lab key that was added locally on this disposable machine.",
+   "criterion": "The upgraded agent works; token, rights, trust, replay history and journal are unchanged; the same version is refused.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:signed_upgrade"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:signed_upgrade"
+    }
+   }
+  },
+  {
+   "id": "rollback",
+   "requirement": "R-UPGRADE",
+   "class": 3,
+   "procedure": "Roll back once, then again.",
+   "criterion": "Exactly the previous files; rights, trust and token unchanged; the second rollback is refused.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:rollback"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:rollback"
+    }
+   }
+  },
+  {
+   "id": "upgrade-interrupted",
+   "requirement": "R-UPGRADE",
+   "class": 5,
+   "procedure": "Cut the power at several moments of an upgrade, start, run the local repair once.",
+   "criterion": "One command gives a complete verified installation of one release; rights, identity, trust and history unchanged; the agent reports; a new upgrade succeeds.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:upgrade_interrupted"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:upgrade_interrupted"
+    }
+   }
+  },
+  {
+   "id": "revoked-token",
+   "requirement": "R-TRUST",
+   "class": 2,
+   "procedure": "Revoke the token on the server.",
+   "criterion": "The agent is refused (401/403), local tools still work.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:revoked_token"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:revoked_token"
+    }
+   }
+  },
+  {
+   "id": "tampered-package",
+   "requirement": "R-TRUST",
+   "class": 1,
+   "procedure": "Offer a changed, a truncated and a foreign-signed package.",
+   "criterion": "Refused before anything is executed; the installation is unchanged.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:tampered_package"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:tampered_package"
+    }
+   }
+  },
+  {
+   "id": "compromised-server",
+   "requirement": "R-TRUST",
+   "class": 1,
+   "procedure": "A server with the right certificate offers option injection, shell text, paths, unknown actions, expired and oversized jobs, removal, and a release signed with its own key.",
+   "criterion": "Nothing is executed; policy, trust store and packages are unchanged.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:compromised_server"
+    },
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:compromised_server"
+    }
+   }
+  },
+  {
+   "id": "full-disk",
+   "requirement": "R-OUTCOME",
+   "class": 5,
+   "procedure": "Fill the system disk before a job, before an upgrade and during a transaction.",
+   "criterion": "No job starts, the upgrade leaves the installation unchanged or repairable, and the outcome of the running transaction stays explicit.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "linux": {
+     "coverage": "full",
+     "implementation": "lab/linux/cases.py:full_disk"
+    },
+    "windows": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Filling the Windows system disk safely needs a prepared volume layout."
+    }
+   }
+  },
+  {
+   "id": "windows-update-install",
+   "requirement": "R-PATCH",
+   "class": 3,
+   "procedure": "Order one KB.",
+   "criterion": "Exactly that KB is installed, verified after the restart it needs.",
+   "components": [
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:windows_update_install"
+    }
+   }
+  },
+  {
+   "id": "concurrent-task-start",
+   "requirement": "R-OUTCOME",
+   "class": 3,
+   "procedure": "Start the task repeatedly during an installation.",
+   "criterion": "One engine, one Guard authorization.",
+   "components": [
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:concurrent_task_start"
+    }
+   }
+  },
+  {
+   "id": "upgrade-during-mutation",
+   "requirement": "R-UPGRADE",
+   "class": 3,
+   "procedure": "Start the local upgrade during an installation.",
+   "criterion": "Refused; the installation continues.",
+   "components": [
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:upgrade_during_mutation"
+    }
+   }
+  },
+  {
+   "id": "powershell-5.1",
+   "requirement": "R-SUPPLY",
+   "class": 4,
+   "procedure": "Run scripts/*.test.ps1 in Windows PowerShell 5.1 on this Windows version.",
+   "criterion": "Every test passes.",
+   "components": [
+    "agent-windows",
+    "packages-and-signing"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:powershell-5.1"
+    }
+   }
+  },
+  {
+   "id": "powershell-7",
+   "requirement": "R-SUPPLY",
+   "class": 4,
+   "procedure": "Run scripts/*.test.ps1 in PowerShell 7 on this Windows version.",
+   "criterion": "Every test passes.",
+   "components": [
+    "agent-windows",
+    "packages-and-signing"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "full",
+     "implementation": "lab/windows/cases.py:powershell-7"
+    }
+   }
+  },
+  {
+   "id": "winget-upgrade",
+   "requirement": "R-PATCH",
+   "class": 3,
+   "procedure": "Upgrade one selected package, then all with one exclusion.",
+   "criterion": "Only permitted IDs change, the exclusion is kept and every other offered package has the offered version.",
+   "components": [
+    "agent-windows",
+    "guard",
+    "packages-and-signing",
+    "server-agent-protocol"
+   ],
+   "automation": {
+    "windows": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Needs applications chosen for the lab image and locally accepted WinGet terms."
+    }
+   }
+  },
+  {
+   "id": "docker-build",
+   "requirement": "R-SUPPLY",
+   "class": 7,
+   "procedure": "Build the candidate in the protected workflow.",
+   "criterion": "Commit, Dockerfile, base images, signed packages and image digest are bound by BuildKit provenance.",
+   "components": [
+    "delivery-chain",
+    "server-image"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "full",
+     "implementation": ".github/workflows/production-candidate.yml"
+    }
+   }
+  },
+  {
+   "id": "image-scan",
+   "requirement": "R-SUPPLY",
+   "class": 7,
+   "procedure": "Scan the exact candidate digest.",
+   "criterion": "No unresolved CRITICAL finding under the one CVE rule (scripts/release-gate.py scan_decision).",
+   "components": [
+    "delivery-chain",
+    "server-image"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "full",
+     "implementation": ".github/workflows/production-candidate.yml"
+    }
+   }
+  },
+  {
+   "id": "reproducible-build",
+   "requirement": "R-SUPPLY",
+   "class": 7,
+   "procedure": "Build the packages of the same commit twice, on different machines.",
+   "criterion": "Byte-identical packages.",
+   "components": [
+    "agent-linux",
+    "agent-windows",
+    "guard",
+    "packages-and-signing"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "partial",
+     "implementation": "scripts/reproducible-build.test.py",
+     "missing": "the second machine"
+    }
+   }
+  },
+  {
+   "id": "ci-linux",
+   "requirement": "R-SUPPLY",
+   "class": 7,
+   "procedure": "Linux job of the ci workflow for this commit, with verified attestation.",
+   "criterion": "Every step passes.",
+   "components": [
+    "delivery-chain",
+    "regression-tests"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "full",
+     "implementation": ".github/workflows/ci.yml"
+    }
+   }
+  },
+  {
+   "id": "ci-windows",
+   "requirement": "R-SUPPLY",
+   "class": 7,
+   "procedure": "Windows job of the ci workflow for this commit, with verified attestation.",
+   "criterion": "Every step passes.",
+   "components": [
+    "agent-windows",
+    "delivery-chain"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "full",
+     "implementation": ".github/workflows/ci.yml"
+    }
+   }
+  },
+  {
+   "id": "synology-proxy",
+   "requirement": "R-SERVER",
+   "class": 6,
+   "procedure": "Sign in, enroll and run a job through the reverse proxy the owner uses (README).",
+   "criterion": "Everything works; the real client address reaches the login limit; an agent refuses an invalid certificate.",
+   "components": [
+    "server-agent-protocol",
+    "server-operation"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Needs the owner's kind of proxy in the lab."
+    }
+   }
+  },
+  {
+   "id": "direct-backend-denied",
+   "requirement": "R-SERVER",
+   "class": 6,
+   "procedure": "From another machine: use the published port directly, also with a forged X-Forwarded-Proto header; capture the traffic.",
+   "criterion": "Blocked by the documented firewall rule or refused with 403; no password or token in clear text.",
+   "components": [
+    "server-agent-protocol",
+    "server-operation"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Needs the network layout of the deployment."
+    }
+   }
+  },
+  {
+   "id": "backup-restore-during-job",
+   "requirement": "R-DATA",
+   "class": 6,
+   "procedure": "Take a snapshot during a job and restore it with both token modes.",
+   "criterion": "The job becomes unknown, revoked tokens stay revoked, the live database is never replaced in place.",
+   "components": [
+    "server-agent-protocol",
+    "server-operation"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Restore on the deployed volume; the logic is covered by scripts/operations-health.test.mjs and scripts/schedule-claim.test.mjs."
+    }
+   }
+  },
+  {
+   "id": "server-upgrade",
+   "requirement": "R-DATA",
+   "class": 6,
+   "procedure": "Start a controlled newer lab server on the data of this release, cut the power during the migration, go back to this release.",
+   "criterion": "Data kept, verified copy written first, no half migration, the older server refuses the newer database unchanged and starts again from the copy; a database from before 3.3.0 is refused unchanged.",
+   "components": [
+    "server-agent-protocol",
+    "server-operation"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "full",
+     "implementation": "lab/server/upgrade.py"
+    }
+   }
+  },
+  {
+   "id": "adaptive-refresh",
+   "requirement": "R-GUI",
+   "class": 6,
+   "procedure": "Observe the pages with active, idle, offline and hidden tabs and an open form.",
+   "criterion": "3/5/10/15 second targets, no overlapping calls, bounded retry, no polling when hidden, no lost input.",
+   "components": [
+    "interface"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Visual check; the timing logic is covered by scripts/auto-refresh.test.mjs."
+    }
+   }
+  },
+  {
+   "id": "browser",
+   "requirement": "R-GUI",
+   "class": 6,
+   "procedure": "Use login, jobs, reports, PDF and e-mail test in Firefox, Chrome and Edge.",
+   "criterion": "No script or content-security-policy errors; everything works.",
+   "components": [
+    "interface"
+   ],
+   "automation": {
+    "server": {
+     "coverage": "manual",
+     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "missing": "Real browsers and a real mail server."
+    }
+   }
+  }
+ ],
+ "removed": [
+  {
+   "id": "migration-323",
+   "platforms": 11,
+   "class": 8,
+   "reason": "Verified an upgrade from 3.2.3 (agent 3.1.x) with a second, now removed, code path. No such installation is supported or migrated any more; the package refuses it unchanged, which scripts/home-setup-isolated.test.py proves. The still valid parts (rights, holds, journal and identity survive an upgrade) are covered by signed-upgrade, rollback and the new upgrade-interrupted."
+  },
+  {
+   "id": "uninstall-during-mutation",
+   "platforms": 3,
+   "class": 3,
+   "reason": "Identical to the first half of offline-uninstall on the same platforms: same tool (Maint-Windows -Operation Uninstall), same state (installation running), same expected refusal. offline-uninstall additionally checks that the installation finishes and that idle removal then works."
+  }
+ ]
+}

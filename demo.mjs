@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { example, agentStatus } from './public/model.js';
 import { reports } from './reports.mjs';
-import { scheduler, InputError } from './schedule.mjs';
+import { scheduler, InputError, minimumAgent } from './schedule.mjs';
 import { prepareDatabase } from './database.mjs';
 
 const hour = 3600000;
@@ -139,7 +139,7 @@ function seed(time) {
         ips:['192.0.2.'+(index+10)],boot:received-4*24*hour,...snapshot.system};
       const code=api('/api/schedule/runner',{host:host.id,channel}).token;
       const {token}=api('/api/runner/enroll',{channel},code);
-      api('/api/runner/poll',{agentVersion:'3.1.7',inventory:{...snapshot,system,total:snapshot.updates.length,repoState:'ok',updateState:partial?'partial':'ok',
+      api('/api/runner/poll',{agentVersion:minimumAgent,inventory:{...snapshot,system,total:snapshot.updates.length,repoState:'ok',updateState:partial?'partial':'ok',
         notes:partial?['This sample scan returned partial results.']:[]}},token);
     }
   });

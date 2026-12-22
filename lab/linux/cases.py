@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Asserting Linux acceptance cases for scripts/native-acceptance.py. One process, one case.
+
+  cases.py --lab lab.json --platform debian-12 <test-id>    exit 0 only if the whole criterion held
+  cases.py --lab lab.json --platform debian-12 --list
+
+The guest is a real disposable VM reached over SSH. Every case starts from its clean snapshot
+(LAB_REUSE=1 keeps an idle, matching installation and is for development only). What each case must
+show is written in release/acceptance-catalogue.json; a part that could not be checked is recorded
+with L.gap() and the case then ends as PARTIAL (exit 4), never PASS. Nothing here writes evidence.
+"""
+import json, os, re, shlex, sys, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'lab'))
+from common import Lab, main, need
+
+COMPONENTS = json.loads((ROOT / 'package.json').read_text())['components']
+AGENT, GUARD_VERSION = COMPONENTS['linux'], COMPONENTS['guard']
+AG = '/var/lib/patchplan-home-agent'
+CONF = '/etc/patchplan-home-agent'
+GP = '/etc/patchplan-home-guard'
+MAINT = 'patchplan-home-maint'
+BIN = '/usr/local/lib/patchplan-home-agent-go'
+SLOW_START, SLOW_DONE, SLOW_RUNS = '/var/lib/lab-slow.pid', '/var/lib/lab-slow.done', '/var/lib/lab-slow.runs'
+KEEP = (f"sha256sum {CONF}/runner.json; ls {GP}/linux | sort | sha256sum; python3 -c \"import json;d=json.load(open('{GP}/linux.json'));d.pop('manifestSHA256');print(sorted(d.items()))\"; "
+        "sha256sum /etc/patchplan-home-release-trust/release-keys.json")
+
+
+class Apt:
+    selected = ('tzdata', 'libc-bin', 'bash', 'gzip', 'tar', 'openssl', 'curl')
+    kernels = r'linux-image-(virtual|generic|amd64|arm64|cloud-amd64|cloud-arm64)'
+    audit_finds_half_installed = True
+    def __init__(self, L): self.L = L
+    def updates(self): return {n: v for n, v in re.findall(r'^([^/\n]+)/\S+ (\S+) ', self.L.sh('apt list --upgradable 2>/dev/null'), re.M)}
+    def installs(self, excluded):
+        """What apt itself would install now, with the exclusion held: phased updates are not in it."""
+        self.L.sh('apt-mark hold ' + shlex.quote(excluded))
+        try: out = self.L.sh('LC_ALL=C apt-get -s --no-remove upgrade')
+        finally: self.L.sh('apt-mark unhold ' + shlex.quote(excluded))
+        return dict(re.findall(r'^Inst (\S+) \[[^]]*\] \((\S+) ', out, re.M))
+    def packages(self): return dict(x.split('\t') for x in self.L.sh("dpkg-query -W -f='${binary:Package}\\t${Version}\\n'").splitlines())
+    def version(self, p): return self.L.sh("dpkg-query -W -f='${Version}' " + shlex.quote(p))
+    def audit(self): return self.L.sh('dpkg --audit', ok=False).stdout.strip()
+    def kernel_files(self, k): return [f'/boot/vmlinuz-{k}', f'/boot/initrd.img-{k}']
+    def repair_slow(self): self.L.sh("printf '#!/bin/sh\\nexit 0\\n' > /var/lib/dpkg/info/lab-slow.postinst; dpkg --configure -a")
+    def slow(self, seconds):
+        self.L.sh(f'''set -e; mkdir -p /opt/labrepo && cd /opt/labrepo && rm -f *.deb
+mk() {{ rm -rf b; mkdir -p b/DEBIAN; printf 'Package: lab-slow\\nVersion: %s\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' $1 > b/DEBIAN/control
+ cp $2 b/DEBIAN/postinst; chmod 755 b/DEBIAN/postinst; dpkg-deb --root-owner-group -b b lab-slow_$1.deb >/dev/null; }}
+printf '#!/bin/sh\\nexit 0\\n' > quick; printf '%s' {shlex.quote(slow_script(seconds))} > slow
+mk 1.0 quick; dpkg -s lab-slow >/dev/null 2>&1 || dpkg -i lab-slow_1.0.deb >/dev/null; mk 2.0 slow; rm -rf b lab-slow_1.0.deb
+python3 - <<'P'
+import glob,hashlib,subprocess
+o=''
+for f in glob.glob('*.deb'):
+    b=open(f,'rb').read(); o+=subprocess.check_output(['dpkg-deb','-f',f],text=True)+f'Filename: ./{{f}}\\nSize: {{len(b)}}\\nSHA256: {{hashlib.sha256(b).hexdigest()}}\\n\\n'
+open('Packages','w').write(o)
+P
+echo 'deb [trusted=yes] file:/opt/labrepo ./' > /etc/apt/sources.list.d/lab.list''')
+
+
+class Rpm:
+    audit_finds_half_installed = False
+    def __init__(self, L): self.L = L
+    def installs(self, excluded): return {n: v for n, v in self.updates().items() if n != excluded}
+    def packages(self): return dict(x.split('\t') for x in self.L.sh("rpm -qa --qf '%{NAME}.%{ARCH}\\t%{VERSION}-%{RELEASE}\\n' | grep -v ^gpg-pubkey").splitlines())
+    def version(self, p): return self.L.sh("rpm -q --qf '%{VERSION}-%{RELEASE}\\n' " + shlex.quote(p) + ' | sort -V | tail -1')
+    def repair_slow(self): self.L.sh('rpm -e --noscripts --allmatches lab-slow; rpm --verifydb')
+    def build(self, seconds):
+        self.L.sh(f'''set -e; rm -rf /opt/labrepo /root/rpmbuild; mkdir -p /opt/labrepo; cd /root
+printf '%s' {shlex.quote(slow_script(seconds))} > slow
+mk() {{ printf 'Name: lab-slow\\nVersion: %s\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nlab\\n%%files\\n' $1 > lab.spec; [ -z "$2" ] || {{ printf '%%%%post\\n' >> lab.spec; tail -n +2 slow >> lab.spec; }}
+ rpmbuild -bb --define '_rpmdir /opt/labrepo' lab.spec >/dev/null 2>&1; }}
+mk 1.0 ''; rpm -q lab-slow >/dev/null 2>&1 || rpm -i /opt/labrepo/noarch/lab-slow-1.0-1.noarch.rpm; rm -rf /opt/labrepo/noarch; mk 2.0 slow; createrepo_c -q /opt/labrepo''')
+
+
+class Dnf(Rpm):
+    selected = ('tzdata', 'bash', 'gzip', 'tar', 'openssl-libs', 'curl', 'glibc-common')
+    kernels = r'kernel-core'
+    def updates(self):
+        r = self.L.sh('dnf -q check-update --refresh', ok=False)
+        if r.returncode not in (0, 100): raise SystemExit('dnf check-update failed: ' + r.stderr[-500:])
+        rows = re.findall(r'^(\S+)\.(?:x86_64|noarch|aarch64|i686)\s+(\S+)\s+\S+$', r.stdout.split('\nObsoleting')[0], re.M)
+        return {n: v.split(':')[-1] for n, v in rows}
+    def audit(self): return '' if self.L.sh('dnf -q check', ok=False).returncode == 0 else 'dnf check reports problems'
+    def kernel_files(self, k): return [f'/boot/vmlinuz-{k}', f'/boot/initramfs-{k}.img']
+    def slow(self, seconds): self.build(seconds); self.L.sh("printf '[lab]\\nname=lab\\nbaseurl=file:///opt/labrepo\\ngpgcheck=0\\nenabled=1\\nmetadata_expire=1\\n' > /etc/yum.repos.d/lab.repo")
+
+
+class Zypper(Rpm):
+    selected = ('timezone', 'bash', 'gzip', 'tar', 'libopenssl3', 'curl')
+    kernels = r'kernel-default'
+    def updates(self):
+        out = self.L.sh('zypper --non-interactive refresh >/dev/null; zypper --non-interactive --no-refresh --xmlout list-updates')
+        return dict(re.findall(r'<update [^>]*?name="([^"]+)"[^>]*?edition="(?:\d+:)?([^"]+)"', out))
+    def audit(self): return '' if self.L.sh('zypper --non-interactive --no-refresh verify --dry-run', ok=False).returncode == 0 else 'zypper verify reports problems'
+    def kernel_files(self, k): return [f'/boot/vmlinuz-{k}', f'/boot/initrd-{k}']
+    def slow(self, seconds): self.build(seconds); self.L.sh('zypper --non-interactive removerepo lab >/dev/null 2>&1; zypper --non-interactive addrepo -G -f dir:/opt/labrepo lab')
+
+
+class Apk:
+    selected = ('tzdata', 'busybox', 'openssl', 'curl', 'musl-utils', 'ca-certificates-bundle')
+    kernels = r'linux-(virt|lts)'
+    audit_finds_half_installed = False
+    def __init__(self, L): self.L = L
+    def updates(self):
+        out = self.L.sh('apk update -q; apk version -v -l "<"'); have = self.packages(); result = {}
+        for row in out.splitlines():
+            m = re.match(r'(\S+)\s+<\s+(\S+)', row)
+            if m: result[next(n for n, v in have.items() if f'{n}-{v}' == m[1])] = m[2]
+        return result
+    def installs(self, excluded): return {n: v for n, v in self.updates().items() if n != excluded}
+    def packages(self): return dict(re.fullmatch(r'(.+)-([^-]+-r\d+)', x).groups() for x in self.L.sh('apk info -v 2>/dev/null').splitlines() if re.fullmatch(r'(.+)-([^-]+-r\d+)', x))
+    def version(self, p): return self.packages()[p]
+    def audit(self): return '' if self.L.sh('apk fix --simulate', ok=False).returncode == 0 else 'apk fix reports problems'
+    def kernel_files(self, k): f = k.rsplit('-', 1)[1]; return [f'/boot/vmlinuz-{f}', f'/boot/initramfs-{f}']
+    def repair_slow(self): self.L.sh('apk del lab-slow')
+    def slow(self, seconds):
+        self.L.sh(f'''set -e; adduser -D labbuild 2>/dev/null || true; addgroup labbuild abuild; H=/home/labbuild; rm -rf $H/lab /opt/labrepo; mkdir -p $H/lab/lab-slow; cd $H/lab/lab-slow
+printf '%s' {shlex.quote(slow_script(seconds))} > lab-slow.post-upgrade; chmod 755 lab-slow.post-upgrade
+mk() {{ printf 'pkgname=lab-slow\\npkgver=%s\\npkgrel=0\\npkgdesc=lab\\nurl=https://lab.invalid\\narch=noarch\\nlicense=MIT\\noptions="!check"\\n%s\\npackage() {{ mkdir -p "$pkgdir"/usr/share/lab; echo %s > "$pkgdir"/usr/share/lab/v; }}\\n' $1 "$2" $1 > APKBUILD; chown -R labbuild $H; su labbuild -c 'abuild -d -P $HOME/packages' >/dev/null 2>&1; }}
+[ -d $H/.abuild ] || su labbuild -c 'abuild-keygen -a -n' >/dev/null 2>&1; cp $H/.abuild/*.pub /etc/apk/keys/
+mk 1.0 ''; ls -d $H/packages/lab | grep -q . ; grep -q $H/packages/lab /etc/apk/repositories || echo $H/packages/lab >> /etc/apk/repositories; apk add -q lab-slow; mk 2.0 'install="lab-slow.post-upgrade"' ''')
+
+
+MANAGERS = {'apt-get': Apt, 'dnf': Dnf, 'zypper': Zypper, 'apk': Apk}
+
+
+def slow_script(seconds):
+    """Maintainer script with a known duration. Every start is counted, so a rerun is visible."""
+    return f'#!/bin/sh\necho $$ > {SLOW_START}\necho start >> {SLOW_RUNS}\nsleep {int(seconds)}\ndate +%s > {SLOW_DONE}\n'
+
+
+class Linux(Lab):
+    def __init__(self, *a):
+        super().__init__(*a); self._pm = None
+
+    @property
+    def pm(self):
+        if not self._pm: self._pm = MANAGERS[self.sh('for m in apt-get dnf zypper apk; do command -v $m >/dev/null && { echo $m; break; }; done')](self)
+        return self._pm
+
+    @property
+    def openrc(self): return isinstance(self.pm, Apk)
+
+    def service(self, op):
+        """stop | kill | start (does not wait) | disable | active (timer or service)"""
+        name = 'patchplan-home-agent-go'
+        if self.openrc:
+            return {'stop': f'rc-service {name} stop', 'kill': "pkill -KILL -f '[p]atchplan-agent --loop'", 'start': f'rc-service {name} start',
+                    'disable': f'rc-service {name} stop; rc-update del {name}', 'active': f'rc-service {name} status >/dev/null && echo active'}[op]
+        return {'stop': f'systemctl stop {name}.service', 'kill': f'systemctl kill -s KILL {name}.service', 'start': f'systemctl start --no-block {name}.service',
+                'disable': f'systemctl disable --now {name}.timer', 'active': f'systemctl is-active {name}.timer'}[op]
+
+    def cycle(self):
+        if self.openrc: return self.sh(f'rc-service patchplan-home-agent-go stop >/dev/null 2>&1; {BIN}/patchplan-agent >> /var/log/patchplan-home-agent-go.log 2>&1', ok=False, timeout=1500)
+        return self.sh('systemctl start patchplan-home-agent-go.service', ok=False, timeout=1500)
+
+    def log(self): return self.sh('tail -n 20 /var/log/patchplan-home-agent-go.log' if self.openrc else 'journalctl -u patchplan-home-agent-go -n 20 --no-pager')
+    def scan(self): return self.inventory('linux', rescan=True)
+    def exists(self, path): return self.sh(f'test -e {path}', ok=False).returncode == 0
+    def hold(self): return self.sh(f'{MAINT} hold-status', ok=False).stdout
+    def maint(self, *words, ok=True, **k): return self.sh(MAINT + ' ' + ' '.join(shlex.quote(w) for w in words), ok=ok, **k)
+    def forget(self): (self.state / 'profile').unlink(missing_ok=True)
+
+    def install(self, profile):
+        if os.environ.get('LAB_REUSE') and (self.state / 'host').exists() and (self.state / 'profile').exists():
+            self.host = (self.state / 'host').read_text()
+            if (self.state / 'profile').read_text() == profile and self.sh(f'test -x /usr/local/sbin/{MAINT} && test ! -e {AG}/hold.json && test ! -e {AG}/pending.json', ok=False).returncode == 0:
+                self.marker(); self.upstream('real'); print('reuse existing idle', profile, 'installation'); return
+        self.forget(); self.upstream('real'); self.vm('reset'); self.wait_up(); self.marker()
+        code = self.new_host('linux', 'Linux'); self.enroll(profile, code); (self.state / 'profile').write_text(profile)
+
+    def enroll(self, profile, code, retained=None):
+        """retained: RECOVER (previous rights) or CLEAN (new rights) on a host that kept Home history."""
+        cmd = self.api('GET', '/api/security')['installCommands']['linux'].replace('sudo ', '', 1)
+        sums = (Path(self.c['packages']) / 'INSTALL-SHA256SUMS').read_text()
+        need(any(line.split()[0] in cmd for line in sums.splitlines() if '-linux-install.py' in line), 'the command shown by the server carries the launcher hash of the approved release sheet')
+        choice = {'inventory': '1', 'managed': '2', 'full': '3'}[profile]
+        ans = ([(r'Type RECOVER or CLEAN[^:]*: ', retained)] if retained else []) + [(r'Select \[1\]: ', choice)] + ([(r'confirm local rights: ', profile)] if profile != 'inventory' else []) + \
+              [(r'Type the key ID to trust it: ', self.c['key_id']), (r'enrollment code: ', code)]
+        rc, out = self.tty(cmd, ans)
+        need(rc == 0 and 'Home setup completed' in out, f'launcher installed profile {profile} after key ID and code were typed locally')
+        need(out.index('Verified Patchplan Home release') < out.index('Local Go runtime installed'), 'release signature verified before package code ran')
+
+    def start_slow_job(self, seconds):
+        self.sh(f'rm -f {SLOW_START} {SLOW_DONE} {SLOW_RUNS}'); self.pm.slow(seconds); self.scan()
+        self.plan('linux', ['lab-slow']); self.sh(self.service('start'))
+        for _ in range(int(120 * self.slow)):
+            if self.sh('test -s ' + SLOW_START, ok=False).returncode == 0: break
+            time.sleep(2)
+        else: raise SystemExit('Slow maintainer script never started: ' + self.log())
+        need(True, 'package transaction is running in the guest')
+
+    def slow_running(self): return self.sh(f'kill -0 $(cat {SLOW_START})', ok=False).returncode == 0
+    def slow_done(self): return self.sh('test -s ' + SLOW_DONE, ok=False).returncode == 0
+    def wait_slow(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.slow_done(): return
+            time.sleep(3)
+        raise SystemExit('The package transaction did not finish')
+
+    def offer(self, **k):
+        """A hostile or lab server offers one job and accepts everything the agent says."""
+        job = dict({'id': '@UUID@', 'reservation': '@RES@', 'action': 'linux', 'packages': [], 'excluded': [], 'deadline': '@DEADLINE@'}, **k)
+        self.upstream('stub', poll={'json': {'inventoryDue': False, 'job': job}}, claim={'json': {'accepted': True}}, report={'json': {'ok': True}})
+
+    def denied(self, what, code, **k):
+        self.offer(**k); self.cycle(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
+        need(r and r[-1]['state'] == 'action' and r[-1].get('code') == code, f'{what}: refused locally with {code} ({r and r[-1].get("code")})')
+
+
+# ---------------------------------------------------------------------------------------------- cases
+def install_clean(L):
+    L.install('inventory'); L.cycle(); a = L.agent()
+    need(a and a['agent_version'] == AGENT and a['channel'] == 'linux', f'agent {AGENT} reports to the server on the linux channel')
+    need(GUARD_VERSION in L.sh('/usr/local/libexec/patchplan-home-guard version'), f'Guard {GUARD_VERSION} installed')
+    need(L.c['key_id'] in L.maint('status') and [x.split()[0] for x in L.maint('trust', 'show').splitlines() if re.match(r'[0-9a-f]{16} ', x)] == [L.c['key_id']], 'local trust store holds exactly the approved key')
+    need(L.sh(f'stat -c %a:%U {AG} {CONF}/runner.json') == '700:root\n600:root', 'state and credentials are private to root')
+
+
+def inventory(L):
+    L.install('inventory'); s = L.scan(); local = L.pm.updates(); shown = {u['id'] for u in s['updates']}
+    need(set(local) == shown and local, f'server shows exactly the {len(local)} updates that the package manager lists')
+    if L.c.get('trivy'):
+        for _ in range(60):
+            v = next((h for h in L.api('GET', '/api/schedule/vulnerabilities')['hosts'] if h['id'] == L.host), {})
+            if v.get('scannedAt') or v.get('received') or v.get('status') == 'ok': break
+            time.sleep(10)
+        need(v.get('scannedAt') or v.get('received') or v.get('status') == 'ok', 'vulnerability status is populated')
+    else: L.gap('Trivy status (the lab server has no vulnerability database)')
+
+
+def local_policy(L):
+    # The local boundary must refuse what a server offers, whatever the server claims.
+    L.install('inventory'); before = L.sh(f'sha256sum {CONF}/runner.json')
+    for what, k in (('bulk', {}), ('selected', {'packages': ['tzdata']}), ('restart', {'action': 'reboot'})): L.denied('Inventory only, ' + what, 'LOCAL_POLICY_DENIED', **k)
+    need(L.sh(f'sha256sum {CONF}/runner.json') == before and not L.exists(GP), 'local policy unchanged and no Guard policy was created')
+    L.upstream('real'); L.maint('--confirm', 'REMOVE', 'uninstall'); L.enroll('managed', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
+    pol = L.sh(f'sha256sum {GP}/linux.json'); need(json.loads(L.sh(f'cat {GP}/linux.json'))['allowPatchAll'] is False, 'changed locally to Managed: no bulk or restart right')
+    boot = L.boot(); L.denied('Managed, bulk', 'BULK_PATCH_NOT_ALLOWED'); L.denied('Managed, restart', 'REBOOT_NOT_ALLOWED', action='reboot')
+    L.denied('Managed, expired start time', 'START_WINDOW_EXPIRED', packages=['tzdata'], deadline=1)
+    need(L.sh(f'sha256sum {GP}/linux.json') == pol, 'Guard policy unchanged after hostile offers')
+    # The offer itself is refused by the agent; ask the Guard directly as well: it must not rely on the agent.
+    now = int(L.sh('date +%s')) * 1000
+    def admit(**k): return L.sh('/usr/local/libexec/patchplan-home-guard linux admit', ok=False, stdin=json.dumps(dict({'profile': 'managed', 'id': __import__('uuid').uuid4().__str__(), 'action': 'linux', 'deadline': now + 600000, 'packages': ['tzdata'], 'excluded': []}, **k))).returncode
+    need([admit(deadline=1), admit(packages=[]), admit(action='reboot', packages=[]), admit(profile='restricted')] == [13, 15, 16, 19], 'the Guard itself refuses expiry, bulk, restart and another profile (13, 15, 16, 19)')
+    hour = int(L.sh('date -u +%H')); start = (hour + 6) % 23 * 60
+    L.sh(f'python3 -I {BIN.replace("-agent-go", "-maint")}/configure-guard-linux.py --start-utc {start} --end-utc {start + 30}')
+    need(admit() == 12, 'outside the local maintenance window: refused (12)')
+    time.sleep(75); need(L.boot() == boot, 'no restart happened')
+    L.upstream('real'); L.maint('--confirm', 'REMOVE', 'uninstall'); L.enroll('full', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
+    p = json.loads(L.sh(f'cat {GP}/linux.json')); need(p['allowPatchAll'] and p['allowReboot'], 'Full exists only after local confirmation'); L.forget()
+
+
+def patch_selected(L):
+    L.install('managed'); s = L.scan(); listed = L.pm.updates(); pick = next(p for p in L.pm.selected if p in listed and p in {u['id'] for u in s['updates']})
+    before = L.pm.packages(); L.plan('linux', [pick]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+    need(j['state'] in ('installed', 'verified'), 'server records ' + j['state']); need(L.pm.version(pick) == listed[pick], f'{pick} has the offered version {listed[pick]}')
+    changed = {n.split(':')[0] for n in after if before.get(n) != after[n]}; others = sorted(changed - {pick, pick + '.x86_64', pick + '.noarch', pick + '.aarch64'})
+    need(not set(before) - set(after), 'no package removed')
+    # A package manager may have to move packages with the same strict version (one source package).
+    need(set(x.rsplit('.', 1)[0] if x.endswith(('.x86_64', '.noarch', '.aarch64')) else x for x in others) <= set(listed) and len(others) <= 10, f'only the selected package and its strict dependencies changed: {others}')
+    need(L.pm.audit() == '', 'package database is consistent')
+
+
+def patch_bulk(L):
+    L.install('full'); s = L.scan(); listed = L.pm.updates(); ex = next(p for p in L.pm.selected if p in listed)
+    old, before, wanted = L.pm.version(ex), L.pm.packages(), L.pm.installs(ex); L.exclude('linux', ex)
+    need(len(wanted) >= 2 and ex not in wanted, f'{len(wanted)} updates are due besides the excluded {ex}')
+    L.plan('linux'); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown', tries=400)
+    need(j['state'] in ('installed', 'verified'), 'bulk update recorded as ' + j['state']); need(L.pm.version(ex) == old, f'excluded {ex} was not updated')
+    wrong = {n: (L.pm.version(n), v) for n, v in wanted.items() if L.pm.version(n) != v}
+    need(not wrong, f'every other due update has the offered version: {wrong}')
+    need(not set(before) - set(L.pm.packages()), 'no package removed'); need(L.pm.audit() == '', 'package database is consistent')
+
+
+def reboot(L):
+    L.install('full'); L.scan(); b = L.boot(); count = lambda: int(L.sh('wc -l < /var/log/pph-lab-boots')); n = count()
+    L.plan('reboot'); L.cycle(); new = L.wait_up(b)
+    j = L.wait_result('verified', 'unknown', 'failed', 'action'); need(j['state'] == 'verified', 'server verified the restart after the new boot')
+    s = L.inventory('linux'); need(s['received'] > j.get('finished', 0) - 3600_000, 'complete inventory received after the restart')
+    time.sleep(100); need(L.boot() == new and count() == n + 1, 'the machine booted exactly once')
+
+
+def long_running(L):
+    secs = int(L.c.get('long_seconds', 5400)); L.install('managed'); t = time.time(); L.start_slow_job(secs)
+    while time.time() - t < secs * .8: time.sleep(min(60, secs / 10)); L.cycle(); need(L.result()['state'] == 'running' and L.slow_running(), 'job still running, nothing interrupted')
+    j = L.wait_result('installed', 'verified', 'unknown', 'failed', tries=2000); need(j['state'] in ('installed', 'verified'), 'actual result reported after the long transaction')
+    need(L.slow_done() and L.sh('wc -l < ' + SLOW_RUNS) == '1', 'maintainer script ran once, to its end')
+    if secs < 5400: L.gap(f'duration {secs} s; the criterion is at least 90 minutes')
+
+
+def _interrupted(L, op, what):
+    L.install('managed'); L.start_slow_job(60 * max(1, L.slow)); L.sh(L.service(op)); print(what)
+    need(L.slow_running(), 'package transaction survived'); L.wait_slow(600 * L.slow); time.sleep(5)
+    j = L.wait_result('installed', 'verified', 'unknown'); print('server state:', j['state'], '| hold:', L.hold().strip())
+    need(L.sh('wc -l < ' + SLOW_RUNS) == '1', 'transaction ran exactly once')
+    recorded = 'OUTCOME_UNKNOWN' not in L.hold()
+    # A verifiable result of the separate executor is reported; without one: unknown and a hold.
+    need((j['state'] in ('installed', 'verified')) if recorded else j['state'] == 'unknown', 'recorded result reported' if recorded else 'OUTCOME_UNKNOWN with a local hold')
+    if recorded: need(L.pm.version('lab-slow').startswith('2.0'), 'the reported result is true: version 2.0 is installed')
+
+
+def interrupted_job(L): _interrupted(L, 'stop', 'agent service stopped during the transaction')
+def agent_crash(L): _interrupted(L, 'kill', 'agent killed with SIGKILL')
+
+
+def power_loss(L):
+    L.install('managed'); L.start_slow_job(3600); L.sh('sync'); b = L.boot(); L.vm('poweroff'); time.sleep(3); L.vm('start'); L.wait_up(b)
+    j = L.wait_result('unknown', 'installed', 'verified', 'failed', 'action'); need(j['state'] == 'unknown', 'server shows unknown after hard power-off')
+    need('OUTCOME_UNKNOWN' in L.hold(), 'persistent local hold OUTCOME_UNKNOWN'); need(L.sh('wc -l < ' + SLOW_RUNS) == '1', 'nothing was run again after the restart')
+    release = ('--confirm', 'RELEASE OUTCOME_UNKNOWN', 'release-hold', 'OUTCOME_UNKNOWN')
+    if L.pm.audit_finds_half_installed:
+        need(L.pm.audit() != '', 'the half-configured package is visible; nothing was repaired automatically')
+        need(L.maint(*release, ok=False).returncode != 0, 'hold cannot be released while the package database is inconsistent')
+    else: print('package state after power loss:', L.sh('rpm -q lab-slow || true; apk info -v lab-slow 2>/dev/null || true', ok=False).stdout.strip())
+    L.pm.repair_slow(); L.maint(*release, *([] if L.pm.audit_finds_half_installed else ['--package-state-repaired'])); need('No local mutation hold' in L.hold(), 'hold released only by the local administrator after repair')
+
+
+def claim_abandoned(L):
+    L.install('full'); v = L.pm.packages()
+    L.offer(packages=['tzdata']); plan = json.loads((L.root / 'stub.json').read_text()); L.upstream('stub', **dict(plan, claim={'hangup': True}))
+    L.cycle(); need('"claiming"' in L.sh(f'cat {AG}/pending.json'), 'journal is in phase claiming after the connection was lost')
+    L.upstream('stub', poll={'json': {'inventoryDue': False, 'job': None}}, report={'json': {'ok': True}}); L.cycle()
+    r = [x['body'] for x in L.stub_log() if x['kind'] == 'report']; need(r and r[-1]['code'] == 'CLAIM_ABANDONED' and r[-1]['state'] == 'action', 'reported CLAIM_ABANDONED (action)')
+    need(L.pm.packages() == v and not L.exists(f'{AG}/pending.json'), 'nothing installed, journal closed'); L.upstream('real')
+
+
+def outcome_unknown(L):
+    L.install('managed'); L.start_slow_job(3600); L.sh(L.service('stop'))
+    for _ in range(3): L.cycle(); need(L.result()['state'] == 'running' and L.exists(f'{AG}/pending.json'), 'running executor is observed, not finalised')
+    L.sh("pkill -KILL -f '[p]atchplan-agent --execute'; pkill -KILL -x 'apt-get|dpkg|dnf|dnf5|zypper|rpm|apk'; kill -KILL $(cat " + SLOW_START + "); true")
+    L.wait_result('unknown'); need('OUTCOME_UNKNOWN' in L.hold(), 'lost outcome becomes unknown with a persistent hold')
+    # A result file that turns up later is kept for the administrator but never lifts the hold.
+    L.cycle(); L.cycle(); need('OUTCOME_UNKNOWN' in L.hold() and L.sh('wc -l < ' + SLOW_RUNS) == '1', 'the hold stays and nothing is run again')
+    L.offer(packages=['tzdata']); L.cycle(); need(not [x for x in L.stub_log() if x['kind'] == 'claim'], 'no new job is claimed while the hold is active'); L.upstream('real')
+
+
+def offline_repair(L):
+    L.install('managed'); L.upstream('down'); L.sh(L.service('disable')); out = L.maint('repair')
+    need('completed offline' in out and L.sh(L.service('active')) == 'active', 'repair reactivated the agent with the server unreachable'); L.upstream('real'); L.cycle(); need(L.agent(), 'agent reports again')
+
+
+def online_uninstall(L):
+    L.install('managed'); L.cycle(); L.scan(); L.plan('linux', ['tzdata']); v = L.pm.version('tzdata')
+    tok = L.sh(f'python3 -c "import json;print(json.load(open(\'{CONF}/runner.json\'))[\'token\'])"')
+    need('PPH_UNINSTALLED' in L.maint('--confirm', 'REMOVE', 'uninstall'), 'server acknowledged the removal')
+    d = L.api('GET', '/api/schedule/agents'); need(any(u['host'] == L.host for u in d['uninstalled']) and not L.agent(), 'explicit Uninstalled status, channel gone')
+    need(any(h['id'] == L.host for h in L.api('GET', '/api/workspace')['data']['hosts']), 'host and history remain')
+    u = L.sh(f'curl -s -o /dev/null -w %{{http_code}} -X POST -H "Content-Type: application/json" -H "Authorization: Bearer {tok}" -d "{{}}" {L.c["server"]}/api/runner/poll')
+    need(u == '401', 'the old credential is rejected'); L.forget()
+    code = L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token']; L.enroll('managed', code, 'RECOVER')
+    for _ in range(3): L.cycle()
+    need(L.agent() and L.pm.version('tzdata') == v and not L.exists(f'{AG}/pending.json'), 'fresh enrollment works; the job queued before the removal did not resume')
+
+
+def offline_uninstall(L):
+    L.install('managed'); L.start_slow_job(60 * max(1, L.slow)); L.sh(L.service('stop')); L.upstream('down')
+    r = L.maint('--confirm', 'REMOVE', 'uninstall', ok=False); need(r.returncode != 0 and 'may still be running' in r.stdout + r.stderr, 'refused while a package transaction runs')
+    need(L.slow_running(), 'transaction was not touched'); L.wait_slow(600 * L.slow); time.sleep(8)
+    need('PPH_UNINSTALL_UNCONFIRMED' in L.maint('--confirm', 'REMOVE', 'uninstall'), 'idle agent removed offline')
+    need(L.sh(f'ls {AG} | grep -c retained-') != '0' and L.exists(f'{GP}/linux') and L.exists('/etc/patchplan-home-release-trust/release-keys.json'), 'evidence, Guard and trust store retained')
+    L.upstream('real'); L.forget()
+
+
+def _send_next(L):
+    # The product key and the lab key are different keys: the newer lab release needs a local decision.
+    shown = L.maint('trust', 'show')
+    if L.c['next_key'] not in shown and L.c['next_key_id'] not in shown:
+        need(L.c['key_id'] in shown, 'only the release key is trusted before the local decision')
+        rc, _ = L.tty(f"{MAINT} trust add-local --key {L.c['next_key']}", [(r'(?i)type [^\n]*: ', L.c['next_key_id'])])
+        need(rc == 0, 'lab key added locally, on this disposable guest only')
+    L.put(Path(L.c['next_package']).read_bytes(), '/root/next.zip')
+
+
+def _upgrade(L):
+    _send_next(L); return L.maint('--confirm', 'UPGRADE', 'upgrade', '--zip', '/root/next.zip', ok=False, timeout=900)
+
+
+def signed_upgrade(L):
+    L.install('managed'); L.scan(); L.plan('linux', ['tzdata']); L.wait_result('installed', 'verified', 'action', 'failed'); _send_next(L); k = L.sh(KEEP); r = _upgrade(L)
+    need(r.returncode == 0, 'newer signed release installed: ' + (r.stdout + r.stderr)[-300:].strip())
+    need(L.c['next_version'] in L.maint('status'), 'new package version reported'); need(L.sh(KEEP) == k, 'token, permissions, trust and replay markers retained')
+    need(not L.exists(f'{AG}/upgrade.json'), 'no transaction marker left'); need(_upgrade(L).returncode != 0, 'same version refused')
+    L.cycle(); need(L.agent() and L.scan(), 'the upgraded agent works with the server'); L.forget()
+
+
+def rollback(L):
+    L.install('managed'); L.cycle(); _send_next(L); old = L.sh(f'sha256sum {CONF}/manifest.json {BIN}/patchplan-agent'); k = L.sh(KEEP); need(_upgrade(L).returncode == 0, 'upgraded first')
+    L.maint('--confirm', 'ROLLBACK', 'rollback'); need(L.sh(f'sha256sum {CONF}/manifest.json {BIN}/patchplan-agent') == old and L.sh(KEEP) == k, 'exact previous release, permissions, trust and token restored')
+    need(L.maint('--confirm', 'ROLLBACK', 'rollback', ok=False).returncode != 0, 'second rollback refused'); L.cycle(); need(L.agent(), 'the restored agent reports'); L.forget()
+
+
+def upgrade_interrupted(L):
+    """Hard power-off at different moments of the upgrade, then one local repair command."""
+    L.install('managed'); L.cycle(); _send_next(L); k = L.sh(KEEP); old = L.sh(f'sha256sum {CONF}/manifest.json'); L.sh('sync'); outcomes = set()
+    agent = L.sh(f'sha256sum {BIN}/patchplan-agent')
+    cuts = {'marker written': 'true', 'agent program replaced': f"! echo '{agent}' | sha256sum -c --status 2>/dev/null", 'manifest replaced': f"! echo '{old}' | sha256sum -c --status 2>/dev/null"}
+    hits = 0
+    for label, cut in cuts.items():
+        r = L.sh(f"""{MAINT} --confirm UPGRADE upgrade --zip /root/next.zip > /root/upgrade.log 2>&1 </dev/null & p=$!
+while kill -0 $p 2>/dev/null; do if [ -e {AG}/upgrade.json ] && {cut}; then echo CUT; break; fi; done""", ok=False)
+        hits += 'CUT' in r.stdout; print('power cut at:', label if 'CUT' in r.stdout else 'after the transaction (the moment was too short)')
+        b = L.boot(); L.vm('poweroff'); time.sleep(2); L.vm('start'); L.wait_up(b)
+        r = L.maint('repair', ok=False); need(r.returncode == 0, 'one repair command finished: ' + (r.stdout + r.stderr).strip()[-160:])
+        status = L.maint('status'); now = L.c['next_version'] if L.c['next_version'] in status else 'previous'; outcomes.add(now)
+        need(not L.exists(f'{AG}/upgrade.json') and L.sh(KEEP) == k and 'verified against the installed manifest' in status, f'complete verified installation ({now} release), rights and token unchanged')
+        L.cycle(); need(L.agent(), 'agent reports')
+        if now != 'previous': L.maint('--confirm', 'ROLLBACK', 'rollback'); need(L.sh(f'sha256sum {CONF}/manifest.json') == old, 'back at the previous release for the next cut')
+    print('outcomes seen:', sorted(outcomes))
+    if hits < 2: L.gap('fewer than two power cuts hit the open transaction')
+    need(_upgrade(L).returncode == 0, 'the upgrade succeeds when it is not interrupted'); L.forget()
+
+
+def revoked_token(L):
+    L.install('managed'); L.cycle(); L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux', revoke=True)); L.cycle()
+    log = L.log(); need('HTTP 401' in log or 'HTTP 403' in log, 'agent receives 401/403'); need('Guard: ' + GUARD_VERSION in L.maint('status'), 'local status still works'); L.maint('repair'); L.forget()
+
+
+def tampered_package(L):
+    L.install('managed'); _send_next(L); state = f'sha256sum {CONF}/* {BIN}/* {GP}/linux.json'; before = L.sh(state)
+    z = bytearray(Path(L.c['next_package']).read_bytes()); z[len(z) // 2] ^= 1
+    for label, data in (('one flipped byte', bytes(z)), ('truncated package', bytes(z[:len(z) // 2])), ('package signed by another key', Path(L.c['foreign_package']).read_bytes())):
+        L.put(data, '/root/bad.zip'); r = L.maint('--confirm', 'UPGRADE', 'upgrade', '--zip', '/root/bad.zip', ok=False)
+        need(r.returncode != 0, label + ' rejected: ' + (r.stdout + r.stderr).strip()[-140:])
+    need(L.sh(state) == before, 'installation unchanged')
+
+
+def compromised_server(L):
+    L.install('managed'); files = f'sha256sum {GP}/linux.json {CONF}/runner.json /etc/patchplan-home-release-trust/release-keys.json'; pol = L.sh(files); pk = L.pm.packages()
+    for label, k in (('option injection', dict(packages=['--allow-downgrades'])), ('shell metacharacters', dict(packages=['tzdata;id>/root/pwn'])), ('path as package', dict(packages=['/tmp/x.deb'])),
+                     ('unknown action', dict(action='shell')), ('expired deadline', dict(packages=['tzdata'], deadline=1)), ('51 packages', dict(packages=['p%d' % i for i in range(51)])), ('bulk without right', {})):
+        L.offer(**k); L.cycle(); need(not [x for x in L.stub_log() if x['kind'] == 'report' and x['body']['state'] not in ('action', 'failed')], label + ': nothing executed')
+    L.upstream('stub', poll={'json': {'job': None, 'removal': {'id': '@UUID@'}}}); L.cycle(); need(L.exists(f'{BIN}/patchplan-agent'), 'remote removal refused')
+    rel = Path(L.c['foreign_release']); L.upstream('stub', files={'/install/release-index.json': str(rel / 'RELEASE-INDEX.json'), '/install/release-index.sig': str(rel / 'RELEASE-INDEX.sig')})
+    r = L.maint('--confirm', 'UPGRADE', 'upgrade', '--download', ok=False); need(r.returncode != 0 and 'does not trust' in r.stdout + r.stderr, "release signed with the server's own key refused")
+    # A manipulated launcher: the administrator compares its hash with the independent release sheet.
+    launcher = next(rel.glob('*-linux-install.py')); sums = (Path(L.c['packages']) / 'INSTALL-SHA256SUMS').read_text()
+    need(__import__('hashlib').sha256(launcher.read_bytes()).hexdigest() not in sums, "the server's own launcher does not match the independent release sheet")
+    need(L.pm.packages() == pk and not L.exists('/root/pwn'), 'no package changed, no command executed'); need(L.sh(files) == pol, 'policy, configuration and trust store unchanged'); L.upstream('real')
+
+
+def kernel_update(L):
+    L.install('managed'); s = L.scan(); meta = next((u['id'] for u in s['updates'] if re.fullmatch(L.pm.kernels, u['id'])), None)
+    need(meta, 'a kernel package has an update'); before = set(L.sh('ls /lib/modules').split()); print('restart hook installed:', L.exists('/etc/kernel/postinst.d/update-notifier'))
+    L.plan('linux', [meta]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown', tries=300); need(j['state'] in ('installed', 'verified'), f'{meta} installed')
+    new = set(L.sh('ls /lib/modules').split()) - before; need(len(new) == 1, f'new kernel modules {new}'); k = new.pop()
+    need(all(L.sh(f'test -s {f}', ok=False).returncode == 0 for f in L.pm.kernel_files(k)), 'kernel and initramfs were generated by the package scripts')
+    if not L.openrc: need(L.sh("journalctl --no-pager | grep -ciE 'read-only file system|operation not permitted.*(modules|initramfs)' || true") == '0', 'no sandbox errors')
+    need(L.pm.audit() == '', 'package database is consistent'); need(j['report'].get('reboot') is True, 'Restart required is reported')
+    b = L.boot(); L.sh('reboot', ok=False); L.wait_up(b); need(L.sh('uname -r') == k, f'the machine runs {k} after a restart')
+
+
+def full_disk(L):
+    L.install('managed'); L.cycle(); _send_next(L); keep = f'sha256sum {CONF}/manifest.json {GP}/linux.json'; man = L.sh(keep); pk = L.pm.packages()
+    fill = 'cat /dev/zero > /var/fill 2>/dev/null; sync; df -P / | tail -1 | awk "{print \\$4}"'
+    L.offer(packages=['tzdata']); need(int(L.sh(fill)) == 0, 'the file system with /var and /etc is full'); L.cycle(); need(L.pm.packages() == pk, 'nothing was installed on a full disk')
+    r = L.maint('--confirm', 'UPGRADE', 'upgrade', '--zip', '/root/next.zip', ok=False, timeout=900); need(r.returncode != 0, 'upgrade refused: ' + (r.stdout + r.stderr).strip()[-160:])
+    L.sh('rm -f /var/fill; sync'); L.upstream('real'); L.maint('repair'); need(L.sh(keep) == man, 'installation unchanged or restored by repair')
+    L.cycle(); need(L.agent()['agent_version'] == AGENT, 'agent reports again')
+    if 'No local mutation hold' not in L.hold():
+        code = re.search(r'hold: (\w+)', L.hold())[1]; print('hold kept for the administrator:', code); L.maint('--confirm', 'RELEASE ' + code, 'release-hold', code, *([] if L.pm.audit_finds_half_installed else ['--package-state-repaired']))
+    # The disk fills while a transaction runs: its outcome must not disappear silently.
+    L.start_slow_job(60 * max(1, L.slow)); L.sh(fill); time.sleep(90 * L.slow); L.cycle(); L.sh('rm -f /var/fill; sync')
+    j = L.wait_result('installed', 'verified', 'failed', 'unknown', 'action'); need(j['state'] != 'unknown' or 'OUTCOME_UNKNOWN' in L.hold(), f'outcome after a full disk is explicit: {j["state"]}')
+    need(L.sh('wc -l < ' + SLOW_RUNS) == '1', 'nothing was run again'); L.forget()
+
+
+CASES = {f.__name__.replace('_', '-'): f for f in (install_clean, inventory, local_policy, patch_selected, patch_bulk, kernel_update, reboot, interrupted_job, agent_crash, power_loss, claim_abandoned,
+         outcome_unknown, offline_repair, online_uninstall, offline_uninstall, signed_upgrade, rollback, upgrade_interrupted, revoked_token, tampered_package, compromised_server, full_disk)}
+CASES['long-running-install'] = long_running
+
+if __name__ == '__main__':
+    main(CASES, Linux)

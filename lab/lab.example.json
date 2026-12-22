@@ -1,0 +1,112 @@
+{
+ "lab": "pph-lab-1",
+ "state": "/lab/state",
+ "server": "https://patchplan-lab.example:3443",
+ "listen": "0.0.0.0:3443",
+ "real": "127.0.0.1:8089",
+ "stub_port": 3444,
+ "ca": "/lab/tls/ca.pem",
+ "tls_cert": "/lab/tls/server.pem",
+ "tls_key": "/lab/tls/server.key",
+ "password_file": "/lab/password",
+ "packages": "/lab/candidate-packages",
+ "key_id": "49295b9299140d13",
+ "next_key": "<next.key from lab-release.json>",
+ "next_key_id": "<next.key_id>",
+ "next_version": "3.3.1",
+ "foreign_release": "/lab/releases/foreign",
+ "long_seconds": 5400,
+ "trivy": true,
+ "platforms": {
+  "debian-12": {
+   "ssh": [
+    "ssh",
+    "-i",
+    "/lab/id",
+    "-o",
+    "BatchMode=yes",
+    "root@10.99.0.12"
+   ],
+   "vm": {
+    "driver": "proxmox",
+    "name": "pph-lab-debian-12",
+    "vmid": 9112,
+    "bridge": "vmbr99",
+    "snapshot": "clean",
+    "node_ssh": [
+     "ssh",
+     "root@proxmox.example"
+    ]
+   },
+   "next_package": "/lab/releases/next/patchplan-home-3.3.1-linux-amd64.zip",
+   "foreign_package": "/lab/releases/foreign/patchplan-home-3.3.1-linux-amd64.zip"
+  },
+  "ubuntu-24.04": {
+   "ssh": [
+    "ssh",
+    "-i",
+    "/lab/id",
+    "-p",
+    "2222",
+    "-o",
+    "BatchMode=yes",
+    "root@127.0.0.1"
+   ],
+   "vm": {
+    "driver": "qemu",
+    "name": "pph-lab-ubuntu-24.04",
+    "directory": "/lab/ubuntu-24.04",
+    "args": [
+     "qemu-system-x86_64",
+     "-accel",
+     "kvm",
+     "-m",
+     "2048",
+     "-smp",
+     "2",
+     "-display",
+     "none",
+     "-drive",
+     "file=run.qcow2,if=virtio",
+     "-nic",
+     "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:2222-:22"
+    ]
+   },
+   "next_package": "/lab/releases/next/patchplan-home-3.3.1-linux-amd64.zip",
+   "foreign_package": "/lab/releases/foreign/patchplan-home-3.3.1-linux-amd64.zip"
+  },
+  "windows-server-2025": {
+   "ssh": [
+    "ssh",
+    "-i",
+    "/lab/id",
+    "-o",
+    "BatchMode=yes",
+    "Administrator@10.99.0.25"
+   ],
+   "vm": {
+    "driver": "command",
+    "name": "pph-lab-windows-server-2025",
+    "reset": [
+     "virsh",
+     "snapshot-revert",
+     "pph-lab-windows-server-2025",
+     "clean",
+     "--running"
+    ],
+    "start": [
+     "virsh",
+     "start",
+     "pph-lab-windows-server-2025"
+    ],
+    "poweroff": [
+     "virsh",
+     "destroy",
+     "pph-lab-windows-server-2025"
+    ]
+   },
+   "next_package": "/lab/releases/next/patchplan-home-3.3.1-windows-amd64.zip",
+   "foreign_package": "/lab/releases/foreign/patchplan-home-3.3.1-windows-amd64.zip"
+  }
+ }
+}
