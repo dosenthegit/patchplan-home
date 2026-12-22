@@ -309,3 +309,20 @@ func TestGuardStatusIsParsedStrictly(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutorAsksForTheRightOfTheJob(t *testing.T) {
+	selected, all, restart := job{Action: "linux", Packages: []string{"tzdata"}}, job{Action: "linux"}, job{Action: "reboot"}
+	for _, row := range []struct {
+		s    guardStatus
+		want [3]string
+	}{
+		{guardStatus{}, [3]string{"PATCH_NOT_ALLOWED", "PATCH_NOT_ALLOWED", "REBOOT_NOT_ALLOWED"}},
+		{guardStatus{Patch: true}, [3]string{"", "BULK_PATCH_NOT_ALLOWED", "REBOOT_NOT_ALLOWED"}},
+		{guardStatus{Patch: true, Bulk: true}, [3]string{"", "", "REBOOT_NOT_ALLOWED"}},
+		{guardStatus{Patch: true, Bulk: true, Restart: true}, [3]string{"", "", ""}},
+	} {
+		if got := [3]string{row.s.missingRight(selected), row.s.missingRight(all), row.s.missingRight(restart)}; got != row.want {
+			t.Fatal(row, got)
+		}
+	}
+}

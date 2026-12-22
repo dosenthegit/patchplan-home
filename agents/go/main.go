@@ -325,6 +325,15 @@ func localGuardStatus(profile string)(guardStatus,string){
  raw,code:=guardCall("status",nil);if code!=""{return guardStatus{},code}
  return parseGuardStatus(raw,profile)
 }
+func (s guardStatus) missingRight(j job) string {
+ switch {
+ case j.Action=="reboot"&&!s.Restart:return "REBOOT_NOT_ALLOWED"
+ case j.Action=="reboot":return ""
+ case !s.Patch:return "PATCH_NOT_ALLOWED"
+ case len(j.Packages)==0&&!s.Bulk:return "BULK_PATCH_NOT_ALLOWED"
+ }
+ return ""
+}
 func parseGuardStatus(raw []byte,profile string)(guardStatus,string){
  var s guardStatus
  if strictDecode(raw,&s,4096)!=nil||s.Schema!=1||s.Channel!="linux"||!guardVersionPattern.MatchString(s.Guard){return guardStatus{},"GUARD_POLICY_INVALID"}

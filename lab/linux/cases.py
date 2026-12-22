@@ -259,7 +259,7 @@ def local_policy(L):
 def patch_selected(L):
     L.install('managed'); s = L.scan(); listed = L.pm.updates(); pick = next(p for p in L.pm.selected if p in listed and p in {u['id'] for u in s['updates']})
     before = L.pm.packages(); L.plan('linux', [pick]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
-    need(j['state'] in ('installed', 'verified'), 'server records ' + j['state']); need(L.pm.version(pick) == listed[pick], f'{pick} has the offered version {listed[pick]}')
+    need(j['state'] in ('installed', 'verified'), f"server records {j['state']} {j['report'].get('code')}"); need(L.pm.version(pick) == listed[pick], f'{pick} has the offered version {listed[pick]}')
     changed = {n.split(':')[0] for n in after if before.get(n) != after[n]}; others = sorted(changed - {pick, pick + '.x86_64', pick + '.noarch', pick + '.aarch64'})
     need(not set(before) - set(after), 'no package removed')
     # A package manager may have to move packages with the same strict version (one source package).
@@ -272,7 +272,7 @@ def patch_bulk(L):
     old, before, wanted = L.pm.version(ex), L.pm.packages(), L.pm.installs(ex); L.exclude('linux', ex)
     need(len(wanted) >= 2 and ex not in wanted, f'{len(wanted)} updates are due besides the excluded {ex}')
     L.plan('linux'); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown', tries=400)
-    need(j['state'] in ('installed', 'verified'), 'bulk update recorded as ' + j['state']); need(L.pm.version(ex) == old, f'excluded {ex} was not updated')
+    need(j['state'] in ('installed', 'verified'), f"bulk update recorded as {j['state']} {j['report'].get('code')}"); need(L.pm.version(ex) == old, f'excluded {ex} was not updated')
     wrong = {n: (L.pm.version(n), v) for n, v in wanted.items() if L.pm.version(n) != v}
     need(not wrong, f'every other due update has the offered version: {wrong}')
     need(not set(before) - set(L.pm.packages()), 'no package removed'); need(L.pm.audit() == '', 'package database is consistent')

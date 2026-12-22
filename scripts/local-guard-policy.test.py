@@ -23,4 +23,21 @@ class GuardPolicy(unittest.TestCase):
   self.assertEqual(verify(raw,approval,'digest','amd64'),approval['ManifestSHA256'])
   for r,a,h,t in [(raw+b' ',approval,'digest','amd64'),(raw,approval,'changed','amd64'),(raw,approval,'digest','arm64')]:
    with self.assertRaises(ValueError):verify(r,a,h,t)
+ def test_callers_use_only_modes_that_guard_has(self):
+  # An unknown mode is a denial (exit 1). Unit tests replace Guard, so only this shows a stale caller.
+  import re
+  root=Path(__file__).resolve().parents[1]
+  switch=(root/'guard/main.go').read_text().split('switch os.Args[2]{',1)[1].split('\n return denied',1)[0]
+  modes={m for row in re.findall(r'^ case ([^:]+):',switch,re.M) for m in re.findall(r'"([a-z]+)"',row)}
+  self.assertEqual(modes,{'integrity','managed','restricted','status','admit'})
+  used=set()
+  for f in (root/'agents/go').glob('*.go'):
+   if not f.name.endswith('_test.go'):
+    text=f.read_text();used|=set(re.findall(r'guardC(?:all|ode)\("([a-z]+)"',text))
+    self.assertEqual(re.findall(r'guardC(?:all|ode)\((?!"|op\b)[^)]*',text),[],f.name+': the mode must be a literal')
+  for f in [*(root/'agents/windows').glob('*.ps1'),*(root/'packaging').glob('*.ps1')]:
+   text=f.read_text();used|=set(re.findall(r"patchplan-guard\.exe['\"]?\)?\"? @?\(?\$\w+(?:\.channel)?[ ,]+'?([a-z]+)'?",text))
+   used|=set(re.findall(r"\$Channel \+ ' ([a-z]+)'",text))
+  used|=set(re.findall(r"check_guard\('([a-z]+)'",(root/'packaging/configure-guard-linux.py').read_text()))
+  self.assertTrue({'status','admit','integrity'}<=used,used);self.assertLessEqual(used,modes)
 if __name__=='__main__':unittest.main()

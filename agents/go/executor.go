@@ -135,14 +135,13 @@ func executeJob(dir, id string) result {
 	if err != nil || !cfg.permitsJob(*entry.Job) {
 		return result{State: "action", Code: "LOCAL_POLICY_DENIED", Message: "Local policy no longer permits this job."}
 	}
-	check := "patch"
-	if len(entry.Job.Packages) == 0 {
-		check = "bulk"
+	// The authorization was consumed before the journal said executing. This is the last look at the
+	// local policy and at the integrity of the installed files, by the same Guard.
+	local, code := localGuardStatus(cfg.Profile)
+	if code == "" {
+		code = local.missingRight(*entry.Job)
 	}
-	if code := guardCode(cfg.Profile, nil); code != "" {
-		return result{State: "action", Code: code, Message: "Guard check failed before execution."}
-	}
-	if code := guardCode(check, nil); code != "" {
+	if code != "" {
 		return result{State: "action", Code: code, Message: "Guard check failed before execution."}
 	}
 	if busy, why := pmBusy(); busy {
