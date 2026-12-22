@@ -25,6 +25,7 @@ Base: commit `11da1c9102bd225e07ef05d92ab6d70848ee7e30`. Version 3.3.0 is unchan
 - **Windows:** the changes are parsed, vetted and run on Linux with a simulated host. They have not run on Windows.
 - **Vulnerability findings:** the rule was tested with fixtures. The lab server has no Trivy database here, so the case `inventory` stays NOT RUN. System and package list were compared in the real VM.
 - **Proxmox:** simulated. None was contacted.
+- Unchanged on purpose: a refused removal on Linux leaves the timer disabled and says so. Run `patchplan-home-maint repair` if the agent is to stay.
 - A half-written Linux agent, damaged by a power loss during an upgrade, cannot be asked. Recovery then continues, because the upgrade itself began only after the agent had answered.
 
 Results: `TEST-RESULTS.md`. Raw logs: `patchplan-home-3.3.0-vm-logs.zip`, delivered beside the source.
