@@ -3,7 +3,10 @@
 Reads .github/workflows/ci.yml, which .dockerignore admits into the build context as the only
 file under .github, so this check runs both in docker build and in CI.
 """
+import os
 import re
+import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,10 +17,66 @@ def job_blocks(text):
     return {m.group(1): m.group(2) for m in re.finditer(r'^  ([a-z0-9-]+):\n(.*?)(?=^  [a-z0-9-]+:\n|\Z)', jobs, re.M | re.S)}
 
 
+def check_apt_install(wf):
+    """CI-01: the package index is read before the installation, a failure is tried again at most
+    twice and is never hidden. Runs the real script; sudo, apt-get, dpkg-query and sleep are fakes."""
+    script = ROOT / 'scripts/ci-apt-install.sh'
+    assert 'bash scripts/ci-apt-install.sh qemu-utils\n          qemu-img --version\n' in wf
+    assert wf.index('ci-apt-install.sh qemu-utils') < wf.index('scripts/lab-driver.test.py')
+    assert 'apt-get' not in wf, 'the workflow installs packages only through ci-apt-install.sh'
+    for bad in ('|| true', '|| :', '|| echo', 'set +e', 'continue-on-error', '--allow-', '--force', '--no-check'):
+        assert bad not in script.read_text(), bad
+    fakes = {
+        'sudo': 'exec "$@"',
+        'apt-get': 'echo "$1" >> "$LOG"\nif [ "$1" = install ]; then for last; do :; done; test "$last" = qemu-utils; fi\n'
+                   'n=$(grep -c "^$1$" "$LOG")\nif [ "$1" = "$FAIL" ] && [ "$n" -le "$TIMES" ]; then echo "E: 404 Not Found" >&2; exit 100; fi',
+        'dpkg-query': 'printf %s "$STATE"',
+        'sleep': 'echo "sleep $1" >> "$LOG"',
+    }
+    update, install = 'update', 'install'
+    # failing command, number of failures, package state -> exit code, calls
+    cases = [
+        ('', 0, 'installed', 0, [update, install]),
+        (install, 1, 'installed', 0, [update, install, 'sleep 15', update, install]),
+        (update, 2, 'installed', 0, [update, 'sleep 15', update, 'sleep 30', update, install]),
+        (install, 9, 'installed', 100, [update, install, 'sleep 15', update, install, 'sleep 30', update, install]),
+        (update, 9, 'installed', 100, [update, 'sleep 15', update, 'sleep 30', update]),
+        ('', 0, 'not-installed', 1, [update, install]),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = Path(tmp, 'bin')
+        bin_dir.mkdir()
+        for name, body in fakes.items():
+            (bin_dir / name).write_text('#!/bin/sh\nset -e\n' + body + '\n')
+            (bin_dir / name).chmod(0o755)
+        for number, (fail, times, state, code, calls) in enumerate(cases):
+            log = Path(tmp, f'log{number}')
+            env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'LOG': str(log), 'FAIL': fail, 'TIMES': str(times), 'STATE': state}
+            run = subprocess.run(['bash', str(script), 'qemu-utils'], env=env, capture_output=True, text=True, timeout=60)
+            assert run.returncode == code, (number, run.returncode, run.stdout, run.stderr)
+            assert log.read_text().splitlines() == calls, (number, log.read_text())
+            assert ('::error::' in run.stdout) == (code == 100), (number, run.stdout)
+            assert ('404 Not Found' in run.stderr) == bool(fail), 'the message of apt-get must stay visible'
+    assert subprocess.run(['bash', str(script)], capture_output=True).returncode == 2
+
+
 def main():
     wf = (ROOT / '.github/workflows/ci.yml').read_text()
     for bad in ('|| true', '|| echo', 'continue-on-error', '|| :', 'set +e', '|| exit 0'):
         assert bad not in wf, 'failure masking in the workflow: ' + bad
+    check_apt_install(wf)
+    # No Node test is skipped: neither as the ordinary user of the runner nor as root.
+    assert "grep -qx '# skipped 0' \"$RUNNER_TEMP/node.tap\"" in wf and "grep -qx '# skipped 0' \"$RUNNER_TEMP/database-root.tap\"" in wf
+    for test in (ROOT / 'scripts').glob('*.test.mjs'):
+        assert not re.search(r'getuid[^\n]*skip|skip:[^\n]*getuid|\.(skip|todo)\(', test.read_text()), test.name
+    # CI-02/CI-03: Windows PowerShell 5.1 needs the real SystemRoot for its cryptographic provider, and
+    # only the noted end of the child process counts as a simulated power loss.
+    for test in (ROOT / 'scripts').glob('*.test.ps1'):
+        assert not re.search(r'\$env:SystemRoot\s*[,=]', test.read_text()), test.name + ' changes SystemRoot'
+    entry = (ROOT / 'scripts/windows-maintenance-entry.test.ps1').read_text()
+    assert '$count -ne 34' in entry and '$entries.Count -ne 8' in entry
+    recovery = (ROOT / 'scripts/windows-upgrade-recovery.test.ps1').read_text()
+    assert "$code -eq $killed -and $found['cut'] -ceq [string]$At" in recovery and '$points -ne $r.steps' in recovery
     jobs = job_blocks(wf)
     assert {'linux', 'windows', 'release-readiness'} <= set(jobs), sorted(jobs)
     m = re.search(r'needs: \[([^\]]*)\]', jobs['release-readiness'])

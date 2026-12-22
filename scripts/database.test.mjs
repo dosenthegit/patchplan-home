@@ -121,16 +121,21 @@ test('the inspection uses and removes only its own temporary folder',t=>{
   db.close();
 });
 
-test('a folder that cannot take the temporary copy is reported as such, not as a damaged database',{skip:process.getuid?.()!==0},t=>{
+// Runs under every account of a Unix system: root starts the check as an ordinary user, an ordinary
+// user runs it as itself. File modes do not stop root. The module is loaded first, because the source
+// may lie below a home directory that only its owner may enter.
+test('a folder that cannot take the temporary copy is reported as such, not as a damaged database',t=>{
+  const privileged=process.getuid()===0,user=privileged?65534:process.getuid();
   const root=folder(t),live=join(root,'live.sqlite'),dir=join(root,'data'),file=join(dir,'home.sqlite');
   const db=openDatabase(live);
-  mkdirSync(dir);for(const part of ['','-wal']){copyFileSync(live+part,file+part);chownSync(file+part,65534,65534);}
+  mkdirSync(dir);for(const part of ['','-wal']){copyFileSync(live+part,file+part);if(privileged)chownSync(file+part,65534,65534);}
   db.close();
   chmodSync(root,0o755);chmodSync(dir,0o555);
   const before=[sha(file),sha(file+'-wal')];
-  const run=spawnSync(process.execPath,['--input-type=module','-e',`process.setgid(65534);process.setuid(65534);const {openDatabase}=await import(process.argv[1]);try{openDatabase(process.argv[2]);console.log('opened')}catch(e){console.log(e.message)}`,
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`const {openDatabase}=await import(process.argv[1]);if(process.getuid()===0){process.setgroups([]);process.setgid(65534);process.setuid(65534);}console.log(process.getuid());try{openDatabase(process.argv[2]);console.log('opened')}catch(e){console.log(e.message)}`,
     new URL('../database.mjs',import.meta.url).href,file],{encoding:'utf8',cwd:'/'});
-  assert.match(run.stdout,/^PPH_DATABASE_NOT_CHECKED: .*EACCES mkdtemp.*not changed/,run.stdout+run.stderr);
+  chmodSync(dir,0o755); // so that every user can remove the folder again
+  assert.match(run.stdout,new RegExp(`^${user}\nPPH_DATABASE_NOT_CHECKED: .*EACCES mkdtemp.*not changed`),run.stdout+run.stderr);
   assert.deepEqual([sha(file),sha(file+'-wal')],before);
   assert.deepEqual(readdirSync(dir).sort(),['home.sqlite','home.sqlite-wal']);
 });

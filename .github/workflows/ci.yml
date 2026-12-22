@@ -33,15 +33,32 @@ jobs:
           (cd agents/windows/go && GOOS=windows go vet ./...)
           (cd guard && GOOS=windows go vet ./...)
       - name: Node suite
-        run: npm ci --ignore-scripts --no-audit --no-fund && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs
+        # Every test must run: a skipped one fails the step.
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          PATCHPLAN_TIMEZONE=Europe/Stockholm node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/node.tap" scripts/*.test.mjs
+          grep -E '^# (tests|pass|fail|cancelled|skipped|todo) ' "$RUNNER_TEMP/node.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/node.tap"
+          grep -qx '# todo 0' "$RUNNER_TEMP/node.tap"
+      - name: Database checks as root (the account of the image build)
+        run: |
+          set -euo pipefail
+          sudo env PATCHPLAN_TIMEZONE=Europe/Stockholm "$(command -v node)" --test --test-reporter=tap scripts/database.test.mjs | tee "$RUNNER_TEMP/database-root.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/database-root.tap"
       - name: Known vulnerabilities in the server dependencies
         run: npm audit --omit=dev --audit-level=high
       - name: Bash release script syntax
         run: |
           set -euo pipefail
-          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh; do
+          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh scripts/ci-apt-install.sh; do
             bash -n "$script"
           done
+      - name: qemu-img for the lab driver test (fresh package index, at most three attempts)
+        run: |
+          set -euo pipefail
+          bash scripts/ci-apt-install.sh qemu-utils
+          qemu-img --version
       - name: Release security, risk classification and upgrade recovery
         run: |
           bash -n scripts/trivy-review.sh
@@ -50,7 +67,6 @@ jobs:
           python3 -I scripts/security-hardening.test.py
           python3 -I scripts/risk-release.test.py
           python3 -I scripts/acceptance-catalogue.test.py
-          sudo apt-get install -y -q --no-install-recommends qemu-utils
           python3 -I scripts/lab-driver.test.py
           python3 -I scripts/lab-observations.test.py
           python3 -I scripts/upgrade-recovery.test.py

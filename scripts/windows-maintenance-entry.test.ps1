@@ -5,8 +5,12 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $case=Join-Path ([IO.Path]::GetTempPath()) ('pph-entry-'+[guid]::NewGuid().ToString('N'))
-$saved=@($env:ProgramFiles,$env:SystemRoot,$env:PROCESSOR_ARCHITECTURE)
-$env:ProgramFiles=$case;$env:SystemRoot=Join-Path $case 'Windows';$env:PROCESSOR_ARCHITECTURE='AMD64'
+$saved=@($env:ProgramFiles,$env:PROCESSOR_ARCHITECTURE)
+$env:ProgramFiles=$case;$env:PROCESSOR_ARCHITECTURE='AMD64'
+# The scripts under test get a Windows directory of their own (Convert-Source). The variable of this
+# process stays as it is: Windows PowerShell 5.1 finds the cryptographic provider through it, and
+# without the provider Get-FileHash fails.
+$systemRoot=$env:SystemRoot;$global:pphSystemRoot=Join-Path $case 'Windows'
 $guard=Join-Path $case 'Patchplan Home Guard';$package=Join-Path $case 'package'
 $runtime=Join-Path $case 'PatchplanHomeAgent - Windows Update'
 $name='Patchplan Home Agent - Windows Update'
@@ -44,6 +48,8 @@ function Convert-Source([string]$File) {
  $text=$text.Replace('$identity=[Security.Principal.WindowsIdentity]::GetCurrent()','$identity=[pscustomobject]@{IsSystem=$false}')
  $text=$text.Replace('-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)','$false')
  $text=$text.Replace("[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')","'S-1-5-32-544'")
+ $text=$text.Replace('$env:SystemRoot','$global:pphSystemRoot')
+ if ($text -match '(?i)env:(SystemRoot|windir)') {throw "$File would reach the real Windows directory"}
  return $text.Replace('$out=& $engine @arguments','$out=Invoke-FakeEngine $engine $arguments')
 }
 function New-Case([switch]$Same) {
@@ -138,8 +144,11 @@ try {
  }
  $maint=[IO.File]::ReadAllText((Join-Path (Join-Path $root 'packaging') 'Maint-Windows.ps1'));$rollback=$maint.Substring($maint.IndexOf('function Invoke-Rollback'))
  if ($rollback.IndexOf('(Lock-HomeChannel $dir)') -lt $rollback.IndexOf('Disable-ScheduledTask') -or $rollback.IndexOf('(Lock-HomeChannel $dir)') -gt $rollback.IndexOf('$marker=')) {throw 'Rollback must ask the engine after the pause and before the first change'}
+ # 8 entry points with 4 refusals each, and 2 tools that ask twice.
+ if ($entries.Count -ne 8 -or $count -ne 34) {throw "Expected 34 refusals at 8 entry points, checked $count at $($entries.Count)"}
+ if ($env:SystemRoot -cne $systemRoot) {throw 'The test changed SystemRoot'}
  Write-Output "PASS: $($entries.Count) local entry points refuse an open restart, a running operation, an unreadable journal and a silent engine ($count refusals); the question is asked with the task paused and both locks held."
 } finally {
- $env:ProgramFiles,$env:SystemRoot,$env:PROCESSOR_ARCHITECTURE=$saved
+ $env:ProgramFiles,$env:PROCESSOR_ARCHITECTURE=$saved
  Remove-Item -LiteralPath $case -Recurse -Force -ErrorAction SilentlyContinue
 }
