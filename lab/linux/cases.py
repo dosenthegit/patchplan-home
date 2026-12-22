@@ -248,8 +248,12 @@ def local_policy(L):
     now = int(L.sh('date +%s')) * 1000
     def admit(**k): return L.sh('/usr/local/libexec/patchplan-home-guard linux admit', ok=False, stdin=json.dumps(dict({'profile': 'managed', 'id': __import__('uuid').uuid4().__str__(), 'action': 'linux', 'deadline': now + 600000, 'packages': ['tzdata'], 'excluded': []}, **k))).returncode
     need([admit(deadline=1), admit(packages=[]), admit(action='reboot', packages=[]), admit(profile='restricted')] == [13, 15, 16, 19], 'the Guard itself refuses expiry, bulk, restart and another profile (13, 15, 16, 19)')
+    # The window has no remote or menu setting: only local root can put it into the policy.
     hour = int(L.sh('date -u +%H')); start = (hour + 6) % 23 * 60
-    L.sh(f'python3 -I {BIN.replace("-agent-go", "-maint")}/configure-guard-linux.py --start-utc {start} --end-utc {start + 30}')
+    L.sh(f"""python3 -I - <<'P'
+import json
+p='{GP}/linux.json'; d=json.load(open(p)); d.update(startUTC={start},endUTC={start + 30}); open(p,'w').write(json.dumps(d))
+P""")
     need(admit() == 12, 'outside the local maintenance window: refused (12)')
     time.sleep(75); need(L.boot() == boot, 'no restart happened')
     L.upstream('real'); L.maint('--confirm', 'REMOVE', 'uninstall'); L.enroll('full', L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token'], 'CLEAN')
@@ -287,8 +291,12 @@ def reboot(L):
 
 
 def long_running(L):
-    secs = int(L.c.get('long_seconds', 5400)); L.install('managed'); t = time.time(); L.start_slow_job(secs)
-    while time.time() - t < secs * .8: time.sleep(min(60, secs / 10)); L.cycle(); need(L.result()['state'] == 'running' and L.slow_running(), 'job still running, nothing interrupted')
+    secs = int(L.c.get('long_seconds', 5400)); L.install('managed'); L.start_slow_job(secs); t = time.time(); seen = 0
+    while time.time() - t < secs * .8:
+        time.sleep(min(60, secs / 10)); L.cycle()  # one agent cycle watches a running job for up to ten minutes
+        if time.time() - t > secs - 30: break
+        need(L.result()['state'] == 'running' and L.slow_running(), 'job still running, nothing interrupted'); seen += 1
+    need(seen, 'the agent came and went while the transaction ran')
     j = L.wait_result('installed', 'verified', 'unknown', 'failed', tries=2000); need(j['state'] in ('installed', 'verified'), 'actual result reported after the long transaction')
     need(L.slow_done() and L.sh('wc -l < ' + SLOW_RUNS) == '1', 'maintainer script ran once, to its end')
     if secs < 5400: L.gap(f'duration {secs} s; the criterion is at least 90 minutes')

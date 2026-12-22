@@ -42,7 +42,7 @@ Notes must contain what was done, on which machine, at what time, and the output
 | `outcome-unknown` (Windows) | During such an installation end `patchplan-windows-inventory.exe` several times and start the task again; at last end the installer as well. |
 | `full-disk` (Windows) | Fill the system disk with `fsutil file createnew` before a job, before `-Operation Upgrade` and during an installation. |
 | `winget-upgrade` | Two old applications in the snapshot, one more excluded. First one selected package, then all. |
-| `local-policy` (Windows) | The lab does all but two parts: set a window with `Configure-Guard.ps1` that excludes now (Guard code 12), and change locally to Full. |
+| `local-policy` (Windows) | The lab does all but two parts: as administrator put a window that excludes now into the Guard policy (`startUTC`, `endUTC`; code 12), and change locally to Full. |
 | `online-uninstall` (Windows) | The lab does all but two parts: use the old token once (401), and queue a job before the removal; it must not resume. |
 | `reproducible-build` | Build the packages of the commit on a second machine and compare `RELEASE-INDEX.json` after signing with the same key, or the unsigned ZIP files. |
 | `synology-proxy` | Sign in, enroll and run a job through the kind of proxy the deployment uses. The `PPH_AUTH` line must show the client address. Present a wrong certificate: the agent refuses it. |
