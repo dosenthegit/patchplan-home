@@ -1,8 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import { example, agentStatus } from './public/model.js';
 import { reports } from './reports.mjs';
 import { scheduler, InputError } from './schedule.mjs';
+import { prepareDatabase } from './database.mjs';
 
 const hour = 3600000;
 const ubuntu = 'http://archive.ubuntu.com';
@@ -118,7 +118,7 @@ function seedIssues(db, hosts, time) {
 
 function seed(time) {
   const db=new DatabaseSync(':memory:');
-  db.exec(readFileSync(new URL('./drizzle/0000_workspace.sql',import.meta.url),'utf8'));
+  prepareDatabase(db);
   const workspace=example();
   db.prepare('INSERT INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify(workspace));
   let received=time;

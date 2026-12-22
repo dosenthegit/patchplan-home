@@ -76,7 +76,10 @@ type Server interface {
 type Host interface {
 	Execute(context.Context, Offer) (Result, error)
 	BootID(context.Context) (string, error)
-	RequestRestart(context.Context) error
+	// RequestRestart asks for one restart after the local policy and Guard admitted the job. A
+	// result means that no restart was requested (denied or refused by Windows). An error means
+	// that the outcome is not known.
+	RequestRestart(context.Context, Offer) (*Result, error)
 	// ExecutorActive reports a running execute worker or Windows Installer transaction.
 	ExecutorActive() (bool, string)
 }
@@ -114,6 +117,7 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 		if h, _ := ReadHold(e.dir()); h != nil {
 			return ErrHeld
 		}
+		pruneArchives(e.dir(), keepRejected, keepRejectedBytes) // evidence of holds released since then
 		if !e.validOffer(*offer) {
 			return ErrInvalidOffer
 		}
@@ -137,7 +141,7 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 		if active, _ := e.active(current); active {
 			return ErrStillActive
 		}
-		if current.Schema == 0 || current.MutationStarted {
+		if current.MutationStarted {
 			return e.finish(ctx, current, Result{State: "unknown", Code: "OUTCOME_UNKNOWN",
 				Message: "Installation was interrupted. Verify the host locally and request a fresh inventory."})
 		}
@@ -223,10 +227,19 @@ func (e Engine) restart(ctx context.Context, current *entry) error {
 	if err := save(e.Journal, current); err != nil {
 		return err
 	}
-	if err := e.Host.RequestRestart(ctx); err != nil {
-		return e.finish(ctx, current, Result{State: "failed", Code: "RESTART_FAILED", Message: "Windows rejected the restart request."})
+	refused, err := e.Host.RequestRestart(ctx, current.Offer)
+	if err != nil {
+		// Windows may have accepted the request. The journal keeps the restart open: the next
+		// cycle observes the boot identity and never requests a second restart.
+		return nil
 	}
-	return nil
+	if refused == nil {
+		return nil
+	}
+	if (refused.State != "action" && refused.State != "failed") || refused.Message == "" {
+		refused = &Result{State: "failed", Code: "RESTART_FAILED", Message: "The restart adapter returned an invalid refusal."}
+	}
+	return e.finish(ctx, current, *refused)
 }
 
 func (e Engine) verifyRestart(ctx context.Context, current *entry) error {
@@ -247,7 +260,7 @@ func (e Engine) verifyRestart(ctx context.Context, current *entry) error {
 
 // NewBootObserved compares boot identities of the form "bootid=<n>;tick=<ms>" (N-14). A new
 // boot is observed when the Windows boot counter changed or the monotonic uptime went back.
-// Wall-clock boot times are never compared as strings; a legacy identity is never "new".
+// Wall-clock boot times are never compared; an unknown identity is never "new".
 func NewBootObserved(recorded, current string) bool {
 	parse := func(s string) (id string, tick uint64, ok bool) {
 		var haveTick bool
@@ -337,7 +350,7 @@ func (e Engine) publish(ctx context.Context, current *entry) error {
 				return err
 			}
 			writeDiagnostic(e.dir(), Diagnostic{ID: result.ID, Status: status, State: result.State})
-			pruneRejected(e.dir(), keepRejected)
+			pruneArchives(e.dir(), keepRejected, keepRejectedBytes)
 			return nil
 		case "auth":
 			return fmt.Errorf("%w: HTTP %d, check the agent token", ErrUndelivered, status)
@@ -379,6 +392,11 @@ func MaintenanceCheck(journal string, executorActive func() (bool, string), now 
 		out["journal"], out["job"] = current.Phase, current.Offer.ID
 		if current.Phase == "executing" && current.ExecutorLaunched > 0 && now.Sub(time.UnixMilli(current.ExecutorLaunched)) < executorStartWait {
 			out["mutationActive"], out["reason"] = true, "execute worker starting"
+			return 3, out
+		}
+		// The host may go down at any moment: no upgrade, repair or removal starts now.
+		if since := now.Sub(time.UnixMilli(current.Started)); current.Phase == "reboot" && since >= 0 && since < restartWait {
+			out["mutationActive"], out["reason"] = true, "restart requested"
 			return 3, out
 		}
 	}

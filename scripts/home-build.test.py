@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
     installer=z.read('Install-Runner.ps1')
     assert b'PatchplanHomeAgent' in installer
     assert b'DeferStart=$true;TlsPolicy=$TlsPolicy' in z.read('Setup.ps1')
-    assert b'-TlsPolicy $TlsPolicy -CertPath $certPath -UseDotNet' in installer
+    assert b'-TlsPolicy $TlsPolicy -UseDotNet' in installer
     assert b'$TlsPolicy=$script:PatchplanSuccessfulTls' in installer
     assert b"tlsPolicy=$TlsPolicy;tlsTransport='dotnet'" in installer
     assert b"$settings.tlsTransport -ceq 'dotnet'" in z.read('Runner.ps1')

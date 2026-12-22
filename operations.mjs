@@ -31,15 +31,6 @@ export function validateSettings(s) {
 }
 
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {
-  db.exec(`CREATE TABLE IF NOT EXISTS ops_expected(host TEXT,run TEXT,payload TEXT,PRIMARY KEY(host,run));
-    CREATE TABLE IF NOT EXISTS ops_config(id INTEGER PRIMARY KEY,revision INTEGER,settings TEXT);
-    CREATE TABLE IF NOT EXISTS ops_owner(plan TEXT PRIMARY KEY,actor TEXT);
-    CREATE TABLE IF NOT EXISTS ops_baseline(host TEXT,channel TEXT,payload TEXT,PRIMARY KEY(host,channel));
-    CREATE TABLE IF NOT EXISTS ops_change(id INTEGER PRIMARY KEY,host TEXT,channel TEXT,at INTEGER,package TEXT,before TEXT,after TEXT);
-    CREATE INDEX IF NOT EXISTS ops_history ON ops_change(host,id DESC);
-    CREATE INDEX IF NOT EXISTS ops_jobs ON schedule_result(host,channel,finished DESC);
-    CREATE INDEX IF NOT EXISTS ops_age ON offer_history(host,resolved,first_seen);
-    CREATE TABLE IF NOT EXISTS ops_state(key TEXT PRIMARY KEY,value TEXT);`);
   const q=sql=>db.prepare(sql);
   const settings=()=>{if(lockedPolicy)return {...structuredClone(lockedPolicy),revision:0,locked:true};const r=q('SELECT * FROM ops_config WHERE id=1').get();return r?{...defaults,...JSON.parse(r.settings),revision:r.revision}:{...defaults,revision:0};};
   const teams=(s,user)=>new Set(s.teams.filter(x=>x.user===user).map(x=>x.team));

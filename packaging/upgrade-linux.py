@@ -8,9 +8,8 @@
   3. Files are replaced atomically and verified (manifest, runtime and Guard hashes, Guard check).
   4. On success the marker is removed and the backup becomes the single locally verified
      previous release. On an error the backup is restored at once. After a crash or power loss
-     the marker remains and `patchplan-home-maint repair` restores the backup (--recover). A host
-     whose first migration was interrupted may not have that command yet: setup.sh --upgrade and
-     --resume of a verified package run the same recovery first.
+     the marker remains and `patchplan-home-maint repair` restores the backup (--recover). setup.sh
+     --upgrade and --resume of a verified package run the same recovery first.
   Rollback (--rollback) restores the previous release only if every backed-up file still has
   its recorded hash and the previous manifest is the one that was locally approved.
 """
@@ -317,10 +316,7 @@ def rollback():
     old_raw=restore.get(C/'manifest.json',(None,0))[0]; old_approval=restore.get(C/'approval.json',(None,0))[0]
     require(old_raw is not None and old_approval is not None,'The kept release is incomplete')
     old=json.loads(old_raw); approval=json.loads(old_approval)
-    # A release without the local maintenance tool predates signed releases (3.3.0, P0-A).
-    # Returning to it would drop local verification, so it is reinstalled, never rolled back to.
-    require(all(name in old.get('files',{}) for name in G['MAINT_FILES']),
-            'The kept release predates the local maintenance tool (before 3.3.0); rollback refused. Reinstall instead.')
+    require(all(name in old.get('files',{}) for name in G['MAINT_FILES']),'The kept release has no local maintenance tool; rollback refused.')
     require(sha(old_raw)==approval.get('ManifestSHA256')==doc['from']['pin'] and old.get('version')==approval.get('Version')==doc['from']['version'] and
             old.get('target')==current['target'] and old.get('profile')=='home' and version(old['version'])<version(current['version']),
             'The kept release is not the locally approved previous version')

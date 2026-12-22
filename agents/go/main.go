@@ -35,7 +35,7 @@ import (
 
 // Keep this aligned with the application version until Go runtime releases are
 // published independently by the server.
-var version = "3.2.0"
+var version = "3.3.0"
 
 var (
 	configPath = "/etc/patchplan-home-agent/runner.json"
@@ -200,7 +200,6 @@ func main() {
 		h,_:=readHold(stateDir); if h==nil { fmt.Println("No local mutation hold."); return }
 		fmt.Printf("Local mutation hold: %s (job %s, since %s): %s\n",h.Code,h.Job,time.UnixMilli(h.Since).UTC().Format(time.RFC3339),h.Detail); return
 	}
-	if len(os.Args)>1 && os.Args[1]=="--check-in" { if err:=checkIn(); err!=nil { fatal(err) }; return }
 	loop := len(os.Args) > 1 && os.Args[1] == "--loop"
 	for {
 		code:=runMain()
@@ -351,7 +350,7 @@ func (a *agent) request(ctx context.Context, endpoint string, payload any, out a
   m["guardProfile"]="inventory";m["agentProfile"]="inventory"
   matched:=false
   if a.cfg.Profile=="managed"||a.cfg.Profile=="restricted"{m["agentProfile"]=a.cfg.Profile;code:=guardCode(a.cfg.Profile,nil);matched=code=="";if matched{m["guardProfile"]=a.cfg.Profile;if v,ok:=installedGuardVersion();ok{m["guardVersion"]=v}else{m["guardStatus"]="GUARD_VERSION_UNKNOWN"}}else{m["guardStatus"]=code}}
-  m["permissions"]=map[string]any{"account":"root","patch":matched&&a.cfg.permits("linux")&&guard("patch",nil),"bulk":matched&&guard("bulk",nil)&&a.cfg.permitsJob(job{Action:"linux",Packages:[]string{}}),"reboot":matched&&a.cfg.permits("reboot")&&guard("restart",nil),"remove":a.cfg.permits("removal"),"update":a.cfg.permits("agent-update"),"tuf":tufReady()}
+  m["permissions"]=map[string]any{"account":"root","patch":matched&&a.cfg.permits("linux")&&guard("patch",nil),"bulk":matched&&guard("bulk",nil)&&a.cfg.permitsJob(job{Action:"linux",Packages:[]string{}}),"reboot":matched&&a.cfg.permits("reboot")&&guard("restart",nil)}
  }
  body, err := json.Marshal(payload); if err != nil { return err }
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.cfg.URL,"/")+"/api/runner/"+endpoint, bytes.NewReader(body)); if err != nil { return err }
@@ -385,15 +384,6 @@ func (a *agent) requestRetry(ctx context.Context, endpoint string, payload any, 
 	return last
 }
 
-func checkIn() error {
-	cfg,err:=readConfig(configPath); if err!=nil { return err }; a,err:=newAgent(cfg); if err!=nil { return err }
-	var reply map[string]json.RawMessage
-	err=a.request(context.Background(),"poll",map[string]any{"agentRuntime":"go","agentVersion":version,
-		"architecture":runtime.GOARCH,"checkAgentUpdate":true,"tufReady":tufReady()},&reply); if err!=nil { return err }
-	update,ok:=reply["update"]; if !ok||string(update)!="null" { return errors.New("server did not confirm the staged Go agent version") }
-	return nil
-}
-
 func agentChildEnvironment() []string {
 	allowed:=map[string]bool{"PATH":true,"LC_ALL":true,"HTTP_PROXY":true,"HTTPS_PROXY":true,"NO_PROXY":true,
 		"http_proxy":true,"https_proxy":true,"no_proxy":true,"SSL_CERT_FILE":true,"SSL_CERT_DIR":true}
@@ -401,26 +391,6 @@ func agentChildEnvironment() []string {
 	for _,entry:=range os.Environ() { key,_,ok:=strings.Cut(entry,"="); if ok&&allowed[key]&&key!="PATH"&&key!="LC_ALL" { env=append(env,entry) } }
 	return env
 }
-
-// The TUF policy and verifier are installed outside the agent release channel.
-const tufPolicyPath = "/etc/patchplan-home-agent/tuf.json"
-const tufVerifier = "/usr/local/lib/patchplan-home-trust/patchplan-tuf"
-func tufConfigured() bool {
- _,err:=os.Lstat(tufPolicyPath)
- return !errors.Is(err,os.ErrNotExist)
-}
-func tufReady() bool {
- if !tufConfigured(){return false}
- for _,path:=range []string{tufPolicyPath,tufVerifier}{
-  info,e:=os.Lstat(path);if e!=nil||!info.Mode().IsRegular(){return false}
-  for cur:=path;;cur=filepath.Dir(cur){
-   info,e:=os.Lstat(cur);if e!=nil||info.Mode()&os.ModeSymlink!=0||info.Mode().Perm()&0022!=0||info.Sys().(*syscall.Stat_t).Uid!=0{return false}
-   if cur==filepath.Dir(cur){break}
-  }
- }
- return true
-}
-
 
 // work runs one agent cycle (Home 3.3.0). Order: recover local job state, report status and
 // inventory, deliver results, and only then consider a new job. A persistent hold, an active
@@ -430,10 +400,8 @@ func (a *agent) work() error {
 	state,err:=a.recoverState(journalPath)
 	if err!=nil { return err }
 	var reply map[string]json.RawMessage
-	payload:=map[string]any{"agentRuntime":"go","agentVersion":version,"trivyEvidence":true,"packageExceptions":true,"inventoryAttemptProtocol":true,"wantInstalledPackages":true,"wantRepoPackages":detectManager()=="apt-get","reserveJob":true,"supportsRemoval":false}
+	payload:=map[string]any{"agentVersion":version,"trivyEvidence":true,"packageExceptions":true,"inventoryAttemptProtocol":true,"wantInstalledPackages":true,"wantRepoPackages":detectManager()=="apt-get","reserveJob":true}
 	// Home releases are chosen and installed exclusively by a local administrator.
- payload["tufReady"]=tufReady()
- if p,e:=readSigningPolicy();e==nil{payload["signingMode"]=p.Mode;if tufReady()&&p.Mode=="disabled"{payload["signingMode"]="tuf"}}else{payload["signingMode"]="invalid"}
 	if state.journalInvalid { payload["agentRecovery"]=map[string]bool{"journalInvalid":true} }
 	payload["localHold"]=state.holdStatus()
 	if d:=readDiagnostic(stateDir); d!=nil { payload["deliveryDiagnostic"]=d }
@@ -454,7 +422,7 @@ func (a *agent) work() error {
 			payload["inventoryAttempt"]=attempt
 		}
 		snapshot,err:=collectInventoryAsScanUser(); if err!=nil {
-			failurePayload:=map[string]any{"agentRuntime":"go","agentVersion":version,"inventoryFailure":"Local inventory could not complete","trivyEvidence":true,"localHold":state.holdStatus()}
+			failurePayload:=map[string]any{"agentVersion":version,"inventoryFailure":"Local inventory could not complete","trivyEvidence":true,"localHold":state.holdStatus()}
 			if attempt!="" { failurePayload["inventoryAttempt"]=attempt }
 			var failureReply map[string]json.RawMessage
 			if reportErr:=a.request(context.Background(),"poll",failurePayload,&failureReply); reportErr!=nil {
@@ -634,6 +602,7 @@ func (a *agent) recoverState(journalPath string) (localState,error) {
 			s.journalInvalid=true
 		} else { return s,fmt.Errorf("read pending job journal: %w",err) }
 	}
+	if h,_:=readHold(dir); h==nil { pruneArchives(dir,keepRejected,keepRejectedBytes) } // evidence of holds released since then
 	if entry==nil && !s.journalInvalid {
 		// A started job must never look like a clean state.
 		if active,ok:=readActive(dir); !ok || active!=nil {
@@ -922,7 +891,7 @@ func (a *agent) deliver(path string,e journal) (delivery,error) {
 			writeDiagnostic(dir,deliveryDiagnostic{ID:e.ID,Status:status,State:e.Result.State})
 			fmt.Fprintln(os.Stderr,"PPH_RESULT_REJECTED: HTTP",status,"job",e.ID,"archived as",filepath.Base(archive))
 			if err:=os.Remove(path); err!=nil { return retryLater,err }
-			pruneRejected(dir,keepRejected)
+			pruneArchives(dir,keepRejected,keepRejectedBytes)
 			clearCompleted(dir)
 			return rejected,nil
 		case authProblem:
@@ -1677,24 +1646,3 @@ func bootChanged(previous, current string) bool {
 }
 
 func bootID() string { b,_:=os.ReadFile("/proc/sys/kernel/random/boot_id"); return strings.TrimSpace(string(b)) }
-
-// Legacy signing policy (3.1.x). Only its mode is reported; releases are verified by Guard (3.3.0).
-type signingPolicy struct {
- Mode string
- Profile string
- Keys []string
- Deny []string
- Deadline int64
-}
-
-func readSigningPolicy() (signingPolicy,error) {
- var p signingPolicy
- const file="/etc/patchplan-home-agent/signing.json"
- info,err:=os.Lstat(file)
- if os.IsNotExist(err){return signingPolicy{Mode:"disabled"},nil}
- if err!=nil || !info.Mode().IsRegular() || info.Size()>16384 || info.Mode().Perm()&0022!=0 || info.Sys().(*syscall.Stat_t).Uid!=0 {return p,errors.New("unsafe signing policy")}
- raw,err:=os.ReadFile(file)
- if err!=nil||json.Unmarshal(raw,&p)!=nil||!regexp.MustCompile("^[a-zA-Z0-9_-]{1,48}$").MatchString(p.Profile)||len(p.Keys)==0{return p,errors.New("invalid signing policy")}
- switch p.Mode {case "audit","transition","enforced": default:return p,errors.New("unknown signing mode")}
- return p,nil
-}

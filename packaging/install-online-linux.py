@@ -33,9 +33,7 @@ RELEASE_PUBLIC_KEY = '@@RELEASE_PUBLIC_KEY@@'
 VERIFIER = {'__name__': 'patchplan_release_verify'}
 exec(compile(base64.b64decode('@@RELEASE_VERIFY_B64@@'), 'release_verify.py', 'exec'), VERIFIER)
 CONFIG = Path('/etc/patchplan-home-agent/runner.json')
-APPROVAL = Path('/etc/patchplan-home-agent/approval.json')
 MAINT = Path('/usr/local/sbin/patchplan-home-maint')
-UPGRADE_MARKER = Path('/var/lib/patchplan-home-agent/upgrade.json')
 LIMIT = 64 * 1024 * 1024
 
 
@@ -131,7 +129,7 @@ def maintained_host():
 
 
 def legacy_host(server, target):
-    """Host installed before 3.3.0: verified migration (or verified removal) only."""
+    """Agent installed before 3.3.0: never upgraded or changed. Only its verified local removal is offered."""
     secure_path(CONFIG)
     if CONFIG.stat().st_mode & 0o077:
         raise ValueError('Unsafe local credentials')
@@ -141,35 +139,14 @@ def legacy_host(server, target):
     token = config['token']
     if not re.fullmatch(r'[a-f0-9]{64}', token):
         raise ValueError('Invalid installed token')
-    secure_path(APPROVAL)
-    installed = json.loads(APPROVAL.read_bytes())['Version']
-    print(f'Home agent release {installed} without the local maintenance tool (installed before 3.3.0).')
-    print('1) Migrate: verified upgrade to ' + VERSION + ', installs the offline maintenance tool and the release trust store')
-    print('2) Uninstall with the verified ' + VERSION + ' package  0) Cancel')
-    choice = input('Select local operation: ').strip()
-    if choice not in ('1', '2'):
+    print('This host has a Home agent from before 3.3.0. It cannot be upgraded to ' + VERSION + '.')
+    print('Remove it locally, then run this command again with a new enrollment code from Patchplan.')
+    print('Removal keeps the protected Guard state and job evidence on this host. Nothing is removed without your confirmation.')
+    if input('Type REMOVE to uninstall the old agent now, or press Enter to leave it unchanged: ').strip() != 'REMOVE':
         return
-    approve_key('approve the migration' if choice == '1' else 'approve this package')
-    if choice == '1' and input(f'Type UPGRADE to approve release {VERSION}: ') != 'UPGRADE':
-        return
-    # After an interrupted migration the approval may already name the new release. The package is
-    # verified completely; its setup restores the backup first and then checks the version order.
-    interrupted = os.path.lexists(UPGRADE_MARKER)
-    if interrupted:
-        if choice != '1':
-            raise ValueError('An earlier migration was interrupted. Choose 1 to restore it and migrate, then remove the agent locally.')
-        print('An earlier migration was interrupted. Setup first restores the recorded backup, then migrates.')
-    operation, stdin = '--upgrade', None
-    if choice == '2':
-        removal = input('Type REMOVE to uninstall or FULL to also retire active pins: ')
-        if removal not in ('REMOVE', 'FULL'):
-            return
-        operation, stdin = ('--full-remove', 'FULL\n') if removal == 'FULL' else ('--uninstall', None)
+    approve_key('approve this package')
     with tempfile.TemporaryDirectory(prefix='patchplan-home-', dir='/root') as tmp:
-        directory = stage(download(server, target, token), Path(tmp), target,
-                          'upgrade' if choice == '1' and not interrupted else 'inspect',
-                          installed if choice == '1' and not interrupted else None)
-        run_setup(directory, [operation], stdin)
+        run_setup(stage(download(server, target, token), Path(tmp), target, 'inspect'), ['--uninstall'], None)
 
 
 def new_host(server, target):

@@ -25,6 +25,11 @@ MAINT = Path('/usr/local/lib/patchplan-home-maint')
 MAINT_FILES = ('maint-linux.py', 'release_verify.py', 'trust-linux.py', 'configure-guard-linux.py',
                'uninstall-linux.py', 'recover-linux.py', 'upgrade-linux.py')
 
+# 3.3.0 is the first supported generation. An older installation is never changed or removed
+# automatically; the local administrator removes it and installs 3.3.0 or later.
+REINSTALL = ('Remove the old agent locally (bash setup.sh --uninstall from this verified package) and enroll the host again. '
+             'Nothing was changed.')
+
 
 def require(condition, message):
     if not condition:
@@ -82,66 +87,28 @@ def recovery_phase(state):
 
     3.3.0 (H-04): a stale reservation, an interrupted job, a saved result or a local hold never
     blocks local repair or upgrade. Only a package or restart operation that may still be running
-    stops the tool, and nothing is killed. The installed runtime (3.2.0+) applies its own journal
+    stops the tool, and nothing is killed. The installed runtime applies its own journal
     and activity rules (--maintenance-check); journal, hold and result files are preserved.
     """
-    require(not os.path.lexists(state/'go-migration.pending'), 'Pending migration requires local review')
-    if runtime_version() >= (3, 2, 0):
-        r = subprocess.run([str(RUNTIME), '--maintenance-check', '--lock-held'], capture_output=True, text=True,
-                           timeout=60, env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, cwd='/')
-        try:
-            info = json.loads(r.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            info = {}
-        require(isinstance(info, dict), 'Invalid maintenance check output')
-        if r.returncode == 3:
-            raise ValueError('A package or restart operation of job %s may still be running (%s). Wait until it finishes; '
-                             'never kill it. No changes made.' % (info.get('job', '?'), info.get('reason', 'active')))
-        require(r.returncode != 5, 'The local job journal or hold is unreadable; local administrator review required. Nothing was removed.')
-        require(r.returncode == 0, 'Maintenance check failed (exit %d)' % r.returncode)
-        if info.get('hold'):
-            print('PPH_RECOVERY: local mutation hold', info['hold'], 'preserved; release it locally with patchplan-home-maint release-hold.')
-        phase = info.get('journal')
-        if phase in (None, 'none'):
-            return None
-        print('PPH_RECOVERY: Linux job', info.get('job'), 'phase', phase, 'preserved for the next agent run.')
-        return phase
-    path=state/'pending.json'
-    if not os.path.lexists(path):
+    require(runtime_version() >= (3, 3, 0), 'The installed agent is older than 3.3.0. ' + REINSTALL)
+    r = subprocess.run([str(RUNTIME), '--maintenance-check', '--lock-held'], capture_output=True, text=True,
+                       timeout=60, env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, cwd='/')
+    try:
+        info = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        info = {}
+    require(isinstance(info, dict), 'Invalid maintenance check output')
+    if r.returncode == 3:
+        raise ValueError('A package or restart operation of job %s may still be running (%s). Wait until it finishes; '
+                         'never kill it. No changes made.' % (info.get('job', '?'), info.get('reason', 'active')))
+    require(r.returncode != 5, 'The local job journal or hold is unreadable; local administrator review required. Nothing was removed.')
+    require(r.returncode == 0, 'Maintenance check failed (exit %d)' % r.returncode)
+    if info.get('hold'):
+        print('PPH_RECOVERY: local mutation hold', info['hold'], 'preserved; release it locally with patchplan-home-maint release-hold.')
+    phase = info.get('journal')
+    if phase in (None, 'none'):
         return None
-    def unique(pairs):
-        obj={}
-        for key,value in pairs:
-            require(key not in obj and (key==key.lower() or key=='packageOutput'), 'Invalid or duplicate journal key')
-            obj[key]=value
-        return obj
-    raw=read(path,2*1024*1024)
-    require(path.lstat().st_nlink==1, 'Linked journal needs local review')
-    entry=json.loads(raw.decode('utf-8'),object_pairs_hook=unique)
-    require(isinstance(entry,dict) and isinstance(entry.get('job'),dict),'Invalid Linux journal')
-    job=entry['job']; phase=entry.get('phase'); ident=entry.get('id')
-    require(isinstance(ident,str) and re.fullmatch(r'[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}',ident)
-            and job.get('id')==ident and job.get('action') in ('linux','reboot'),'Journal ID or channel mismatch')
-    require(phase in ('result','executing','reboot'),'Unresolved reservation or unknown journal phase')
-    result=entry.get('result',{})
-    require(isinstance(result,dict),'Invalid journal result')
-    for obj,strings,integers in ((entry,('boot',),('started',)),(job,('reservation',),('deadline',)),(result,('message','state','code','installed','packageOutput'),())):
-        for key in strings:
-            require(key not in obj or type(obj[key]) is str,'Invalid journal string')
-        for key in integers:
-            require(key not in obj or (type(obj[key]) is int and 0<=obj[key]<2**63),'Invalid journal timestamp')
-    require('reboot' not in result or type(result['reboot']) is bool,'Invalid restart flag')
-    for key in ('packages','excluded'):
-        values=job.get(key)
-        require(values is None or (type(values) is list and all(type(v) is str for v in values)), 'Invalid package array')
-    if phase=='result':
-        require(result.get('state') in ('action','unknown','failed','installed','noop','verified')
-                and isinstance(result.get('message'),str) and result['message']
-                and (result['state']!='verified' or job['action']=='reboot'),'Invalid saved maintenance result')
-    if phase=='reboot':
-        require(job['action']=='reboot' and isinstance(entry.get('boot'),str) and entry['boot']
-                and type(entry.get('started')) is int and entry['started']>0,'Missing reboot evidence')
-    print('PPH_RECOVERY: Linux job',ident,'phase',phase,'preserved for the next agent run.')
+    print('PPH_RECOVERY: Linux job', info.get('job'), 'phase', phase, 'preserved for the next agent run.')
     return phase
 
 
@@ -207,8 +174,7 @@ def check_guard(profile):
 
 
 def validate_installed(config, manifest):
-    # Resume is deliberately version-independent: it verifies exactly what was
-    # originally installed, including 3.0.1. It never replaces runtime files.
+    # Resume verifies exactly what was originally installed. It never replaces runtime files.
     from urllib.parse import urlsplit
     url = urlsplit(config['url'])
     require(url.scheme == 'https' and url.hostname and not url.username and not url.password
@@ -223,11 +189,10 @@ def validate_installed(config, manifest):
             files[name] = Path('/etc/systemd/system')/name
     else:
         files['patchplan-home-agent-go.openrc'] = Path('/etc/init.d/patchplan-home-agent-go')
-    if 'maint-linux.py' in manifest['files']:
-        # 3.3.0+: the offline maintenance tool is part of the approved installation.
-        for name in MAINT_FILES:
-            files[name] = MAINT/name
-        files['patchplan-home-maint'] = Path('/usr/local/sbin/patchplan-home-maint')
+    require('maint-linux.py' in manifest['files'], 'This Home agent was installed before 3.3.0. ' + REINSTALL)
+    for name in MAINT_FILES:
+        files[name] = MAINT/name
+    files['patchplan-home-maint'] = Path('/usr/local/sbin/patchplan-home-maint')
     for name, path in files.items():
         protected(path)
         require(hashlib.sha256(path.read_bytes()).hexdigest() == manifest['files'].get(name),

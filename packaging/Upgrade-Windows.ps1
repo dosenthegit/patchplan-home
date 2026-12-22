@@ -22,6 +22,10 @@ $old=Get-Content -LiteralPath $oldManifest -Raw | ConvertFrom-Json
 $oldPin=(Get-FileHash -LiteralPath $oldManifest).Hash.ToLowerInvariant()
 $approval=Get-Content -LiteralPath "$base\approval.json" -Raw | ConvertFrom-Json
 if ($old.schema -cne 'patchplan-release-v1' -or $old.profile -cne 'home' -or $old.target -cne 'windows-amd64' -or $approval.ManifestSHA256 -cne $oldPin -or $approval.Version -cne $old.version -or (Get-Content "$base\home.id").Trim().ToLowerInvariant() -cne $oldPin) {throw 'Existing Home release pin is invalid.'}
+# 3.3.0 is the first supported generation. An older installation is never changed or removed here.
+foreach ($file in 'Maint-Windows.ps1','ReleaseVerify.ps1','Uninstall-Runner.ps1','Windows-Deployment.ps1') {
+ if (!$old.files.PSObject.Properties[$file]) {throw 'PPH_UNSUPPORTED_GENERATION: This Home agent was installed before 3.3.0. Remove it locally with Uninstall-Runner.ps1 from this verified package and enroll the host again. Nothing was changed.'}
+}
 $new=Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw | ConvertFrom-Json
 $newPin=(Get-FileHash -LiteralPath "$PSScriptRoot\manifest.json").Hash.ToLowerInvariant()
 $newApproval=Get-Content -LiteralPath "$PSScriptRoot\approval.json" -Raw | ConvertFrom-Json
@@ -146,22 +150,10 @@ try {
  }
  if (!$channels.Count -and !$Reconcile) {throw 'No installed Home channels.'}
  foreach ($file in 'patchplan-guard.exe','Configure-Guard.ps1') {Assert-Hash "$base\$file" $old.files.$file;$replace["$base\$file"]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")}
- # Install a release-pinned offline uninstaller and lifecycle helper; earlier builds did not store them.
- foreach ($file in 'Uninstall-Runner.ps1','Windows-Deployment.ps1') {
+ # Release-pinned offline uninstaller, lifecycle helper, maintenance tool and release verifier.
+ foreach ($file in 'Uninstall-Runner.ps1','Windows-Deployment.ps1','Maint-Windows.ps1','ReleaseVerify.ps1') {
   $local="$base\$file"
-  if (Test-Path -LiteralPath $local) {
-   if (!$old.files.PSObject.Properties[$file]) {throw 'Unexpected installed lifecycle file.'}
-   Assert-Hash $local $old.files.$file
-  } elseif ($old.files.PSObject.Properties['Windows-Deployment.ps1']) {throw 'Missing pinned lifecycle file.'}
-  $replace[$local]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")
- }
- # 3.3.0 (H-05, P0-A): offline maintenance tool and release verifier; absent before 3.3.0.
- foreach ($file in 'Maint-Windows.ps1','ReleaseVerify.ps1') {
-  $local="$base\$file"
-  if (Test-Path -LiteralPath $local) {
-   if (!$old.files.PSObject.Properties[$file]) {throw 'Unexpected installed maintenance file.'}
-   Assert-Hash $local $old.files.$file
-  }
+  Assert-Hash $local $old.files.$file
   $replace[$local]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")
  }
  # Normalize idle tasks before any signed file replacement or transaction marker.

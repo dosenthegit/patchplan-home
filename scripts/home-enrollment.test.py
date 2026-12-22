@@ -26,7 +26,7 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_install_state_is_deferred(self):
         source = (ROOT/'agents/linux/install.sh').read_text()
-        fresh = source.split('if $local_update; then',1)[1].split('fi\n\nfor p in',1)[1]
+        fresh = source.split('\nfor p in',1)[1]
         self.assertLess(fresh.index('runner["api"]'), fresh.index('\nlock_state\n'))
         self.assertLess(fresh.index('runner["api"]'), fresh.index('useradd --system'))
         self.assertIn('mktemp /run/patchplan-home-enroll.', fresh)

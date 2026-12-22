@@ -345,6 +345,12 @@ func maintenanceCheck(dir string, lockHeld bool) int {
 				return maintActive
 			}
 		}
+		// The host may go down at any moment: no upgrade, repair or removal starts now.
+		if since := time.Now().Unix() - entry.Started; entry.Phase == "reboot" && since >= 0 && since < 180 {
+			out["mutationActive"] = true
+			out["reason"] = "restart requested"
+			return maintActive
+		}
 	}
 	if executorLockHeld(dir) {
 		out["mutationActive"] = true

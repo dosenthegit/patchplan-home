@@ -72,7 +72,7 @@ RUN apk add --no-cache python3 openssl curl ca-certificates bash coreutils
 RUN for tool in python3 openssl curl bash sha256sum mktemp cp rm; do command -v "$tool" || exit 1; done
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY *.mjs ./
-COPY drizzle/ drizzle/
+COPY database/ database/
 COPY integrations/ integrations/
 COPY packaging/ packaging/
 COPY agents/ agents/
@@ -164,14 +164,14 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && ! command -v npm && ! command -v npx \
     && node --input-type=module -e "import 'nodemailer'; import 'pdf-lib';"
 COPY integrations/sbom.mjs ./integrations/sbom.mjs
-COPY home-https.mjs network-boundary.mjs healthcheck.mjs home-packages.mjs integration-export.mjs operations.mjs backup.mjs timezone.mjs server-lock.mjs server.mjs schedule.mjs vulnerabilities.mjs trivy-central.mjs windows-central.mjs inventory.mjs patch-management.mjs package-inventory.mjs reports.mjs report-pdf.mjs demo.mjs home-access.mjs home-login.mjs ./
+COPY database.mjs home-https.mjs network-boundary.mjs healthcheck.mjs home-packages.mjs integration-export.mjs operations.mjs backup.mjs timezone.mjs server-lock.mjs server.mjs schedule.mjs vulnerabilities.mjs trivy-central.mjs windows-central.mjs inventory.mjs patch-management.mjs package-inventory.mjs reports.mjs report-pdf.mjs demo.mjs home-access.mjs home-login.mjs ./
 COPY agents/windows/Transport.ps1 agents/windows/Transport.ps1
 COPY packaging/release-contents.json packaging/release-contents.json
 COPY --from=build-args /ok/packages-mode /usr/share/patchplan-home/tests/packages-mode
 COPY --from=packages --chown=0:0 /packages/ /app/home-packages/
-COPY scripts/export-server-policy.mjs scripts/image-integrity.mjs scripts/
+COPY scripts/image-integrity.mjs scripts/
 COPY --from=build /app/public/model.js public/model.js
-COPY drizzle/*.sql drizzle/
+COPY database/*.sql database/
 # Evidence that every suite ran for this image (the build fails if one fails).
 COPY --from=go-agent /tests/go.passed /usr/share/patchplan-home/tests/go.passed
 COPY --from=test-node /tests/node.passed /usr/share/patchplan-home/tests/node.passed

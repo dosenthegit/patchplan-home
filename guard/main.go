@@ -16,7 +16,7 @@ import (
 )
 
 // guardVersion is reported by "patchplan-guard version" (H-09). packaging/build.py checks the binding.
-const guardVersion = "3.2.0"
+const guardVersion = "3.3.0"
 
 // JSON names are exact (case-sensitive); strictDecode rejects case variants and duplicates (N-06).
 type policy struct {

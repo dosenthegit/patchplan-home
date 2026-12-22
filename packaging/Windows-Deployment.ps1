@@ -110,19 +110,16 @@ function Write-HomePolicy([string]$Path,$Policy) {
 
 # Called with both worker locks held and the scheduled task paused.
 function Get-HomeRecoveryPlan([string]$Directory,[string]$Channel) {
-    $paths=@('pending.json','pending-go.json' | ForEach-Object {Join-Path $Directory $_} | Where-Object {Test-Path -LiteralPath $_})
-    if (!$paths.Count) {return}
-    if ($paths.Count -ne 1) {throw "PPH_JOURNAL_CONFLICT ($Channel): preserve both journals for local review."}
-    $path=$paths[0]
+    $path=Join-Path $Directory 'pending-go.json'
+    if (!(Test-Path -LiteralPath $path)) {return}
     Assert-HomeProtected $path
     $item=Get-Item -LiteralPath $path -Force
     if ($item.PSIsContainer -or $item.Length -gt 2097152) {throw "PPH_JOURNAL_INVALID ($Channel)"}
     try {$entry=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}
     catch {throw "PPH_JOURNAL_INVALID ($Channel): unreadable journal."}
-    $go=$item.Name -eq 'pending-go.json'
-    $id=if ($go) {$entry.offer.id} else {$entry.id}
-    if ($entry -is [array] -or $id -isnot [string] -or $id -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {throw "PPH_JOURNAL_INVALID ($Channel): invalid job ID."}
-    if ($go -and ($entry.offer.action -cne $Channel -and !($Channel -eq 'windows-update' -and $entry.offer.action -ceq 'reboot'))) {throw "PPH_JOURNAL_INVALID ($Channel): channel mismatch."}
+    $id=$entry.offer.id
+    if ($entry -is [array] -or $entry.schema -ne 2 -or $id -isnot [string] -or $id -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {throw "PPH_JOURNAL_INVALID ($Channel): invalid job ID."}
+    if ($entry.offer.action -cne $Channel -and !($Channel -eq 'windows-update' -and $entry.offer.action -ceq 'reboot')) {throw "PPH_JOURNAL_INVALID ($Channel): channel mismatch."}
     # 3.3.0 (H-04): a stale reservation, an interrupted job or a saved result never blocks local
     # repair or upgrade; the agent abandons or reports it itself. Only an installation step that
     # may still run stops the operation, and nothing is killed. The journal is preserved.
@@ -135,7 +132,7 @@ function Get-HomeRecoveryPlan([string]$Directory,[string]$Channel) {
     if ($entry.phase -ceq 'reboot' -and (!$entry.boot -or [long]$entry.started -le 0 -or $Channel -ne 'windows-update')) {throw "PPH_JOURNAL_INVALID ($Channel): missing restart evidence."}
     if ($entry.phase -ceq 'result') {
         $r=$entry.result
-        if (($go -and $r.id -cne $id) -or ($r.id -and $r.id -cne $id) -or $r.state -cnotin 'action','failed','installed','unknown','noop','verified' -or $r.message -isnot [string] -or !$r.message) {throw "PPH_JOURNAL_INVALID ($Channel): inconsistent result."}
+        if ($r.id -cne $id -or $r.state -cnotin 'action','failed','installed','unknown','noop','verified' -or $r.message -isnot [string] -or !$r.message) {throw "PPH_JOURNAL_INVALID ($Channel): inconsistent result."}
     }
     Write-Host "PPH_RECOVERY: $Channel job $id phase $($entry.phase). No job execution during upgrade."
     return @{path=$path;id=$id;phase=$entry.phase;hash=(Get-FileHash -LiteralPath $path).Hash;result=$entry.result}

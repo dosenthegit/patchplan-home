@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { prepareDatabase } from '../database.mjs';
 import { scheduler, wallTime } from '../schedule.mjs';
 
 const minute = 60_000;
@@ -12,11 +13,11 @@ const emptyInventory = { system: {}, updateState: 'ok', repoState: 'ok', updates
 function setup(t) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  db.exec(readFileSync(new URL('../drizzle/0000_workspace.sql', import.meta.url), 'utf8'));
+  prepareDatabase(db);
   let now = Date.parse('2026-12-01T10:00:00Z');
   const hosts = ['one', 'two'].map(id => ({ id, name: id, os: 'Windows', site: 'QA', group: 'QA', env: 'Test' }));
   db.prepare('INSERT INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify({ hosts }));
-  const schedule = scheduler(db, () => now, { components: { linux: '3.2.0', windows: '3.2.0', guard: '3.2.0', api: 1 }, agentRelease: '3.2.0', centralTrivy: true });
+  const schedule = scheduler(db, () => now, { components: { linux: '3.3.0', windows: '3.3.0', guard: '3.3.0', api: 1 }, agentRelease: '3.3.0', centralTrivy: true });
   const admin = { id: 'admin', role: 'admin' };
   const api = (path, body) => schedule.api('/api/' + path, body ? 'POST' : 'GET', body ?? {}, undefined, new URLSearchParams(), '', true, admin);
   const get = (path, params) => schedule.api('/api/' + path, 'GET', {}, undefined, new URLSearchParams(params), '', true, admin);
@@ -24,7 +25,7 @@ function setup(t) {
   const register = (host, channel) => {
     const code = api('schedule/runner', { host, channel }).token;
     const token = agent('runner/enroll', { channel }, code).token;
-    db.prepare('UPDATE schedule_runner SET agent_version=? WHERE host=? AND channel=?').run('3.2.0', host, channel);
+    db.prepare('UPDATE schedule_runner SET agent_version=? WHERE host=? AND channel=?').run('3.3.0', host, channel);
     return token;
   };
   const plan = (action, targets = ['one']) => api('schedule/plans', { name: action, action, targets, window: 60, parallel: 1,

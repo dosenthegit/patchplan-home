@@ -62,10 +62,6 @@ function testFailure(error){
 }
 
 export function reports(db, readInventory, env = process.env, clock = Date.now, {requireTls = false} = {}) {
-  db.exec(readFileSync(new URL('./drizzle/0005_reports.sql',import.meta.url),'utf8'));
-  if (!db.prepare('PRAGMA table_info(report_definition)').all().some(column=>column.name==='kind')) {
-    db.exec("ALTER TABLE report_definition ADD COLUMN kind TEXT NOT NULL DEFAULT 'patch'");
-  }
   const query = sql=>db.prepare(sql);
   let smtp;
   try { smtp = smtpConfig(env,requireTls); }

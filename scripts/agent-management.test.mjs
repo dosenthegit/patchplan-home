@@ -14,8 +14,8 @@ function fixture(role='admin',signed=true){
     showDialog:(title,desc,body)=>{shown={title,desc,body}},
     channelName:{linux:'Linux','windows-update':'Windows Update',winget:'WinGet'},
     channelContact:r=>({status:r?.uninstalled_at?'Uninstalled':r?'Reporting':'Missing agent',lastSeen:r?.last_seen}),
-    agentContacts:new Map([['h',[{channel:'windows-update',agent_version:'3.2.0',permissions:{agentProfile:'inventory'}}]]]),
-    securityInfo:{role,agentVersion:'3.2.2',agentOrigin:'https://example.invalid',
+    agentContacts:new Map([['h',[{channel:'windows-update',agent_version:'3.3.0',permissions:{agentProfile:'inventory'}}]]]),
+    securityInfo:{role,agentVersion:'3.3.0',agentOrigin:'https://example.invalid',
       ...(role==='admin'?{releaseTrust:{status:signed?'SIGNED':'UNSIGNED-DEVELOPMENT',keyId:'synthetic',launchers:{linux:'test',windows:'test'}},
       installCommands:{linux:'linux launcher','windows-update':'update launcher',winget:'winget launcher'}}:{})}
   });
@@ -32,8 +32,8 @@ test('channel-specific enrollment, separate package and local maintenance views'
   assert.match(local,/both installed Windows channels/);
   assert.doesNotMatch(local,/launcher|\/api\/schedule\/runner/);
   const download=run('agentDownloadsGuide()').body;
-  assert.match(download,/patchplan-home-3\.2\.2-linux-arm64\.zip/);
-  assert.match(download,/patchplan-home-3\.2\.2-windows-amd64\.zip/);
+  assert.match(download,/patchplan-home-3\.3\.0-linux-arm64\.zip/);
+  assert.match(download,/patchplan-home-3\.3\.0-windows-amd64\.zip/);
   assert.doesNotMatch(download,/winget launcher/);
 });
 test('per-host channel and role separation; unsigned images do not offer installer or ZIP',()=>{
@@ -44,7 +44,7 @@ test('per-host channel and role separation; unsigned images do not offer install
   assert.match(management,/agent-enroll:h:winget/);
   assert.match(management,/agent-revoke:h:windows-update/);
   assert.doesNotMatch(management,/agent-revoke:h:winget/);
-  assert.match(management,/Reported runtime: 3\.2\.0 · Signed package offered: 3\.2\.2/);
+  assert.match(management,/Reported runtime: 3\.3\.0 · Signed package offered: 3\.3\.0/);
   const viewer=fixture('viewer').run('agentManage('+host+')').body;
   assert.doesNotMatch(viewer,/agent-enroll|agent-revoke/);
   const unsigned=fixture('admin',false);

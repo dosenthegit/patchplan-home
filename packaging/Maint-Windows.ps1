@@ -17,7 +17,6 @@
 #   ... -Operation TrustAddLocal -Key <base64 public key> [-Confirm <key id>]
 #   ... -Operation RecoverUpgrade   (after a crash during an upgrade or rollback: restores the recorded backup)
 #   ... -Operation Rollback [-Confirm ROLLBACK]   (one step back to the kept, locally verified previous release)
-# Untestable in the 3.3.0 build environment (no PowerShell): see TEST-MATRIX (BLOCKED).
 [CmdletBinding()]
 param(
  [Parameter(Mandatory)][ValidateSet('Menu','Status','Repair','Uninstall','Verify','Upgrade','HoldStatus','ReleaseHold','TrustRotate','TrustAddLocal','RecoverUpgrade','Rollback')][string]$Operation,
@@ -405,7 +404,7 @@ function Invoke-TrustAddLocal {
 # rollback never changes local permissions), both channels are idle, and the kept release already
 # had the local maintenance tool (no return to an unsigned pre-3.3.0 release). It writes the same
 # transaction marker as an upgrade, so a crash is recovered with -Operation RecoverUpgrade.
-# One step only: the kept release is consumed. Untestable in the 3.3.0 build environment.
+# One step only: the kept release is consumed.
 function Get-Sha256Hex([byte[]]$Bytes) {
  $h=[Security.Cryptography.SHA256]::Create()
  try {return ([BitConverter]::ToString($h.ComputeHash($Bytes))).Replace('-','').ToLowerInvariant()} finally {$h.Dispose()}
@@ -443,7 +442,7 @@ function Invoke-Rollback {
      $old.profile -cne 'home' -or $old.target -cne 'windows-amd64' -or [version]$old.version -ge [version]$manifest.version -or
      [Text.Encoding]::ASCII.GetString($kept[(Join-Path $guard 'home.id')]).Trim().ToLowerInvariant() -cne $fromPin) {throw 'The kept release is not the locally approved previous version.'}
  foreach ($file in 'Maint-Windows.ps1','ReleaseVerify.ps1') {
-  if (!$old.files.PSObject.Properties[$file]) {throw 'The kept release predates the local maintenance tool (before 3.3.0); rollback refused. Reinstall instead.'}
+  if (!$old.files.PSObject.Properties[$file]) {throw 'The kept release has no local maintenance tool; rollback refused.'}
  }
  foreach ($path in @($kept.Keys)) {
   $leaf=Split-Path -Leaf $path;$parent=Split-Path -Parent $path

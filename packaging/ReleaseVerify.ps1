@@ -10,7 +10,6 @@
 # The bytes are authenticated by the signature; the release builder's signer only signs
 # canonical JSON, so this verifier does not re-encode JSON (PowerShell 5.1 has no canonical
 # encoder). Duplicate or case-variant keys are rejected by ConvertFrom-Json.
-# Untestable in the 3.3.0 build environment (no PowerShell): see TEST-MATRIX (BLOCKED).
 
 Add-Type -AssemblyName System.Numerics
 Add-Type -AssemblyName System.IO.Compression

@@ -5,7 +5,7 @@ $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'Test-LocalJob','Test-PackageName','Test-JobPackages','Test-LocalAction','Invoke-WinGet') {
+foreach ($name in 'Test-LocalJob','Test-PackageName','Test-JobPackages','Test-LocalAction') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -27,12 +27,6 @@ if (-not (Test-JobPackages ([pscustomobject]@{action='winget';packages=@()}))) {
 if (Test-JobPackages ([pscustomobject]@{action='winget'})) { throw 'Missing package list became all upgrades.' }
 if (Test-JobPackages ([pscustomobject]@{action='windows-update';packages=@('KB1234567')})) { throw 'Cross-channel action accepted.' }
 if (Test-JobPackages ([pscustomobject]@{action='winget';packages=@('Vendor.App');excluded=@('--force')})) { throw 'Malformed exclusion accepted.' }
-$winget = @{Source='fake'}
-function Invoke-HiddenProcess($Path,$Arguments,$Timeout) { @{code=0;out='';err=''} }
-if ((Invoke-WinGet @('upgrade','--silent','--disable-interactivity','--id','Vendor.App','--exact')).code -ne 0) { throw 'Valid update failed.' }
-try { Invoke-WinGet @('install','--id','Vendor.App'); throw 'Command accepted.' }
-catch { if ($_.Exception.Message -ne 'WinGet command rejected by local allowlist.') { throw } }
-
 $settings | Add-Member -NotePropertyName allowPatchAll -NotePropertyValue $false
 if (Test-LocalJob ([pscustomobject]@{action='winget';packages=@()})) { throw 'Bulk patch allowed.' }
 if (-not (Test-LocalJob ([pscustomobject]@{action='winget';packages=@('Vendor.App')}))) { throw 'Targeted patch denied.' }

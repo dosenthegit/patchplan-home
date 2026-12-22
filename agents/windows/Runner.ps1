@@ -1,8 +1,8 @@
 param([Parameter(Mandatory)][string]$Config, [switch]$InventoryOnly,
-    [ValidateSet('claim','report','execute','boot','reboot')][string]$GoWorker, [switch]$UpgradeProbe, [switch]$InventoryJson)
+    [ValidateSet('claim','report','execute','boot','reboot')][string]$GoWorker, [switch]$InventoryJson)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$agentVersion = '3.2.0'
+$agentVersion = '3.3.0'
 $script:runnerLog = $null
 $script:runnerStage = 'startup'
 $script:inventoryHash = ''
@@ -90,9 +90,6 @@ function Invoke-JobApi([string]$Operation, [hashtable]$Payload) {
             patch=((Test-LocalAction $settings.channel) -and (Test-Guard 'patch'))
             bulk=((Test-Guard 'bulk') -and (Test-LocalJob ([pscustomobject]@{action=$settings.channel;packages=@()})))
             reboot=($settings.channel -eq 'windows-update' -and (Test-LocalAction 'reboot') -and (Test-Guard 'restart'))
-            remove=(Test-LocalAction 'removal')
-            update=(Test-LocalAction 'agent-update')
-            tuf=(Test-TufReady)
         }
     }
     $script:runnerStage = 'api-' + $Operation
@@ -109,66 +106,19 @@ function Invoke-JobApi([string]$Operation, [hashtable]$Payload) {
     return $result
 }
 
-# The machine administrator provisions this policy separately from Patchplan.
-function Get-ReleasePolicy {
-    $key = 'HKLM:\SOFTWARE\PatchplanHome\Signing'
-    if (-not (Test-Path -LiteralPath $key -ErrorAction Stop)) { return @{Mode='disabled';Strict=$false} }
-    $p = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
-    if ($p.Mode -notin 'audit','transition','enforced' -or -not $p.Publishers) { throw 'Invalid local signing policy.' }
-    $strict = $p.Mode -eq 'enforced' -or ($p.Mode -eq 'transition' -and [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge [long]$p.Deadline)
-    return @{Mode=$p.Mode.ToLowerInvariant();Strict=$strict;Publishers=@($p.Publishers);Approved=@($p.Approved)}
-}
-# Independently deployed by machine administration, never by the agent.
-function Get-TufPaths {
-    return @{Policy=(Join-Path $env:ProgramData 'PatchplanHomeTrust\policy.json');
-             Verifier=(Join-Path $env:ProgramFiles 'PatchplanHomeTrust\patchplan-tuf.exe')}
-}
-function Test-TufReady {
-    $paths = Get-TufPaths
-    return [bool]((Test-Path -LiteralPath $paths.Policy -PathType Leaf) -and (Test-Path -LiteralPath $paths.Verifier -PathType Leaf))
-}
-function Assert-TufTrustPath([string]$Path) {
+# Never execute a Guard or trust a policy that an ordinary user can replace.
+function Assert-AdminWriteOnly([string]$Path) {
     $trusted = @('S-1-5-18','S-1-5-32-544')
     foreach ($item in @($Path,(Split-Path -Parent $Path))) {
-        if ((Get-Item -LiteralPath $item -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'TUF trust reparse point.' }
+        if ((Get-Item -LiteralPath $item -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Trust path is a reparse point.' }
         $acl = Get-Acl -LiteralPath $item
-        if ($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw 'TUF trust owner must be SYSTEM or Administrators.' }
+        if ($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) { throw 'Trust path owner must be SYSTEM or Administrators.' }
         foreach ($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -eq 'Allow' -and -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
-                ($rule.FileSystemRights.value__ -band 0x500d0156) -and $trusted -notcontains $rule.IdentityReference.Value) { throw 'TUF trust path is writable by an untrusted principal.' }
+                ($rule.FileSystemRights.value__ -band 0x500d0156) -and $trusted -notcontains $rule.IdentityReference.Value) { throw 'Trust path is writable by an untrusted principal.' }
         }
     }
 }
-function Assert-TufArtifact([string]$Path,[string]$Name,[string]$Version) {
-    $paths = Get-TufPaths
-    if (-not (Test-Path -LiteralPath $paths.Policy -ErrorAction Stop)) { return }
-    if (-not (Test-TufReady)) { throw 'TUF trust verifier missing.' }
-    Assert-TufTrustPath $paths.Policy
-    Assert-TufTrustPath $paths.Verifier
-    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-    $result = Invoke-HiddenProcess $paths.Verifier @('verify',$paths.Policy,$Version,($Name+'='+$hash)) 105000
-    if ($result.code -ne 0) { Write-RunnerLog 'tuf-rejected' @{version=$Version;artifact=$Name}; throw 'TUF rejected agent artifact.' }
-    Write-RunnerLog 'tuf-verified' @{version=$Version;artifact=$Name}
-}
-
-function Assert-ReleaseFile([string]$Path, [switch]$Runner) {
-    $policy = Get-ReleasePolicy
-    if ($policy.Mode -eq 'disabled') { return }
-    $result = Get-AuthenticodeSignature -LiteralPath $Path
-    $valid = $result.Status -eq 'Valid' -and $result.TimeStamperCertificate
-    if ($valid) {
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $pin = [BitConverter]::ToString($sha.ComputeHash($result.SignerCertificate.RawData)).Replace('-','') }
-        finally { $sha.Dispose() }
-        $valid = $policy.Publishers -contains $pin
-    }
-    if ($Runner -and $valid) { $valid = $policy.Approved -contains (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
-    if (-not $valid) {
-        Write-RunnerLog 'signing-warning' @{mode=$policy.Mode;status=[string]$result.Status}
-        if ($policy.Strict -or $result.Status -ne 'NotSigned') { throw 'Unapproved agent release.' }
-    }
-}
-
 # Only an administrator/user in the installed local execution context can set
 # these flags in runner.json. The server cannot modify these values.
 function Test-LocalAction([string]$Action) {
@@ -215,12 +165,6 @@ function Test-PackageName([string]$Channel, $Value) {
     if ($Channel -ceq 'winget') { return ($Value -cmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,149}\z' -and -not $Value.EndsWith('.') -and -not $Value.Contains('..')) }
     return $false
 }
-function Get-ReportedTrustMode {
-    $local = Get-ReleasePolicy
-    if ($local.Mode -eq 'disabled' -and (Test-TufReady)) { return 'tuf' }
-    return $local.Mode
-}
-
 function ConvertTo-HomeGuardBytes($Offer) {
     if (-not (Test-JobPackages $Offer) -or $Offer.id -isnot [string] -or
         $Offer.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
@@ -286,9 +230,8 @@ function Get-GuardDenial([string]$Mode,$Offer) {
         if (-not [IO.File]::Exists($path)) { return 'GUARD_NOT_INSTALLED' }
         if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return 'LOCAL_POLICY_DENIED' }
         if (-not $settings.PSObject.Properties['profile'] -or $settings.profile -isnot [string] -or $settings.profile -cnotin 'managed','restricted') { return 'LOCAL_POLICY_DENIED' }
-        # Never execute a Guard or trust a policy writable by an ordinary user.
         foreach ($item in @($path,(Join-Path $base ($settings.channel+'.json')),(Join-Path $base ($settings.channel+'.manifest.json')),(Join-Path $base $settings.channel))) {
-            Assert-TufTrustPath $item
+            Assert-AdminWriteOnly $item
         }
         & $path $settings.channel $settings.profile | Out-Null
         $status = $LASTEXITCODE
@@ -358,20 +301,6 @@ function Save-LastResult([hashtable]$Detail) {
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
-function Save-Journal([hashtable]$Entry) {
-    $script:runnerStage = 'journal-' + $Entry.phase
-    $temp = $journal + '.tmp'
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($Entry | ConvertTo-Json -Depth 8 -Compress))
-    $stream = [IO.File]::Open($temp, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
-    finally { $stream.Dispose() }
-    if ([IO.File]::Exists($journal)) {
-        $backup = $journal + '.' + [Guid]::NewGuid().ToString('N') + '.bak'
-        [IO.File]::Replace($temp, $journal, $backup)
-        Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
-    } else { [IO.File]::Move($temp, $journal) }
-}
-
 # N-14: boot identity "bootid=<Windows boot counter>;tick=<uptime ms>". A new boot is observed only
 # when the counter changed or the monotonic uptime went back. Wall-clock times are not compared.
 function Get-BootIdentity {
@@ -387,23 +316,6 @@ function Get-BootIdentity {
     }
     return ('bootid={0};tick={1}' -f $id,$tick)
 }
-function Test-NewBoot([string]$Recorded) {
-    $current = Get-BootIdentity
-    $pattern = '^bootid=([0-9]*);tick=([0-9]{1,19})\z'
-    if ($Recorded -cmatch $pattern) {
-        $oldId = $Matches[1]; $oldTick = [decimal]$Matches[2]
-        if (-not ($current -cmatch $pattern)) { return $false }
-        $newId = $Matches[1]; $newTick = [decimal]$Matches[2]
-        return [bool](($oldId -and $newId -and $oldId -ne $newId) -or ($newTick -lt $oldTick))
-    }
-    # Journal written by 3.2.3 (wall-clock boot time): require a clearly later boot time.
-    try {
-        $old = [DateTimeOffset]::Parse($Recorded, [Globalization.CultureInfo]::InvariantCulture)
-        $boot = [DateTimeOffset](Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime).LastBootUpTime
-        return ($boot.ToUniversalTime() -gt $old.ToUniversalTime().AddMinutes(2))
-    } catch { return $false }
-}
-
 function Get-InstalledGuardVersion {
     try {
         $path = Join-Path 'C:\Program Files\Patchplan Home Guard' 'patchplan-guard.exe'
@@ -433,13 +345,6 @@ function Get-LocalHoldStatus {
     $job = if ($hold.PSObject.Properties['job'] -and $hold.job -is [string]) { $hold.job } else { '' }
     return @{code=[string]$hold.code;since=$since;job=$job}
 }
-function Set-LocalHold([string]$Code, [string]$JobId, [string]$Detail) {
-    if (Get-LocalHold) { return }  # an existing hold is never replaced
-    if ($Detail.Length -gt 500) { $Detail = $Detail.Substring(0,500) }
-    $record = @{schema=1;code=$Code;since=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();job=$JobId;detail=$Detail}
-    Write-StateFile (Join-Path $directory 'hold.json') ($record | ConvertTo-Json -Compress)
-    Write-RunnerLog 'local-hold-set' @{code=$Code;job=$JobId}
-}
 function Get-DeliveryDiagnostic {
     $path = Join-Path $directory 'diagnostic.json'
     if (-not [IO.File]::Exists($path)) { return $null }
@@ -454,31 +359,12 @@ function Get-DeliveryDiagnostic {
     } catch { }
     return $null
 }
-function Write-StateFile([string]$Path, [string]$Json) {
-    if ([IO.File]::Exists($Path) -and ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected state path.' }
-    $tmp = Join-Path $directory ([guid]::NewGuid().ToString('N')+'.state.tmp')
-    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Json)
-    try {
-        $stream = [IO.File]::Open($tmp,'CreateNew','Write','None')
-        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp,$Path,($tmp+'.bak')); [IO.File]::Delete($tmp+'.bak') } else { [IO.File]::Move($tmp,$Path) }
-    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
-}
 # The execute step holds executor.lock exclusively for its whole life, so the Go engine and the
 # local maintenance tool can see that an installation may be running (and never kill it).
 function Lock-Executor {
     $path = Join-Path $directory 'executor.lock'
     try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
     catch [IO.IOException] { throw 'Another Patchplan installation step is still running.' }
-}
-function Test-ExecutorActive {
-    $path = Join-Path $directory 'executor.lock'
-    if ([IO.File]::Exists($path)) {
-        try { $probe = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None); $probe.Dispose() }
-        catch [IO.IOException] { return $true }
-    }
-    try { $mutex = [Threading.Mutex]::OpenExisting('Global\_MSIExecute'); $mutex.Dispose(); return $true } catch { }
-    return $false
 }
 function Get-HttpStatus($Exception) {
     while ($Exception) {
@@ -487,40 +373,6 @@ function Get-HttpStatus($Exception) {
         $Exception = $Exception.InnerException
     }
     return 0
-}
-
-# N-08: 2xx archives the journal; 400/404 and other permanent 4xx archive it with the reason (an
-# unknown result keeps its hold); 401/403 keep it (credentials); 408/429/5xx/network keep it for
-# the next run. Returns $true when the journal is closed. Inventory continues in every case.
-function Publish-Result([hashtable]$Entry) {
-    $payload = $Entry.result
-    $payload.id = $Entry.id
-    if ($payload.state -eq 'unknown' -and $payload.code -ne 'RESTART_NOT_OBSERVED') {
-        Set-LocalHold 'OUTCOME_UNKNOWN' $Entry.id ([string]$payload.message)
-    }
-    try {
-        $ack = Invoke-JobApi 'report' $payload
-        if ($ack.ok -isnot [bool] -or !$ack.ok) {throw 'Missing result confirmation.'}
-    } catch {
-        Write-RunnerFailure $_
-        $status = Get-HttpStatus $_.Exception
-        if ($status -ge 400 -and $status -lt 500 -and $status -notin 401,403,408,429) {
-            $destination = Join-Path (Split-Path $journal) ('rejected-' + $Entry.id + '-' + [DateTime]::UtcNow.Ticks + '.json')
-            Move-Item -LiteralPath $journal -Destination $destination
-            Write-StateFile (Join-Path $directory 'diagnostic.json') (@{id=$Entry.id;status=$status;state=[string]$payload.state} | ConvertTo-Json -Compress)
-            Write-RunnerLog 'result-rejected' @{status=$status;job=$Entry.id}
-            # As in the Go engine: the server decides how many results it rejects, so keep the newest 50.
-            # Unknown outcomes are never removed; their local hold stops new claims.
-            @(Get-ChildItem -LiteralPath (Split-Path $journal) -Filter 'rejected-*.json' -File |
-                Where-Object { -not (Select-String -LiteralPath $_.FullName -Pattern '"state":\s*"unknown"' -Quiet) } |
-                Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip 50) | Remove-Item -Force -ErrorAction SilentlyContinue
-            return $true
-        }
-        Write-RunnerLog 'result-undelivered' @{status=$status;job=$Entry.id}
-        return $false
-    }
-    Move-Item -LiteralPath $journal -Destination (Join-Path $directory 'last-result-ps.json') -Force
-    return $true
 }
 
 function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
@@ -637,7 +489,6 @@ function Get-GoExecutable {
         if ((Get-Item -LiteralPath $path -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point.' }
     }
     if (-not $script:inventoryHash -or (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $script:inventoryHash) { throw 'Install the verified local helper.' }
-    Assert-ReleaseFile $binary
     return $binary
 }
 
@@ -718,6 +569,14 @@ function Invoke-GoJob($Offer) {
     } finally { $process.Dispose() }
 }
 
+function Request-WindowsRestart {
+    Write-RunnerLog 'restart-requested'
+    & "$env:SystemRoot\System32\shutdown.exe" /r /t 0 | Out-Null
+    $code = $LASTEXITCODE
+    Write-RunnerLog 'restart-command-result' @{exitCode=$code}
+    return $code
+}
+
 function Invoke-GoWorker([string]$Operation) {
     [Console]::InputEncoding = [Text.UTF8Encoding]::new($false,$true)
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -725,6 +584,11 @@ function Invoke-GoWorker([string]$Operation) {
     $WarningPreference = 'SilentlyContinue'
     $requestJson = [Console]::In.ReadToEnd()
     $request = if ($requestJson -ne 'null') { ConvertFrom-Json -InputObject $requestJson }
+    return (Invoke-GoOperation $Operation $request)
+}
+
+# One operation for the Go job engine. The engine decides when; local policy and Guard decide if.
+function Invoke-GoOperation([string]$Operation, $request) {
     switch ($Operation) {
         'claim' { Invoke-JobApi 'poll' @{claim=@{id=$request.id;reservation=$request.reservation}} }
         'report' {
@@ -738,7 +602,21 @@ function Invoke-GoWorker([string]$Operation) {
             }
         }
         'boot' { Get-BootIdentity }
-        'reboot' { throw 'Restart requires the complete local job context.' }
+        'reboot' {
+            # The engine has journaled the restart before this step and never repeats it. Guard
+            # admits the job here, once. null means that Windows accepted the restart request.
+            $executorLock = Lock-Executor
+            try {
+                if ($request.action -ne 'reboot' -or -not (Test-JobPackages $request)) {
+                    return New-Result 'action' 'Invalid restart job.' -Code 'GUARD_JOB_INVALID'
+                }
+                $denial = Get-MaintenanceDenial $request
+                if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
+                $code = Request-WindowsRestart
+                if ($code -ne 0) { return New-Result 'failed' ('shutdown.exe returned code ' + $code) -Code 'RESTART_FAILED' }
+                return $null
+            } finally { $executorLock.Dispose() }
+        }
         'execute' {
             # Held for the whole step; never released early, never killed (H-10). Validation
             # failures before any change return an explicit action result. Any exception makes
@@ -750,111 +628,17 @@ function Invoke-GoWorker([string]$Operation) {
                 }
                 $denial = Get-MaintenanceDenial $request
                 if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
-                if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$request.deadline) {
-                    return New-Result 'action' 'The start window expired before the job could start.' -Code 'START_WINDOW_EXPIRED'
-                }
                 $packages = [string[]]@($request.packages)
                 $excluded = @()
                 if ($request.PSObject.Properties['excluded'] -and $null -ne $request.excluded) { $excluded = [string[]]@($request.excluded) }
                 if ($settings.channel -eq 'windows-update') {
                     Invoke-WindowsUpdates -Packages $packages -Excluded $excluded
-                } elseif ($settings.PSObject.Properties['wingetSystem'] -and $settings.wingetSystem) {
-                    Update-SystemWinGetPackages -Packages $packages -Excluded $excluded
                 } else {
-                    Update-WinGetPackages -Packages $packages -Excluded $excluded
+                    Update-SystemWinGetPackages -Packages $packages -Excluded $excluded
                 }
             } finally { $executorLock.Dispose() }
         }
     }
-}
-
-function Invoke-WinGet([string[]]$Arguments, [switch]$FullOutput) {
-    $joined = $Arguments -join ' '
-    $valid = $joined -in 'source list --disable-interactivity','upgrade --disable-interactivity','upgrade --silent --disable-interactivity --all'
-    if ($Arguments.Count -eq 6 -and ($Arguments[0..3] -join ' ') -eq 'upgrade --silent --disable-interactivity --id' -and $Arguments[3] -eq '--id' -and $Arguments[5] -eq '--exact') {
-        $valid = Test-PackageName 'winget' $Arguments[4]
-    }
-    if ($Arguments.Count -eq 5 -and $Arguments[0] -eq 'export' -and $Arguments[1] -eq '--output' -and $Arguments[3] -eq '--include-versions' -and $Arguments[4] -eq '--disable-interactivity') {
-        $valid = (Split-Path -Parent $Arguments[2]) -eq $directory -and (Split-Path -Leaf $Arguments[2]) -match '^winget-[a-f0-9]{32}\.json$'
-    }
-    if (-not $valid) { throw 'WinGet command rejected by local allowlist.' }
-
-    $timeout = if ($FullOutput -or $Arguments[0] -eq 'export') { 35000 } else { -1 }
-    $result = Invoke-HiddenProcess $winget.Source $Arguments $timeout
-    $log = ($result.out + "`n" + $result.err).Trim()
-    if (-not $FullOutput -and $log.Length -gt 5200) { $log = $log.Substring($log.Length - 5200) }
-    return @{code=$result.code; log=$log}
-}
-
-function Get-WinGetInventory {
-    $file = Join-Path (Split-Path $journal) ('winget-' + [Guid]::NewGuid().ToString('N') + '.json')
-    try {
-        $export = Invoke-WinGet @('export','--output',$file,'--include-versions','--disable-interactivity')
-        if ($export.code -ne 0 -or -not (Test-Path -LiteralPath $file)) {
-            throw ('WinGet could not read installed versions. ' + $export.log)
-        }
-        $data = Get-Content -LiteralPath $file -Encoding UTF8 -Raw | ConvertFrom-Json
-        $result = @{}
-        foreach ($source in $data.Sources) {
-            foreach ($pkg in $source.Packages) {
-                if ($pkg.PackageIdentifier -and $pkg.PSObject.Properties['Version']) { $result[$pkg.PackageIdentifier] = $pkg.Version }
-            }
-        }
-        return $result
-    } finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
-}
-
-function Update-WinGetPackages([string[]]$Packages, [string[]]$Excluded = @()) {
-    if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
-        return New-Result 'failed' 'Run WinGet CLI in a user session.'
-    }
-    if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'winget' $_) }).Count -gt 0) {
-        return New-Result 'failed' 'Invalid WinGet package ID.' -Code 'GUARD_PACKAGE_INVALID'
-    }
-    $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $winget) { return New-Result 'failed' 'WinGet is unavailable to the user. Install App Installer and try winget --version.' }
-    $before = Get-WinGetInventory
-    foreach ($id in $Packages) { if (-not $before.ContainsKey($id)) { return New-Result 'action' 'Selected application is not present in the local WinGet inventory.' } }
-    $requests = if (@($Packages).Count -gt 0) { $Packages } elseif (@($Excluded | Where-Object { $_ }).Count) { @($before.Keys | Where-Object { $_ -notin $Excluded }) } else { '*' }
-    $notes = [Collections.Generic.List[string]]::new()
-    $packageOutput = ''
-    $attempts = 0
-    $failures = 0
-    $success = 0
-    foreach ($pkg in $requests) {
-        if ($pkg -in $Excluded) { continue }
-        $argsForWinGet = @('upgrade','--silent','--disable-interactivity')
-        if ($pkg -eq '*') { $argsForWinGet += '--all' }
-        else { $argsForWinGet += @('--id',$pkg,'--exact') }
-        $attempts++
-        $attempt = Invoke-WinGet $argsForWinGet
-        $hex = '{0:X8}' -f ([int32]$attempt.code)
-        $packageOutput += "WinGet $pkg (0x$hex)`n$($attempt.log)`n"
-        if ($packageOutput.Length -gt 15000) {
-            $packageOutput = "[Earlier output omitted]`n" + $packageOutput.Substring($packageOutput.Length - 14970)
-        }
-        if ($attempt.code -eq 0) { $success++; $notes.Add("WinGet $pkg reported success.") }
-        elseif ($hex -eq '8A15002B') { $notes.Add("WinGet $pkg found no applicable upgrade.") }
-        else { $failures++; $notes.Add("WinGet $pkg exited with 0x$hex.") }
-    }
-    try { $after = Get-WinGetInventory }
-    catch {
-        $notes.Add($_.Exception.Message)
-        return New-Result 'action' ($notes -join "`n") -PackageOutput $packageOutput
-    }
-    $changes = @(foreach ($pkg in ($after.Keys | Sort-Object)) {
-        if (($Packages.Count -eq 0 -or $pkg -in $Packages) -and $before[$pkg] -ne $after[$pkg]) {
-            "$pkg $($before[$pkg]) -> $($after[$pkg])"
-        }
-    })
-    $state = if ($failures -eq $attempts -and -not $changes.Count) {'failed'}
-        elseif ($failures) {'action'} elseif ($changes.Count) {'installed'}
-        elseif ($success) {'action'} else {'noop'}
-    if ($success -and -not $changes.Count) { $notes.Add('The WinGet export could not confirm any version changes.') }
-    if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') {
-        return New-Result $state ($notes -join "`n") ($changes -join "`n") $true $packageOutput
-    }
-    return New-Result $state ($notes -join "`n") ($changes -join "`n") -PackageOutput $packageOutput
 }
 
 function Import-PatchplanWinGetModule {
@@ -921,8 +705,8 @@ $pins='C:\Program Files\Patchplan Home Guard'
 $Config=[IO.Path]::GetFullPath($Config)
 if ($Config -ne (Join-Path $PSScriptRoot 'runner.json')) {throw 'Unexpected Home configuration path.'}
 foreach ($protected in @($PSScriptRoot,$pins,$Config,(Join-Path $pins 'home.id'),(Join-Path $pins 'manifest.json'))) {Assert-HomePrivatePath $protected}
-foreach ($leaf in 'runner.log','runner.log.1','runner.lock','go-job.lock','pending.json','pending-go.json','last-result.json',
-        'hold.json','diagnostic.json','executor.lock','last-result-go.json','last-result-ps.json') {
+foreach ($leaf in 'runner.log','runner.log.1','runner.lock','go-job.lock','pending-go.json','last-result.json',
+        'hold.json','diagnostic.json','executor.lock','last-result-go.json') {
     $local=Join-Path $PSScriptRoot $leaf
     if (Test-Path -LiteralPath $local) {Assert-HomePrivatePath $local}
 }
@@ -937,9 +721,8 @@ foreach ($file in 'Runner.ps1','Transport.ps1','Inventory.ps1','patchplan-window
 }
 $Config = [IO.Path]::GetFullPath($Config)
 $directory = Split-Path -Parent $Config
-if (-not $InventoryOnly -and -not $UpgradeProbe) { $script:runnerLog = Join-Path $directory 'runner.log' }
+if (-not $InventoryOnly) { $script:runnerLog = Join-Path $directory 'runner.log' }
 try {
-    if ((Get-ReleasePolicy).Strict) { Assert-ReleaseFile $PSCommandPath -Runner }
     $settings = Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json
     $tls = if ($settings.PSObject.Properties['tlsPolicy']) { [string]$settings.tlsPolicy } else { 'SystemDefault' }
     if ($tls -notin 'Tls12','Tls13','SystemDefault') { throw 'Invalid agent TLS policy.' }
@@ -951,27 +734,9 @@ try {
     if ($settings.token -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid agent token.' }
     if ($settings.channel -notin 'windows-update','winget') { throw 'Invalid agent channel.' }
     . (Join-Path $PSScriptRoot 'Transport.ps1')
-    $journal = Join-Path $directory 'pending.json'
-    if ($UpgradeProbe) {
-        $null = Test-GoRuntime
-        $probe = Invoke-HiddenProcess (Get-Process -Id $PID).Path @('-NoLogo','-NoProfile','-NonInteractive',
-            '-File',$PSCommandPath,'-Config',$Config,'-InventoryOnly','-InventoryJson') 120000
-        # The candidate must start its inventory subprocess and return a structured snapshot.
-        if ($probe.code -ne 0 -or -not $probe.out.Trim()) { throw 'Candidate inventory process failed.' }
-        $snapshot = ConvertFrom-Json -InputObject $probe.out
-        if (-not $snapshot -or -not $snapshot.PSObject.Properties['updateState'] -or $snapshot.updateState -cne 'ok') {
-            throw 'Candidate inventory did not complete successfully.'
-        }
-        $ready = Invoke-JobApi 'poll' @{windowsRuntimeProbe=$true}
-        if (-not $ready.PSObject.Properties['ok'] -or $ready.ok -ne $true) {
-            throw 'The server did not confirm the Windows runtime probe.'
-        }
-        Write-Output ('ready:' + $agentVersion)
-        return
-    }
     if ($GoWorker) {
         $result = Invoke-GoWorker $GoWorker
-        ConvertTo-Json -InputObject $result -Depth 10 -Compress
+        if ($null -eq $result) { 'null' } else { ConvertTo-Json -InputObject $result -Depth 10 -Compress }
         return
     }
     if ($InventoryOnly) {
@@ -1002,75 +767,11 @@ catch [IO.IOException] {
 try {
     $transport = if (!$settings.PSObject.Properties['tlsTransport'] -and $tls -ne 'SystemDefault' -and $GoWorker -notin 'claim','report' -and (Get-PatchplanCurl)) { 'curl' } else { 'dotnet' }
     Write-RunnerLog 'started' @{transport=$transport;system=[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem;tls=$tls;channel=$settings.channel}
-    $raw = $null
-    $journalIssue = ''
     $goJournal = Join-Path $directory 'pending-go.json'
-    # Jobs are refused (offers ignored, nothing claimed) while a journal is pending or a local
-    # hold exists. Inventory always continues (3.3.0, C/N-08).
+    # The Go engine owns the only job journal and state machine, including restarts. Jobs are refused
+    # (offers ignored, nothing claimed) while a journal is pending or a local hold exists.
+    # Inventory always continues.
     $jobBlocked = $false
-    if (Test-Path -LiteralPath $journal) {
-        try {
-            $raw = Get-Content -LiteralPath $journal -Encoding UTF8 -Raw | ConvertFrom-Json
-            if (-not $raw -or $raw.phase -cnotin 'claiming','executing','reboot','result' -or
-                [string]$raw.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') {
-                throw 'Invalid Windows job journal.'
-            }
-            if (($raw.phase -eq 'claiming' -and -not $raw.job) -or
-                ($raw.phase -eq 'result' -and -not $raw.result) -or
-                ($raw.phase -eq 'reboot' -and (-not $raw.boot -or [long]$raw.started -le 0))) {
-                throw 'Incomplete Windows job journal.'
-            }
-        } catch {
-            $journalIssue = 'unreadable'
-            Write-RunnerFailure $_
-        }
-        if (Test-Path -LiteralPath $goJournal) { $journalIssue = 'conflict' }
-    }
-    if ($journalIssue -eq 'unreadable') {
-        # Keep the evidence unchanged and stop mutations until a local administrator reviews it.
-        $quarantine = Join-Path $directory ('quarantine-' + [DateTime]::UtcNow.Ticks + '.json')
-        Move-Item -LiteralPath $journal -Destination $quarantine
-        Set-LocalHold 'JOURNAL_QUARANTINED' '' ('The job journal was unreadable and was kept as ' + (Split-Path -Leaf $quarantine))
-        $raw = $null
-        $journalIssue = ''
-    }
-    if ($journalIssue) {
-        Write-RunnerLog 'job-journal-blocked' @{reason=$journalIssue}
-        $null = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;windowsJournalBlocked=$journalIssue}
-        return
-    }
-    if ($raw) {
-        Write-RunnerLog 'recovering' @{phase=$raw.phase}
-        $entry = @{id=$raw.id;phase=$raw.phase;schema=2}
-        $publish = $true
-        if ($raw.phase -eq 'claiming') {
-            # The journal proves nothing started. Never claim again: the offer may be stale (H-04).
-            $entry.result = New-Result 'action' 'The claim was interrupted before execution; the job was not started.' -Code 'CLAIM_ABANDONED'
-        } elseif ($raw.phase -eq 'reboot') {
-            if (Test-NewBoot ([string]$raw.boot)) { $entry.result = New-Result 'verified' 'A new boot was observed.' }
-            elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$raw.started -lt 600) { $publish = $false; $jobBlocked = $true }
-            else { $entry.result = New-Result 'unknown' 'No new boot was observed within ten minutes. Verify the restart before releasing the host.' -Code 'RESTART_NOT_OBSERVED' }
-        } elseif ($raw.phase -eq 'executing') {
-            if (Test-ExecutorActive) { $publish = $false; $jobBlocked = $true; Write-RunnerLog 'executor-still-active' }
-            elseif ($raw.PSObject.Properties['schema'] -and $raw.schema -eq 2 -and $raw.PSObject.Properties['mutationStarted'] -and $raw.mutationStarted -eq $false) {
-                $entry.result = New-Result 'action' 'The job was interrupted before any installation started.' -Code 'INTERRUPTED_BEFORE_MUTATION'
-            } else {
-                $entry.result = New-Result 'unknown' 'The run was interrupted after an installation may have started. Verify the host locally before releasing it.' -Code 'OUTCOME_UNKNOWN'
-            }
-        } else {
-            $entry.result = New-Result $raw.result.state $raw.result.message $raw.result.installed $raw.result.reboot
-            if ($raw.result.PSObject.Properties['code']) { $entry.result.code = $raw.result.code }
-            if ($raw.result.PSObject.Properties['packageOutput']) {
-                $entry.result.packageOutput = $raw.result.packageOutput
-            }
-        }
-        if ($publish) {
-            $entry.phase = 'result'
-            Save-Journal $entry
-            if (-not (Publish-Result $entry)) { $jobBlocked = $true }
-        }
-        $raw = $null
-    }
     if (Test-Path -LiteralPath $goJournal) {
         try { $null = Invoke-GoJob $null } catch { Write-RunnerFailure $_ }
         if (Test-Path -LiteralPath $goJournal) { $jobBlocked = $true }
@@ -1079,7 +780,7 @@ try {
 
     if (-not (Initialize-GoRuntime $PSCommandPath)) { return }
     $windowsEvidence = $settings.channel -eq 'windows-update' -and $script:goReady
-    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;signingMode=(Get-ReportedTrustMode);tufReady=(Test-TufReady);trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;supportsRemoval=$false}
+    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true}
     if ($null -eq $reply.job -and -not $reply.PSObject.Properties['removal'] -and $reply.PSObject.Properties['inventoryDue'] -and $reply.inventoryDue) {
         $attempt = if ($reply.PSObject.Properties['inventoryAttempt']) { $reply.inventoryAttempt } else { $null }
         if ($attempt) {
@@ -1102,7 +803,7 @@ try {
             if ($scanFailure.Length -gt 900) { $scanFailure = $scanFailure.Substring(0,900) }
             Write-RunnerLog 'inventory-failed' @{message=$scanFailure}
         }
-        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;supportsRemoval=$false;trivyEvidence=$windowsEvidence}
+        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;trivyEvidence=$windowsEvidence}
         if ($attempt) { $inventoryPayload.inventoryAttempt = $attempt }
         if ($scanFailure) { $inventoryPayload.inventoryFailure = $scanFailure }
         else { $inventoryPayload.inventory = $snapshot }
@@ -1126,72 +827,9 @@ try {
         Write-RunnerLog 'job-ignored' @{reason='local hold or pending journal'}
         return
     }
-    if (($job.deadline -isnot [long] -and $job.deadline -isnot [int]) -or $job.deadline -le 0) { throw 'Invalid job deadline.' }
+    # Claim, journal, execution or restart, delivery and recovery: one engine for every action.
     if (-not (Test-JobPackages $job)) { throw 'Invalid job action or package list.' }
-    if ($job.action -ne 'reboot' -and $script:goReady -and $job.PSObject.Properties['reservation']) {
-        $null = Invoke-GoJob $job
-        return
-    }
-    if ([string]$job.id -cnotmatch '^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { throw 'Invalid job identifier.' }
-    if ($job.PSObject.Properties['reservation'] -and [string]$job.reservation -cmatch '^[a-f0-9]{32}$') {
-        Save-Journal @{id=$job.id;phase='claiming';job=$job;schema=2}
-        $reply = Invoke-JobApi 'poll' @{claim=@{id=$job.id;reservation=$job.reservation}}
-        if (-not $reply.PSObject.Properties['accepted'] -or $reply.accepted -isnot [bool]) {
-            throw 'The server did not confirm the job reservation.'
-        }
-        if (-not $reply.accepted) {
-            Remove-Item -LiteralPath $journal
-            return
-        }
-    } else { throw 'The job offer does not contain a valid reservation.' }
-    # mutationStarted is persisted before anything can change the system (N-13).
-    $entry = @{id=$job.id;phase='executing';schema=2;mutationStarted=$false}
-    Save-Journal $entry
-    $executorLock = $null
-    try {
-        $denial = Get-MaintenanceDenial $job
-        if ($denial) {
-            $entry.result = New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial
-        } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$job.deadline) {
-            $entry.result = New-Result 'action' 'The start window expired before the job could start.' -Code 'START_WINDOW_EXPIRED'
-        } elseif (Test-ExecutorActive) {
-            $entry.result = New-Result 'action' 'Another installation is running. Nothing was started.' -Code 'PACKAGE_MANAGER_BUSY'
-        } elseif ($job.action -eq 'reboot' -and $settings.channel -eq 'windows-update') {
-            $entry.phase = 'reboot'
-            $entry.boot = Get-BootIdentity
-            $entry.started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-            $entry.mutationStarted = $true
-            Save-Journal $entry
-            $script:runnerStage = 'request-restart'
-            Write-RunnerLog 'restart-requested'
-            & "$env:SystemRoot\System32\shutdown.exe" /r /t 0
-            Write-RunnerLog 'restart-command-result' @{exitCode=$LASTEXITCODE}
-            if ($LASTEXITCODE -eq 0) { return }
-            $entry.result = New-Result 'failed' ('shutdown.exe returned code ' + $LASTEXITCODE) -Code 'RESTART_FAILED'
-        } elseif ($job.action -eq $settings.channel -and $job.action -in 'windows-update','winget') {
-            $executorLock = Lock-Executor
-            $entry.mutationStarted = $true
-            Save-Journal $entry
-            $excludedList = $(if ($job.PSObject.Properties['excluded']) { $job.excluded })
-            if ($job.action -eq 'windows-update') {
-                $entry.result = Invoke-WindowsUpdates -Packages ([string[]]@($job.packages)) -Excluded $excludedList
-            } elseif ($settings.PSObject.Properties['wingetSystem'] -and $settings.wingetSystem) {
-                $entry.result = Update-SystemWinGetPackages -Packages ([string[]]@($job.packages)) -Excluded $excludedList
-            } else {
-                $entry.result = Update-WinGetPackages -Packages ([string[]]@($job.packages)) -Excluded $excludedList
-            }
-        } else { $entry.result = New-Result 'failed' 'This agent channel does not support the action.' -Code 'LOCAL_POLICY_DENIED' }
-    } catch {
-        Write-RunnerFailure $_
-        if ($entry.mutationStarted) {
-            $entry.result = New-Result 'unknown' ('The installation outcome could not be determined: ' + $_.Exception.Message) -Code 'OUTCOME_UNKNOWN'
-        } else {
-            $entry.result = New-Result 'failed' $_.Exception.Message -Code 'LOCAL_OPERATION_FAILED'
-        }
-    } finally { if ($executorLock) { $executorLock.Dispose() } }
-    $entry.phase = 'result'
-    Save-Journal $entry
-    $null = Publish-Result $entry
+    $null = Invoke-GoJob $job
 } catch {
     Write-RunnerFailure $_
     throw

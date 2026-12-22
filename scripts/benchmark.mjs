@@ -1,9 +1,10 @@
 import {DatabaseSync} from 'node:sqlite';
+import {prepareDatabase} from '../database.mjs';
 import {readFileSync} from 'node:fs';
 import {scheduler} from '../schedule.mjs';
 for(const size of [500,1000]){
  const db=new DatabaseSync(':memory:');
- db.exec(readFileSync(new URL('../drizzle/0000_workspace.sql',import.meta.url),'utf8'));
+ prepareDatabase(db);
  const hosts=Array.from({length:size},(_,i)=>({id:String(i),name:'host-'+i,os:'Linux',group:'DB',env:'Test',site:'QA',team:'Ops'}));
  db.prepare('INSERT INTO rollout_workspace VALUES(1,1,?)').run(JSON.stringify({hosts}));
  const s=scheduler(db);

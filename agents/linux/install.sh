@@ -3,7 +3,6 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 
-local_update=false
 profile=inventory
 allow_bulk=false
 allow_reboot=false
@@ -11,8 +10,6 @@ allow_http=false
 cert='' key='' ca=''
 while [[ ${1:-} == --* ]]; do
     case "$1" in
-      --with-trivy|--without-trivy) shift ;; # Legacy options; scanner runs on the server.
-      --update) local_update=true; shift ;;
       --allow-patch-all) allow_bulk=true; shift ;;
       --allow-reboot) allow_reboot=true; shift ;;
       --profile) profile=${2:-}; case "$profile" in inventory|managed|restricted) ;; *) exit 2 ;; esac; shift 2 ;;
@@ -23,12 +20,12 @@ while [[ ${1:-} == --* ]]; do
       *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
-if [[ $EUID -ne 0 ]] || { ! $local_update && [[ $# -ne 1 ]]; } || { $local_update && [[ $# -ne 0 ]]; }; then
-    echo 'Usage: sudo bash install.sh [--cert CERT --key KEY [--ca CA]] [--profile inventory|managed|restricted] [--allow-patch-all] [--allow-reboot] SERVER_URL | sudo bash install.sh --update' >&2
+if [[ $EUID -ne 0 || $# -ne 1 ]]; then
+    echo 'Usage: sudo bash install.sh [--cert CERT --key KEY [--ca CA]] [--profile inventory|managed|restricted] [--allow-patch-all] [--allow-reboot] SERVER_URL' >&2
     exit 2
 fi
-if { $allow_bulk || $allow_reboot; } && { $local_update || [[ $profile == inventory ]]; }; then
-    echo 'Bulk patching/restart require a fresh Managed or Restricted local enrollment; upgrades preserve policy.' >&2
+if { $allow_bulk || $allow_reboot; } && [[ $profile == inventory ]]; then
+    echo 'Bulk patching and restart require a Managed or Restricted local enrollment.' >&2
     exit 2
 fi
 init=systemd
@@ -42,12 +39,6 @@ if ! command -v python3 >/dev/null || ! command -v flock >/dev/null ||
    ! command -v useradd >/dev/null || ! command -v userdel >/dev/null || ! command -v getent >/dev/null; then
     echo 'Python 3, flock, getent and shadow user management tools are required.' >&2
     exit 2
-fi
-
-if [[ $init == systemd ]] && { systemctl is-enabled --quiet patchmon-rollout.timer 2>/dev/null ||
-   systemctl is-active --quiet patchmon-rollout.timer 2>/dev/null; }; then
-    echo 'After running jobs finish, disable the legacy patchmon-rollout.timer before continuing.' >&2
-    exit 1
 fi
 
 agent_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -73,8 +64,6 @@ lock_state() {
 }
 install_local_go() {
     # Only from an independently verified, local package; no executable fetch.
-    [[ ! -e /var/lib/patchplan-home-agent/pending.json && ! -e /var/lib/patchplan-home-agent/go-migration.pending ]] ||
-        { echo 'Resolve pending maintenance/migration before manual update.' >&2; exit 1; }
     [[ ! -L /usr/local/lib/patchplan-home-agent-go ]] || { echo 'Unexpected runtime symlink.' >&2; exit 1; }
     install -d -m 0755 /usr/local/lib/patchplan-home-agent-go
     staged=$(mktemp /usr/local/lib/patchplan-home-agent-go/.local-update-XXXXXX)
@@ -97,14 +86,6 @@ install_local_go() {
     echo 'Local Go runtime installed. Finish setup and verify Guard before activation.'
 }
 
-
-if $local_update; then
-    [[ -s /etc/patchplan-home-agent/runner.json && ! -e /var/lib/patchplan-home-agent/pending.json ]] ||
-        { echo 'An existing installation with no pending maintenance is required.' >&2; exit 1; }
-    $local_go || { echo 'Verified Go release required.' >&2; exit 1; }
-    echo 'In-place agent upgrades are not supported. Use the documented local maintenance procedure.' >&2
-    exit 2
-fi
 
 for p in /etc/patchplan-home-agent /var/lib/patchplan-home-agent /usr/local/lib/patchplan-home-agent-go; do
     [[ ! -e $p && ! -L $p ]] || { echo "Existing deployment: $p. Stop." >&2; exit 1; }

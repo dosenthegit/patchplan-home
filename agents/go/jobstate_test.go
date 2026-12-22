@@ -587,30 +587,121 @@ func TestInterruptedUpgradeMarkerBlocksClaims(t *testing.T) {
 	}
 }
 
-func TestRejectedArchiveIsBounded(t *testing.T) {
+func rejectedFixture(t *testing.T, dir, name, id, state string, size int, age time.Duration) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"journal": journal{Schema: journalSchema, ID: id, Phase: "result", Result: result{State: state, Message: "m", PackageOutput: strings.Repeat("x", size)}}, "status": 409, "rejectedAt": 1, "reason": "r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return archiveFixture(t, dir, name, string(b), age)
+}
+
+func archiveFixture(t *testing.T, dir, name, text string, age time.Duration) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// F3: number and total size are bounded; evidence that needs a local decision is not removed.
+func TestArchivesAreBounded(t *testing.T) {
+	const other = "87654321-4321-4321-4321-210987654321"
+	count := func(dir string) (n int, size int64) {
+		files, _ := filepath.Glob(filepath.Join(dir, "*"))
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil && filepath.Base(f) != "hold.json" {
+				n, size = n+1, size+st.Size()
+			}
+		}
+		return
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	// Number. The text "state":"unknown" inside a message does not protect a file, and unusual
+	// JSON spacing does not hide an unknown outcome.
 	dir := t.TempDir()
-	put := func(name, state string, age time.Duration) {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(`{"result":{"state":"`+state+`"}}`), 0600); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-age)
-		if err := os.Chtimes(p, at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("rejected-unknown.json", "unknown", 1000*time.Hour)
+	_ = ensureHold(dir, holdOutcomeUnknown, testID, "")
+	open := rejectedFixture(t, dir, "rejected-open.json", testID, "unknown", 0, 1000*time.Hour)
+	spaced := rejectedFixture(t, dir, "rejected-spaced.json", testID, "unknown", 0, 999*time.Hour)
+	b, _ := os.ReadFile(spaced)
+	var pretty bytes.Buffer
+	_ = json.Indent(&pretty, b, "", "  ")
+	archiveFixture(t, dir, "rejected-spaced.json", pretty.String(), 999*time.Hour)
+	quoted := rejectedFixture(t, dir, "rejected-quoted.json", other, "action", 0, 998*time.Hour)
+	b, _ = os.ReadFile(quoted)
+	archiveFixture(t, dir, "rejected-quoted.json", strings.Replace(string(b), `"message":"m"`, `"message":"\"state\":\"unknown\""`, 1), 998*time.Hour)
+	corrupt := archiveFixture(t, dir, "rejected-corrupt.json", `{"state":`, 997*time.Hour)
 	for i := 0; i < 60; i++ {
-		put(fmt.Sprintf("rejected-%02d.json", i), "action", time.Duration(i)*time.Hour)
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "action", 0, time.Duration(i)*time.Hour)
 	}
-	pruneRejected(dir, 50)
-	left, _ := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
-	if len(left) != 51 {
-		t.Fatalf("kept %d files", len(left))
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 53 || !exists(open) || !exists(spaced) || !exists(corrupt) || exists(quoted) ||
+		!exists(filepath.Join(dir, "rejected-49.json")) || exists(filepath.Join(dir, "rejected-50.json")) {
+		t.Fatalf("number limit: kept %d", n)
 	}
-	for _, name := range []string{"rejected-unknown.json", "rejected-00.json", "rejected-49.json"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("removed %s", name)
+
+	// Once the hold is released locally, the outcome is decided and counts like the others.
+	if err := os.Remove(filepath.Join(dir, "hold.json")); err != nil {
+		t.Fatal(err)
+	}
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 51 || exists(open) || exists(spaced) || !exists(corrupt) {
+		t.Fatalf("released hold: kept %d", n)
+	}
+
+	// Total size: the newest result is always kept, even if it alone is over the limit.
+	dir = t.TempDir()
+	for i := 0; i < 20; i++ {
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "failed", 100_000, time.Duration(i)*time.Hour)
+	}
+	pruneArchives(dir, 50, 1_000_000)
+	if n, size := count(dir); n != 9 || size > 1_000_000 {
+		t.Fatalf("size limit: %d files, %d bytes", n, size)
+	}
+	pruneArchives(dir, 50, 10)
+	if n, _ := count(dir); n != 1 || !exists(filepath.Join(dir, "rejected-00.json")) {
+		t.Fatalf("newest result removed: %d", n)
+	}
+
+	// 500 rounds of an unknown outcome or an unreadable journal, each released locally.
+	dir = t.TempDir()
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("12345678-1234-1234-1234-%012d", i)
+		_ = ensureHold(dir, holdOutcomeUnknown, id, "")
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%s-1.json", id), id, "unknown", 10, time.Duration(1000-i)*time.Hour)
+		archiveFixture(t, dir, fmt.Sprintf("pending.json.invalid-%d", i), "{", time.Duration(1000-i)*time.Hour)
+		pruneArchives(dir, 50, 1<<30)
+		if !exists(filepath.Join(dir, fmt.Sprintf("rejected-%s-1.json", id))) || !exists(filepath.Join(dir, fmt.Sprintf("pending.json.invalid-%d", i))) {
+			t.Fatal("evidence of an active hold removed")
 		}
+		if err := os.Remove(filepath.Join(dir, "hold.json")); err != nil {
+			t.Fatal(err)
+		}
+		pruneArchives(dir, 50, 1<<30)
+		if n, _ := count(dir); n > 100 {
+			t.Fatalf("repeated local recovery: %d files after %d rounds", n, i+1)
+		}
+	}
+
+	// A removal that fails (full or read-only disk) changes nothing else and is tried again.
+	dir = t.TempDir()
+	for i := 0; i < 60; i++ {
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "noop", 0, time.Duration(i)*time.Hour)
+	}
+	removeFile = func(string) error { return errors.New("disk error") }
+	pruneArchives(dir, 50, 1<<30)
+	removeFile = os.Remove
+	if n, _ := count(dir); n != 60 {
+		t.Fatalf("failed removal: %d", n)
+	}
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 50 {
+		t.Fatalf("second attempt: %d", n)
 	}
 }

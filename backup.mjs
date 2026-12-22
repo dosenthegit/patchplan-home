@@ -1,5 +1,6 @@
 import {DatabaseSync,backup} from 'node:sqlite';
 import {join} from 'node:path';
+import {databaseState} from './database.mjs';
 import {mkdirSync,renameSync,rmSync,readdirSync,existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 
@@ -9,6 +10,7 @@ function verify(file){
   try {
     if(copy.prepare('PRAGMA integrity_check').get().integrity_check!=='ok'||copy.prepare('PRAGMA foreign_key_check').get())
       throw Error('SQLite integrity check failed');
+    if(databaseState(copy)!=='current')throw Error('Snapshot has another database schema; restore it with the release that created it');
     copy.prepare('SELECT payload FROM rollout_workspace LIMIT 1').get();
     copy.prepare('SELECT id FROM schedule_plan LIMIT 1').get();
   }finally{copy.close();}
@@ -65,12 +67,8 @@ export async function restore(root,name,{tokens,live=join(root,'patchplan-home.s
       UPDATE schedule_result SET state='cancelled',finished=unixepoch()*1000,reservation=NULL WHERE state='waiting';
       UPDATE schedule_result SET state='unknown',finished=unixepoch()*1000,reservation=NULL WHERE state='running';
       UPDATE report_definition SET enabled=0,next_due=NULL;
-      UPDATE schedule_runner SET update_requested=NULL;
       DELETE FROM agent_enrollment;
       ${tokens==='revoke'?'UPDATE schedule_runner SET token_hash=randomblob(32),last_seen=NULL;':''}
-      CREATE TABLE IF NOT EXISTS security_audit (
-        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, role TEXT NOT NULL,
-        method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL, subject TEXT NOT NULL DEFAULT '');
       COMMIT;`);
     if(current){
       const replace=db.prepare('UPDATE schedule_runner SET token_hash=randomblob(32),last_seen=NULL WHERE host=? AND channel=?');
@@ -98,7 +96,7 @@ if(import.meta.main){
     console.error('Usage: node backup.mjs <snapshot> --tokens=revoke|keep\n  revoke: every agent enrolls again (recommended after a compromise)\n  keep:   snapshot tokens that are still valid in the current database stay valid; tokens revoked or changed since the snapshot are replaced');
     process.exit(2);
   }
-  const target=await restore(process.env.PATCHPLAN_DATA_DIR||process.env.PATCHMON_DATA_DIR||'/data',name,{tokens:mode});
+  const target=await restore(process.env.PATCHPLAN_DATA_DIR||'/data',name,{tokens:mode});
   console.log(target);
   if(mode==='keep'){
     const db=new DatabaseSync(target,{readOnly:true});

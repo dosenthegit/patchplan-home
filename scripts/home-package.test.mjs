@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {prepareDatabase} from '../database.mjs';
 import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
@@ -10,7 +11,7 @@ import {catalog} from '../home-packages.mjs';
 import {security,securityMode} from '../home-access.mjs';
 test('Home rejects external roles and other modes',()=>{
  assert.throws(()=>securityMode('enterprise'));
- const db=new DatabaseSync(':memory:');
+ const db=prepareDatabase(new DatabaseSync(':memory:'));
  const access=security(db,{});
  for(const role of ['viewer','operator','signing',undefined])assert.throws(()=>access.authorize({role,id:'a'}));
  access.authorize({role:'admin',id:'a'});

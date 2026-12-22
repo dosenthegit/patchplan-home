@@ -1,6 +1,7 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,8 @@ type fake struct {
 	active                    bool
 	executeResult             *Result
 	executeError              error
+	restartRefused            *Result
+	restartError              error
 	during                    func(context.Context) // K-04: runs inside Execute (long installation)
 }
 
@@ -55,8 +58,14 @@ func (f *fake) Execute(ctx context.Context, _ Offer) (Result, error) {
 }
 
 func (f *fake) BootID(context.Context) (string, error) { return f.boot, nil }
-func (f *fake) RequestRestart(context.Context) error   { f.reboots++; return nil }
-func (f *fake) ExecutorActive() (bool, string)         { return f.active, "stub" }
+func (f *fake) RequestRestart(_ context.Context, o Offer) (*Result, error) {
+	f.reboots++
+	if o.Action != "reboot" {
+		return nil, errors.New("restart requested for another job")
+	}
+	return f.restartRefused, f.restartError
+}
+func (f *fake) ExecutorActive() (bool, string) { return f.active, "stub" }
 
 const testID = "12345678-1234-1234-1234-123456789012"
 
@@ -120,14 +129,93 @@ func TestInterruptedInstallIsUnknownWithHoldAndNeverRepeated(t *testing.T) {
 	}
 }
 
-func TestLegacyExecutingJournalCountsAsPossibleMutation(t *testing.T) {
+// Only the current journal format exists. Another one is preserved with a hold, never interpreted.
+func TestOtherJournalFormatIsQuarantined(t *testing.T) {
 	e, f, offer := fixture(t, "windows-update")
 	raw, _ := json.Marshal(map[string]any{"offer": offer, "phase": "executing", "result": map[string]any{"id": "", "state": "", "message": ""}})
 	if err := os.WriteFile(e.Journal, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Run(context.Background(), nil); err != nil || f.reports[0].State != "unknown" || holdCode(t, e) != HoldOutcomeUnknown {
-		t.Fatalf("legacy: %v %+v", err, f.reports)
+	if err := e.Run(context.Background(), nil); !errors.Is(err, ErrHeld) || len(f.reports) != 0 || holdCode(t, e) != HoldJournalQuarantined {
+		t.Fatalf("other format: %v %+v", err, f.reports)
+	}
+}
+
+// One engine for restarts: whatever happens around the request, Windows is asked at most once.
+func TestRestartIsRequestedAtMostOnce(t *testing.T) {
+	denied := &Result{State: "action", Code: "REBOOT_NOT_ALLOWED", Message: "Local maintenance denied: REBOOT_NOT_ALLOWED"}
+	refused := &Result{State: "failed", Code: "RESTART_FAILED", Message: "shutdown.exe returned code 5"}
+	for _, c := range []struct {
+		name    string
+		refused *Result
+		err     error
+		newBoot bool
+		wait    time.Duration
+		state   string
+		code    string
+	}{
+		{name: "allowed", newBoot: true, state: "verified"},
+		{name: "denied by local policy or Guard", refused: denied, state: "action", code: "REBOOT_NOT_ALLOWED"},
+		{name: "refused by Windows", refused: refused, state: "failed", code: "RESTART_FAILED"},
+		{name: "invalid adapter answer", refused: &Result{State: "installed", Message: "x"}, state: "failed", code: "RESTART_FAILED"},
+		{name: "answer lost, host restarted", err: errors.New("worker ended"), newBoot: true, state: "verified"},
+		{name: "answer lost, no restart", err: errors.New("worker ended"), wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
+		{name: "accepted but not performed", wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
+	} {
+		e, f, offer := fixture(t, "reboot")
+		clock := e.Now()
+		e.Now = func() time.Time { return clock }
+		f.restartRefused, f.restartError = c.refused, c.err
+		f.reportErrors = []error{errors.New("lost"), errors.New("lost"), errors.New("lost")} // first delivery fails
+		if err := e.Run(context.Background(), offer); err != nil && !errors.Is(err, ErrUndelivered) {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		// Repeated contacts before the outcome is known: observed, neither repeated nor replaced.
+		for i := 0; i < 3 && c.refused == nil; i++ {
+			clock = clock.Add(time.Minute)
+			if err := e.Run(context.Background(), offer); err != nil || len(f.reports) != 0 {
+				t.Fatalf("%s: early result %v %+v", c.name, err, f.reports)
+			}
+		}
+		if c.newBoot {
+			f.boot = "bootid=8;tick=500"
+		}
+		clock = clock.Add(c.wait)
+		for i := 0; i < 3; i++ {
+			if err := e.Run(context.Background(), nil); err != nil && !errors.Is(err, ErrUndelivered) {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+		}
+		last := f.reports[len(f.reports)-1]
+		if f.reboots != 1 || f.claims != 1 || last.State != c.state || last.Code != c.code || holdCode(t, e) != "" {
+			t.Fatalf("%s: restarts %d, claims %d, result %+v, hold %q", c.name, f.reboots, f.claims, last, holdCode(t, e))
+		}
+		if _, err := os.Stat(e.Journal); !os.IsNotExist(err) {
+			t.Fatalf("%s: journal left open", c.name)
+		}
+	}
+
+	// Power loss after the journal was written, before or after the request: never requested again.
+	e, f, offer := fixture(t, "reboot")
+	if err := save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: "reboot", Boot: f.boot, Started: e.Now().UnixMilli(), MutationStarted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, e.Now()); code != 3 || out["reason"] != "restart requested" {
+		t.Fatalf("maintenance during a restart: %d %v", code, out)
+	}
+	if code, _ := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, e.Now().Add(3*time.Minute)); code != 0 {
+		t.Fatalf("maintenance after the restart window: %d", code)
+	}
+	f.boot = "bootid=8;tick=5"
+	if err := e.Run(context.Background(), offer); err != nil || f.reboots != 0 || f.claims != 0 || f.reports[0].State != "verified" {
+		t.Fatalf("restart after power loss: %v, restarts %d, %+v", err, f.reboots, f.reports)
+	}
+
+	// An installation is running: no restart is requested.
+	e, f, offer = fixture(t, "reboot")
+	f.active = true
+	if err := e.Run(context.Background(), offer); err != nil || f.reboots != 0 || f.reports[0].Code != "PACKAGE_MANAGER_BUSY" {
+		t.Fatalf("restart during an installation: %v %d %+v", err, f.reboots, f.reports)
 	}
 }
 
@@ -367,30 +455,121 @@ func TestLongRunningInstallIsNeverCancelledByDeadline(t *testing.T) {
 	}
 }
 
-func TestRejectedArchiveIsBounded(t *testing.T) {
+func rejectedFixture(t *testing.T, dir, name, id, state string, size int, age time.Duration) string {
+	t.Helper()
+	b, err := json.Marshal(entry{Schema: journalSchema, Phase: "result", Offer: Offer{ID: id}, Result: Result{ID: id, State: state, Message: "m", PackageOutput: strings.Repeat("x", size)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return archiveFixture(t, dir, name, string(b), age)
+}
+
+func archiveFixture(t *testing.T, dir, name, text string, age time.Duration) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(p, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// F3: number and total size are bounded; evidence that needs a local decision is not removed.
+func TestArchivesAreBounded(t *testing.T) {
+	const other = "87654321-4321-4321-4321-210987654321"
+	count := func(dir string) (n int, size int64) {
+		files, _ := filepath.Glob(filepath.Join(dir, "*"))
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil && filepath.Base(f) != "hold.json" {
+				n, size = n+1, size+st.Size()
+			}
+		}
+		return
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	// Number. The text "state":"unknown" inside a message does not protect a file, and unusual
+	// JSON spacing does not hide an unknown outcome.
 	dir := t.TempDir()
-	put := func(name, state string, age time.Duration) {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(`{"result":{"state":"`+state+`"}}`), 0600); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-age)
-		if err := os.Chtimes(p, at, at); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put("rejected-unknown.json", "unknown", 1000*time.Hour)
+	_ = EnsureHold(dir, HoldOutcomeUnknown, testID, "", time.Now())
+	open := rejectedFixture(t, dir, "rejected-open.json", testID, "unknown", 0, 1000*time.Hour)
+	spaced := rejectedFixture(t, dir, "rejected-spaced.json", testID, "unknown", 0, 999*time.Hour)
+	b, _ := os.ReadFile(spaced)
+	var pretty bytes.Buffer
+	_ = json.Indent(&pretty, b, "", "  ")
+	archiveFixture(t, dir, "rejected-spaced.json", pretty.String(), 999*time.Hour)
+	quoted := rejectedFixture(t, dir, "rejected-quoted.json", other, "action", 0, 998*time.Hour)
+	b, _ = os.ReadFile(quoted)
+	archiveFixture(t, dir, "rejected-quoted.json", strings.Replace(string(b), `"message":"m"`, `"message":"\"state\":\"unknown\""`, 1), 998*time.Hour)
+	corrupt := archiveFixture(t, dir, "rejected-corrupt.json", `{"state":`, 997*time.Hour)
 	for i := 0; i < 60; i++ {
-		put(fmt.Sprintf("rejected-%02d.json", i), "action", time.Duration(i)*time.Hour)
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "action", 0, time.Duration(i)*time.Hour)
 	}
-	pruneRejected(dir, 50)
-	left, _ := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
-	if len(left) != 51 {
-		t.Fatalf("kept %d files", len(left))
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 53 || !exists(open) || !exists(spaced) || !exists(corrupt) || exists(quoted) ||
+		!exists(filepath.Join(dir, "rejected-49.json")) || exists(filepath.Join(dir, "rejected-50.json")) {
+		t.Fatalf("number limit: kept %d", n)
 	}
-	for _, name := range []string{"rejected-unknown.json", "rejected-00.json", "rejected-49.json"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-			t.Fatalf("removed %s", name)
+
+	// Once the hold is released locally, the outcome is decided and counts like the others.
+	if err := os.Remove(filepath.Join(dir, "hold.json")); err != nil {
+		t.Fatal(err)
+	}
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 51 || exists(open) || exists(spaced) || !exists(corrupt) {
+		t.Fatalf("released hold: kept %d", n)
+	}
+
+	// Total size: the newest result is always kept, even if it alone is over the limit.
+	dir = t.TempDir()
+	for i := 0; i < 20; i++ {
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "failed", 100_000, time.Duration(i)*time.Hour)
+	}
+	pruneArchives(dir, 50, 1_000_000)
+	if n, size := count(dir); n != 9 || size > 1_000_000 {
+		t.Fatalf("size limit: %d files, %d bytes", n, size)
+	}
+	pruneArchives(dir, 50, 10)
+	if n, _ := count(dir); n != 1 || !exists(filepath.Join(dir, "rejected-00.json")) {
+		t.Fatalf("newest result removed: %d", n)
+	}
+
+	// 500 rounds of an unknown outcome or an unreadable journal, each released locally.
+	dir = t.TempDir()
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("12345678-1234-1234-1234-%012d", i)
+		_ = EnsureHold(dir, HoldOutcomeUnknown, id, "", time.Now())
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%s-1.json", id), id, "unknown", 10, time.Duration(1000-i)*time.Hour)
+		archiveFixture(t, dir, fmt.Sprintf("quarantine-%d.json", i), "{", time.Duration(1000-i)*time.Hour)
+		pruneArchives(dir, 50, 1<<30)
+		if !exists(filepath.Join(dir, fmt.Sprintf("rejected-%s-1.json", id))) || !exists(filepath.Join(dir, fmt.Sprintf("quarantine-%d.json", i))) {
+			t.Fatal("evidence of an active hold removed")
 		}
+		if err := os.Remove(filepath.Join(dir, "hold.json")); err != nil {
+			t.Fatal(err)
+		}
+		pruneArchives(dir, 50, 1<<30)
+		if n, _ := count(dir); n > 100 {
+			t.Fatalf("repeated local recovery: %d files after %d rounds", n, i+1)
+		}
+	}
+
+	// A removal that fails (full or read-only disk) changes nothing else and is tried again.
+	dir = t.TempDir()
+	for i := 0; i < 60; i++ {
+		rejectedFixture(t, dir, fmt.Sprintf("rejected-%02d.json", i), other, "noop", 0, time.Duration(i)*time.Hour)
+	}
+	removeFile = func(string) error { return errors.New("disk error") }
+	pruneArchives(dir, 50, 1<<30)
+	removeFile = os.Remove
+	if n, _ := count(dir); n != 60 {
+		t.Fatalf("failed removal: %d", n)
+	}
+	pruneArchives(dir, 50, 1<<30)
+	if n, _ := count(dir); n != 50 {
+		t.Fatalf("second attempt: %d", n)
 	}
 }

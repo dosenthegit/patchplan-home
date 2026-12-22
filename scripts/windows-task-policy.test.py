@@ -30,8 +30,7 @@ def main():
             assert 'New-HomeTaskSettings' in source or 'New-HomeDisabledTask' in source, name
         for forbidden in ('Stop-ScheduledTask', 'taskkill', 'Stop-Process', 'TerminateProcess'):
             assert forbidden not in source, (name, forbidden)                                         # nothing stops a running task
-    # Existing tasks (created with a 12-hour limit before 3.3.0) are normalized on every path that touches them.
-    assert re.search(r"Set-ScheduledTask -TaskName \$taskName -TaskPath '\\' -Action \$action \| Out-Null\n\s+Set-HomeTaskSettings \$taskName", ps['agents/windows/Install-Runner.ps1'])
+    # Existing tasks are normalized on every path that touches them.
     assert 'Set-HomeTaskSettings $task' in ps['packaging/Setup.ps1']
     assert 'Set-HomeTaskSettings $task' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Repair')
     assert "Set-HomeTaskSettings ('Patchplan Home Agent - '+$c.name)" in ps['packaging/Upgrade-Windows.ps1']
@@ -59,11 +58,15 @@ def main():
     assert '--maintenance-check' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Rollback')
     # The agent: WinGet upgrades and the executor wait without a timeout; only read-only helpers have one.
     runner = ps['agents/windows/Runner.ps1']
-    assert "$timeout = if ($FullOutput -or $Arguments[0] -eq 'export') { 35000 } else { -1 }" in runner
+    # Restart: one engine, one Guard admission per job, no second journal in PowerShell.
+    assert runner.count("Get-MaintenanceDenial $request") == 2 and "Get-GuardDenial 'admit'" in body(runner, 'Get-MaintenanceDenial') and runner.count("'admit'") == 3
+    for gone in ('Save-Journal', 'Publish-Result', "'pending.json'", 'Test-NewBoot'):
+        assert gone not in runner, gone
+    assert runner.count('shutdown.exe') == 2 and 'shutdown.exe' in body(runner, 'Request-WindowsRestart') and runner.count('Request-WindowsRestart') == 2
     go = (ROOT / 'agents/windows/go/runner_windows.go').read_text()
     assert re.search(r'if operation != "execute" \{\s*var cancel context.CancelFunc\s*ctx, cancel = context.WithTimeout', go)
-    print('PASS (static): Windows tasks have no execution limit and IgnoreNew; old tasks are normalized on install, upgrade, '
-          'resume and repair; nothing stops or kills a running task; execute and WinGet upgrades have no timeout')
+    print('PASS (static): Windows tasks have no execution limit and IgnoreNew; old tasks are normalized on upgrade, '
+          'resume and repair; nothing stops or kills a running task; the execute step has no timeout; one job engine and one Guard admission per job')
 
 
 if __name__ == '__main__':

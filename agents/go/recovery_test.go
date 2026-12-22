@@ -17,7 +17,7 @@ func TestHomeJournalRecovery(t *testing.T) {
 			id := "12345678-1234-1234-1234-123456789012"
 			dir := t.TempDir()
 			path := filepath.Join(dir, "pending.json")
-			e := journal{ID: id, Phase: phase, Job: &job{ID: id, Action: "linux"}, Started: time.Now().Unix() - 700}
+			e := journal{Schema: journalSchema, MutationStarted: phase != "result", ID: id, Phase: phase, Job: &job{ID: id, Action: "linux"}, Started: time.Now().Unix() - 700}
 			expected := "unknown"
 			if phase == "result" {
 				expected = "action"

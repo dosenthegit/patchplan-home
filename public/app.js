@@ -425,7 +425,7 @@ async function agentPermissions(host){
   if(contactError){el.textContent='Unable to refresh permissions. No cached permissions displayed.';return}
   const runners=agentContacts?.get(host.id)||[];
   const state=v=>v===true?tag('Allowed','blue'):v===false?tag('Blocked','neutral'):'—';
-  const lines=[['patch','Targeted patch'],['bulk','Update all'],['reboot','Restart'],['remove','Remove agent'],['update','Agent update']];
+  const lines=[['patch','Targeted patch'],['bulk','Update all'],['reboot','Restart']];
   el.innerHTML='<p>Patchplan role · <b>'+esc(securityInfo?.role||'Unknown')+'</b> · '+esc(securityInfo?.mode)+' · '+fmt(contactCheckedAt)+'</p>'+
     (runners.length?runners.map(r=>{
       if(r.uninstalled_at)return '<h3>'+esc(channelName[r.channel])+' '+tag('Uninstalled')+'</h3><p>Local removal reported '+fmt(r.uninstalled_at)+'. No active credential.</p>';
@@ -436,12 +436,12 @@ async function agentPermissions(host){
       if(!v)return title+detail+'<p>Local permissions unknown. Wait for a new report from a compatible agent.</p>';
       const row=(k,label)=>{
         const na=r.channel==='winget'&&k==='reboot';
-        const access=k==='remove'||k==='update'?false:p.canSchedule;
+        const access=p.canSchedule;
         const changed=p.differences.includes(k);
         return '<tr><td>'+label+(changed?' '+tag('Differs','amber'):'')+'</td><td>'+(na?'—':state(access))+'</td><td>'+(na?'—':state(v[k]))+'</td><td>'+(na?'—':state(p.expected?.[k]))+'</td></tr>';
       };
       return title+detail+'<p>Reported account · <b>'+esc(v.account)+'</b>'+(p.differences.includes('account')?' · Expected '+esc(p.expected.account):'')+
-        ' · TUF '+(v.tuf?'reported ready':'not ready')+(p.tufRequired?' (required)':'')+(p.differences.includes('tuf')?' · Expected '+(p.expected.tuf?'ready':'off'):'')+'</p>'+
+        '</p>'+
         '<div class="table-wrap"><table class="permissions-table"><thead><tr><th>Action</th><th>Your role</th><th>Agent policy</th><th>Expected</th></tr></thead><tbody>'+lines.map(x=>row(...x)).join('')+'</tbody></table></div>';
     }).join(''):'<p>No agent registered.</p>')+
     '<p>Your role shows request access for this host. Agent policy shows local switches. Release trust, maintenance windows and OS permissions can still prevent execution.</p><p>Fresh reported denials block scheduling, but positive reports never authorize jobs. Self-reported over HTTPS; not attestation of code or OS rights. Reopen to refresh.</p>';
@@ -457,8 +457,7 @@ function agentRow(host) {
     const labels={current:'Component matches target',available:'Component update available',required:'Component update required',newer:'Newer component than target',unknown:'Version unknown'};
     const updateStatus=runner && runner.agent_version ? (labels[runner.versionStatus]||'Version unknown')+
       (runner.versionStatus==='available'?' ('+runner.target+')':'')+' · Guard '+(runner.guard_version?runner.guard_version+' · '+labels[runner.guardStatus]:'unreported')+
-      ' · API '+(runner.agent_api||'1 (legacy)')+(runner.update_available?' · Upgrade locally':'')+
-      (runner.deployment==='inventory-only'?' · Inventory only: maintenance jobs need agent '+(runner.target||'3.2.0')+'. Upgrade locally.':'') : '';
+      ' · API '+(runner.agent_api||'unreported')+(runner.update_available?' · Upgrade locally':'') : '';
     return '<div class="agent-channel"><b>'+esc(channelName[channel])+'</b>'+
       '<div class="agent-channel-status">'+tag(status.status)+'<div class="agent-channel-details">'+
       (runner?.uninstalled_at ? '<small>Removal reported '+fmt(runner.uninstalled_at)+'</small>' : runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+
@@ -1132,7 +1131,7 @@ function agentMaintenanceGuide(channel='linux'){
   const block=(title,desc,cmd)=>'<section class="agent-operation"><h3>'+title+'</h3><p>'+desc+'</p><pre class="runner-token">'+esc(cmd)+'</pre></section>';
   readOnlyDialog('Local maintenance','Run on the host as '+(linux?'root':'administrator in elevated 64-bit PowerShell')+'.',
     agentGuideTabs('agent-maintenance',channel)+
-    block('Interactive menu','Available from agent package 3.2.2. Older installations use the individual commands below.'+(linux?'':' Use an elevated interactive 64-bit Windows PowerShell console (powershell.exe) or PowerShell 7 (pwsh.exe). Windows PowerShell ISE is not supported by the interactive menu.'),menu)+
+    block('Interactive menu','Opens the same local commands as below.'+(linux?'':' Use an elevated interactive 64-bit Windows PowerShell console (powershell.exe) or PowerShell 7 (pwsh.exe). Windows PowerShell ISE is not supported by the interactive menu.'),menu)+
     block('Status and diagnosis','Inspect local release, credential-independent maintenance checks and holds.',command(linux?'status':'Status'))+
     block('Repair','Offline: verify and restore the existing deployment without changing permissions.',command(linux?'repair':'Repair'))+
     block('Upgrade','Verify a signed package against the local trust store and confirm locally. '+(linux?'':'Updates both installed Windows channels because they share the Guard.'),command(linux?'upgrade':'Upgrade',linux?'--download':'-Download'))+

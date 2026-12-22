@@ -66,7 +66,6 @@ finish_setup() {
 }
 
 recover_interrupted() {
- # Works on a host whose first migration to 3.3.0 was interrupted before patchplan-home-maint existed.
  if interrupted; then python3 -I "$package_dir/upgrade-linux.py" --recover; fi
 }
 

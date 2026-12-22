@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {prepareDatabase} from '../database.mjs';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {reports} from '../reports.mjs';
@@ -10,7 +11,7 @@ import {reports} from '../reports.mjs';
 function fixture(t,settings={},requireTls=false){
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  db.exec(readFileSync(new URL('../drizzle/0000_workspace.sql',import.meta.url),'utf8'));
+  prepareDatabase(db);
   scheduler(db,Date.now);
   const env={PATCHPLAN_SMTP_HOST:'127.0.0.1',PATCHPLAN_SMTP_FROM:'alerts@example.com',...settings};
   return reports(db,()=>[],env,Date.now,{requireTls});

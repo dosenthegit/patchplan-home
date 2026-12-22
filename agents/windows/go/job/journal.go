@@ -24,7 +24,7 @@ func load(path string) (*entry, error) {
 }
 
 func validEntry(e entry) bool {
-	if e.Schema != 0 && e.Schema != journalSchema || !idPattern.MatchString(e.Offer.ID) {
+	if e.Schema != journalSchema || !idPattern.MatchString(e.Offer.ID) {
 		return false
 	}
 	switch e.Phase {
@@ -65,3 +65,6 @@ var errInvalidJournal = errors.New("invalid Windows job journal")
 // executorStartWait covers the gap between launching the PowerShell execute worker and the
 // moment it holds executor.lock.
 var executorStartWait = 90 * time.Second
+
+// restartWait is the time in which a requested restart is expected to take the host down.
+var restartWait = 2 * time.Minute

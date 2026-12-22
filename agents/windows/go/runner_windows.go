@@ -135,15 +135,10 @@ func (w worker) BootID(ctx context.Context) (string, error) {
 	return boot, err
 }
 
-func (w worker) RequestRestart(ctx context.Context) error {
-	var requested bool
-	if err := w.call(ctx, "reboot", nil, &requested); err != nil {
-		return err
-	}
-	if !requested {
-		return errors.New("Windows rejected the restart request")
-	}
-	return nil
+func (w worker) RequestRestart(ctx context.Context, offer job.Offer) (*job.Result, error) {
+	var refused *job.Result // null: Windows accepted the request
+	err := w.call(ctx, "reboot", offer, &refused)
+	return refused, err
 }
 
 // Exit codes of --run-job, so Runner.ps1 can continue with inventory instead of failing.

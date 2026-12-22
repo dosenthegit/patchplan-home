@@ -10,14 +10,6 @@ const vulnerabilityStatuses = ['affected','fixed','not_affected','under_investig
 const safe = (value, size) => typeof value==='string' ? value.trim().slice(0,size) : '';
 
 export function vulnerabilities(db, central) {
-  db.exec(`CREATE TABLE IF NOT EXISTS trivy_scan (
-    host TEXT PRIMARY KEY, available INTEGER NOT NULL DEFAULT 0, last_seen INTEGER,
-    interval INTEGER NOT NULL DEFAULT 0, queued INTEGER, next_due INTEGER,
-    lease TEXT, expires INTEGER, received INTEGER, result TEXT
-  ); CREATE TABLE IF NOT EXISTS trivy_input (
-    host TEXT PRIMARY KEY REFERENCES trivy_scan(host) ON DELETE CASCADE,
-    lease TEXT NOT NULL, payload TEXT NOT NULL
-  )`);
   const query = sql=>db.prepare(sql);
   const get = query('SELECT * FROM trivy_scan WHERE host=?');
   const contact = query(`INSERT INTO trivy_scan(host,available,last_seen) VALUES (?,?,?)

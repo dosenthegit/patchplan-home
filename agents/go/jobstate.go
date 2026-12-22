@@ -177,7 +177,7 @@ func loadJournal(path string) (*journal, error) {
 
 func validJournal(entry journal) bool {
 	if !uuidPattern.MatchString(entry.ID) || entry.Job == nil || entry.Job.ID != entry.ID ||
-		(entry.Schema != 0 && entry.Schema != journalSchema) {
+		entry.Schema != journalSchema {
 		return false
 	}
 	if entry.Job.Action != "linux" && entry.Job.Action != "reboot" {
@@ -196,8 +196,7 @@ func validJournal(entry journal) bool {
 }
 
 // mutationPossible is true when the package manager or restart may have started.
-// Journals written before 3.3.0 (schema 0) never recorded this, so they are treated as possible.
-func (e journal) mutationPossible() bool { return e.Schema == 0 || e.MutationStarted }
+func (e journal) mutationPossible() bool { return e.MutationStarted }
 
 func writeActive(dir, id string) error {
 	b, err := jsonMarshal(activeJob{ID: id, Since: time.Now().UnixMilli()})
@@ -235,35 +234,96 @@ func readExecutorResult(dir, id string) (*result, bool) {
 	return nil, false
 }
 
-const keepRejected = 50
+const (
+	keepRejected      = 50
+	keepRejectedBytes = 16 << 20
+)
 
-// pruneRejected bounds the archive of rejected results. The server decides how many results it
-// rejects and up to 256 KiB of what each contains, so without a limit a compromised server could
-// fill the disk even of an Inventory only host. Unknown outcomes are never removed: they carry a
-// local hold that stops new claims, so the server cannot multiply them.
-func pruneRejected(dir string, keep int) {
+// removeFile is replaced by tests that simulate a failing removal.
+var removeFile = os.Remove
+
+// pruneArchives bounds the two local archives (results the server rejected, unreadable journals)
+// by number and by total size. The server decides how many results it rejects and most of what
+// each contains, so without limits a compromised server could fill the disk even of an Inventory
+// only host.
+//
+// Evidence that a local administrator still has to decide about is never removed: an unknown
+// outcome and an unreadable journal set the local hold, and are kept until that hold is released
+// on the host. From then on they count like every other archived file, so that repeated local
+// recoveries cannot grow the archive without limit either. Results are classified by strict JSON
+// decoding of the archived journal, never by searching their text; a file that is not a valid
+// archived journal is not written by this agent and is left for local review. A file that cannot
+// be removed is tried again next time.
+func pruneArchives(dir string, keep int, keepBytes int64) {
+	for _, pattern := range archivePatterns {
+		pruneArchive(dir, pattern, keep, keepBytes)
+	}
+}
+
+func pruneArchive(dir, pattern string, keep int, keepBytes int64) {
 	type archived struct {
 		path string
 		mod  time.Time
+		size int64
 	}
-	matches, err := filepath.Glob(filepath.Join(dir, "rejected-*.json"))
-	if err != nil || len(matches) <= keep {
+	matches, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
 		return
 	}
 	var files []archived
 	for _, path := range matches {
-		b, err := readPrivate(path, 4<<20)
-		if err != nil || strings.Contains(string(b), `"state":"unknown"`) {
+		st, err := os.Lstat(path)
+		if err != nil || !st.Mode().IsRegular() || !decided(dir, path) {
 			continue
 		}
-		if st, err := os.Lstat(path); err == nil {
-			files = append(files, archived{path, st.ModTime()})
+		files = append(files, archived{path, st.ModTime(), st.Size()})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].mod.Equal(files[j].mod) {
+			return files[i].mod.After(files[j].mod)
 		}
+		return files[i].path > files[j].path
+	})
+	var total int64
+	for i, f := range files {
+		if i > 0 && (i >= keep || total+f.size > keepBytes) && removeFile(f.path) == nil {
+			continue
+		}
+		total += f.size
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.After(files[j].mod) })
-	for i := keep; i < len(files); i++ {
-		_ = os.Remove(files[i].path)
+}
+
+var archivePatterns = []string{"rejected-*.json", "pending.json.invalid-*"}
+
+// decided reports whether the archived file needs no local decision any more.
+func decided(dir, path string) bool {
+	hold, err := readHold(dir)
+	if err != nil {
+		return false
 	}
+	if strings.HasPrefix(filepath.Base(path), "pending.json.invalid-") {
+		return hold == nil
+	}
+	b, err := readPrivate(path, 4<<20)
+	if err != nil {
+		return false
+	}
+	var archived struct {
+		Journal    journal `json:"journal"`
+		Status     int     `json:"status"`
+		RejectedAt int64   `json:"rejectedAt"`
+		Reason     string  `json:"reason"`
+	}
+	if strictDecode(b, &archived, 4<<20) != nil || archived.Journal.Phase != "result" || archived.Status < 400 || archived.Status > 499 {
+		return false
+	}
+	switch archived.Journal.Result.State {
+	case "installed", "noop", "failed", "action", "verified":
+		return true
+	case "unknown":
+		return hold == nil || hold.Job != "" && hold.Job != archived.Journal.ID
+	}
+	return false
 }
 
 func clearCompleted(dir string) {

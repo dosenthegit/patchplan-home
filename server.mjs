@@ -5,11 +5,11 @@ import {service} from './backup.mjs';
 import { timeZone } from './timezone.mjs';
 import { windowsInventory } from './windows-central.mjs';
 import { scanPackageEvidence } from './trivy-central.mjs';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import {homeTransport} from './home-https.mjs';
 import {networkBoundary} from './network-boundary.mjs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from './database.mjs';
 import worker from './dist/server/index.js';
 import { scheduler, InputError } from './schedule.mjs';
 import { reports } from './reports.mjs';
@@ -26,7 +26,7 @@ const mode = securityMode(process.env.PATCHPLAN_SECURITY_MODE);
 console.log(`Patchplan security mode: ${mode}.`);
 const maxBodyBytes = 1_800_000;
 const configuredOrigins = new Map();
-for (const value of (process.env.PATCHPLAN_ORIGIN || process.env.PATCHMON_ORIGIN || '').split(',').map(value => value.trim()).filter(Boolean)) {
+for (const value of (process.env.PATCHPLAN_ORIGIN || '').split(',').map(value => value.trim()).filter(Boolean)) {
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.href !== url.origin + '/') {
     throw new Error('PATCHPLAN_ORIGIN must contain HTTP(S) origins without paths.');
@@ -37,17 +37,11 @@ for (const value of (process.env.PATCHPLAN_ORIGIN || process.env.PATCHMON_ORIGIN
   configuredOrigins.set(url.host, url.origin);
 }
 
-const dataDirectory = process.env.PATCHPLAN_DATA_DIR || process.env.PATCHMON_DATA_DIR || '/data';
+const dataDirectory = process.env.PATCHPLAN_DATA_DIR || '/data';
 const databaseFile=join(dataDirectory,'patchplan-home.sqlite');
-if(['patchplan.sqlite','patchmon.sqlite'].some(name=>existsSync(join(dataDirectory,name))))throw Error('Use a dedicated Home volume');
-const db = new DatabaseSync(databaseFile);
-db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA trusted_schema = OFF;');
-if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rollout_workspace'").get()) {
-  const migration = readFileSync(new URL('./drizzle/0000_workspace.sql', import.meta.url), 'utf8');
-  db.exec(migration.replace('CREATE TABLE ', 'CREATE TABLE IF NOT EXISTS '));
-}
+const db = openDatabase(databaseFile);
 
-const serverPolicy=loadServerPolicy(db,process.env.PATCHPLAN_SERVER_POLICY_FILE);
+const serverPolicy=loadServerPolicy(process.env.PATCHPLAN_SERVER_POLICY_FILE);
 const access=security(db);
 // H-08: every sign-in decision goes to the container log; successful sign-ins and source
 // blocks also go to the security audit table (at most one block row per second, bounded).
@@ -190,12 +184,8 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
       if(req.url!==url.pathname)return fail(res,400,'Unexpected installer query.');
       if(download(req,res,url.pathname,null,origin,schedule.homePackageAuthorized))return;
     }
-    const linuxBootstrap = url.pathname==='/api/schedule/agent-bootstrap/Get-PatchplanAgent.sh';
     const isSchedule = /^\/api\/(schedule|runner)(\/|$)/.test(url.pathname);
-    const isDownload = url.pathname==='/api/runner/download';
-    const isGoBinaryDownload = url.pathname==='/api/runner/go-binary';
-    const isGoStage = url.pathname==='/api/runner/go-stage';
-    const isRunner = isDownload || isGoBinaryDownload || isGoStage || ['/api/runner/poll','/api/runner/report','/api/runner/enroll','/api/runner/uninstall'].includes(url.pathname);
+    const isRunner = ['/api/runner/poll','/api/runner/report','/api/runner/enroll','/api/runner/uninstall'].includes(url.pathname);
     if (home && !isRunner) {
       if (!home.allowsOrigin(origin)) return fail(res,403,'Home console access requires HTTPS outside loopback.');
       if (['/login','/logout'].includes(url.pathname)) return await home.handle(req,res,url,origin);
@@ -204,7 +194,6 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
     let fingerprint='', principal, auditSubject='', session, certificate;
     if (isRunner) {
       if (req.method!=='POST') return fail(res,405,'Method not allowed.');
-      if (isDownload || isGoBinaryDownload || isGoStage) return fail(res,410,'Install independently verified releases locally.');
       if (!origin.startsWith('https://')) return fail(res,403,'Agent runtime operations require HTTPS.','agent_https_required');
       const needsEnrollment = url.pathname.endsWith('/enroll');
       const pattern=needsEnrollment ? /^Bearer home-[a-f0-9]{64}$/ : /^Bearer [a-f0-9]{64}$/;
@@ -215,10 +204,6 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
         if (!session) {
           if (['GET','HEAD'].includes(req.method) && !url.pathname.startsWith('/api/')) {
             return res.writeHead(303,{'Cache-Control':'no-store',Location:'/login?next='+encodeURIComponent(url.pathname+url.search)}).end();
-          }
-          if (linuxBootstrap && req.method==='GET') {
-            return fail(res,401,'Copy a fresh Linux installation command from the signed-in Patchplan console.',
-              'linux_bootstrap_ticket_required');
           }
           return fail(res,401,'Sign in to Patchplan.');
         }
@@ -239,19 +224,12 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
     }
     if (url.pathname==='/api/security' && req.method==='GET') return respond(res,{version,agentVersion,components,mode:access.mode,
       role:principal.role,userKey:principal.id,agentOrigin:agentOrigin || (origin),
-      agentTrustProvider:'home-image',managedInstallation:true,installCommands:principal.role==='admin'?download.commands(agentOrigin||origin):undefined,releaseTrust:principal.role==='admin'?download.trust:undefined,dnsEnrollment:access.enterprise&&serverPolicy.dnsEnrollment,serverPolicyLocked:true});
-    if (home && url.pathname==='/api/schedule/linux-bootstrap-ticket' && req.method==='POST') {
-      return fail(res,403,'Server bootstrap is disabled.');
-    }
-    if ((linuxBootstrap || url.pathname==='/api/schedule/agent-bootstrap') && req.method==='GET') {
-      if (principal.role!=='admin') return fail(res,403,'Administrator access is required.');
-      return fail(res,403,"Install from an independently verified agent package. Server bootstrap is disabled.");
-    }
+      agentTrustProvider:'home-image',managedInstallation:true,installCommands:principal.role==='admin'?download.commands(agentOrigin||origin):undefined,releaseTrust:principal.role==='admin'?download.trust:undefined,serverPolicyLocked:true});
     if (url.pathname==='/api/security/audit' && req.method==='GET') return respond(res,{events:access.history()});
     if (url.pathname.startsWith('/api/demo/')) {
       return respond(res,await demoApi(url.pathname,req.method,url.searchParams),{demo:true});
     }
-    const bodyLimit = url.pathname === '/api/runner/poll' ? 1024 * 1024 : isDownload || isGoBinaryDownload ? 1024 : isRunner ? 64 * 1024 : maxBodyBytes;
+    const bodyLimit = url.pathname === '/api/runner/poll' ? 1024 * 1024 : isRunner ? 64 * 1024 : maxBodyBytes;
     let body;
     if ((req.method === 'POST' && (isSchedule || isReport)) || (req.method === 'PUT' && url.pathname === '/api/workspace')) {
       if ((!isRunner && req.headers.origin !== origin) || (isRunner && req.headers.origin) || !req.headers['content-type']?.startsWith('application/json')) {
@@ -321,7 +299,7 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
         if(params.has('overdue'))return respond(res,{rows:ops.overdue()});
         if(params.has('history'))return respond(res,{history:ops.history(params.get('host')||'',(params.get('q')||'').slice(0,160))});
         const s=ops.settings();
-        return respond(res,{timeZone,version,mode:access.mode,autoUpdate:false,serverLock:{...boundary,policyLocked:true,policySHA256:serverPolicy.sha256,contactThreshold:serverPolicy.contactThreshold,dnsEnrollment:access.enterprise&&serverPolicy.dnsEnrollment},
+        return respond(res,{timeZone,version,mode:access.mode,autoUpdate:false,serverLock:{...boundary,policyLocked:true,policySHA256:serverPolicy.sha256,contactThreshold:serverPolicy.contactThreshold},
           integrations:admin?integrations.info():undefined,smtp:admin?reporting.configured:undefined,smtpInfo:admin?reporting.smtpInfo:undefined,health:ops.health(),restart:schedule.rebootRequiredHosts(),
           policy:admin?s:{days:s.days,securityDays:s.securityDays},status:admin?tasks.status():null});
       }

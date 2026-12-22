@@ -81,7 +81,7 @@ try {
  $lockPath=Join-Path $runtime 'runner.lock'
  if (Test-Path -LiteralPath $lockPath) {Assert-Protected $lockPath}
  $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
- foreach ($pending in 'pending.json','pending-go.json') {if (Test-Path -LiteralPath (Join-Path $runtime $pending)) {throw 'Resolve pending maintenance first.'}}
+ if (Test-Path -LiteralPath (Join-Path $runtime 'pending-go.json')) {throw 'Resolve pending maintenance first.'}
  $settings=Read-Local (Join-Path $runtime 'runner.json')
  if ($settings.channel -cne $Channel -or $settings.profile -cnotin 'managed','restricted' -or ($Channel -eq 'winget' -and $settings.wingetSystem -ne $true)) {throw 'A matching Managed or Restricted machine agent is required.'}
  foreach ($file in 'patchplan-windows-inventory.exe','Runner.ps1','Transport.ps1','Inventory.ps1') {

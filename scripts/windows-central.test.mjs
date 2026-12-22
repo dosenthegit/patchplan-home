@@ -1,11 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {prepareDatabase} from '../database.mjs';
 import {vulnerabilities} from '../vulnerabilities.mjs';
 import {decodeWindowsEvidence,windowsInventory} from '../windows-central.mjs';
 
 test('Windows software lookup reuses previous reports and retains last inventory across collection failures',()=>{
-  const db=new DatabaseSync(':memory:');
+  const db=prepareDatabase(new DatabaseSync(':memory:'));
   const service=vulnerabilities(db,true);
   const hosts=['a','b','c'].map(id=>({id,name:id,os:'Windows'}));
   function collect(host,apps,now) {
@@ -31,7 +32,7 @@ test('Windows software lookup reuses previous reports and retains last inventory
 });
 
 test('legacy user and portable entries are discarded at ingestion',()=>{
-  const db=new DatabaseSync(':memory:');
+  const db=prepareDatabase(new DatabaseSync(':memory:'));
   const service=vulnerabilities(db,true);
   const hosts=['a','b'].map(id=>({id,name:id,os:'Windows'}));
   for (const {id:host} of hosts) {

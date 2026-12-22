@@ -89,12 +89,17 @@ def journal_gate():
     """
     require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
     require(not exists(S/'go-migration.pending'), 'Pending migration journal: local review required before removal')
-    pending = S/'pending.json'
-    if not exists(pending):
-        return
+    # The agent's own rules also find an executor that runs without a journal.
     binary = RUNTIME/'patchplan-agent'
+    if not exists(binary):
+        require(not exists(S/'pending.json'), 'Pending maintenance journal without an agent runtime: local review required before removal')
+        return
     version = runtime_version(binary)
-    require(version is not None and version >= (3, 2, 0), 'Pending maintenance journal: reconcile on the host before removal')
+    require(version is not None, 'Cannot identify the installed agent runtime; local review required before removal')
+    if version < (3, 2, 0):
+        # Agents from before 3.3.0 have no maintenance check. Removal is their only supported step.
+        require(not exists(S/'pending.json'), 'Pending maintenance journal of an agent before 3.3.0: finish or review the job on the host before removal')
+        return
     r = subprocess.run([str(binary), '--maintenance-check', '--lock-held'], capture_output=True, text=True, timeout=60,
                        env={'LC_ALL': 'C', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, cwd='/')
     try:
@@ -103,6 +108,8 @@ def journal_gate():
         info = {}
     require(r.returncode != 3, 'A package or restart operation may still be running (%s). Wait until it finishes; never kill it.' % info.get('reason', 'active'))
     require(r.returncode == 0, 'The local job journal is unreadable; local review required before removal')
+    if not exists(S/'pending.json'):
+        return
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     for name in ('pending.json', 'executor-result.json', 'active-job.json'):
         source = S/name

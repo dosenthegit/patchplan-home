@@ -129,7 +129,7 @@ def main():
     for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):
         assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
-    for suite in ('ci-migration', 'ci-workflow', 'docker-build-sim', 'windows-task-policy', 'release-gate'):
+    for suite in ('ci-migration', 'ci-workflow', 'image-packages', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite
     assert re.search(r"Get-ChildItem scripts -Filter '\*\.test\.ps1'", jobs['windows']), 'Windows job must run every PowerShell test'
     # K-13/K-27: CI builds both modes, but its signed image is a throwaway

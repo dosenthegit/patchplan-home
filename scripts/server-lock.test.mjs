@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {prepareDatabase} from '../database.mjs';
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -24,7 +25,7 @@ test('kernel checks reject writable code, elevated process and unfiltered syscal
 });
 function fixture(t,policy={}){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
-  db.exec(readFileSync(new URL('../drizzle/0000_workspace.sql',import.meta.url),'utf8'));
+  prepareDatabase(db);
   db.prepare('INSERT INTO rollout_workspace (id,revision,payload) VALUES(1,1,?)').run(JSON.stringify({hosts:[
     {id:'a',name:'a.example.org',os:'Linux',team:'Ops'},
     {id:'b',name:'b.example.org',os:'Windows',team:'QA'}],threshold:48}));
@@ -41,14 +42,13 @@ test('deployment settings ignore modified database and reject policy writes',t=>
   assert.equal(f.schedules.ops.settings().interval,6);
   assert.equal(f.schedules.ops.settings().restrict,true);
   assert.throws(()=>f.schedules.ops.save({...f.schedules.ops.settings(),restrict:false}),/deployment-managed/);
-  assert.throws(()=>loadServerPolicy(f.db,''),/Export existing settings/);
+  assert.equal(loadServerPolicy('').settings.restrict,false);
   for(const p of [{dnsEnrollment:'true'},{contactThreshold:0},{restrict:'false'},{command:'x'}])
     assert.throws(()=>policyDocument(JSON.stringify(p)));
 });
 
-test('Home has no Enterprise mode or certificate/DNS enrollment (N-12)',t=>{
-  assert.throws(()=>scheduler(new DatabaseSync(':memory:'),Date.now,{enterprise:true}),/not part of Patchplan Home/);
-  const f=fixture(t,{dnsEnrollment:true});
+test('Home has no certificate or DNS enrollment (N-12)',t=>{
+  const f=fixture(t);
   const code=f.schedules.api('/api/schedule/runner','POST',{host:'a',channel:'linux',identity:'dns'},null,new URLSearchParams()).token;
   assert.match(code,/^home-[a-f0-9]{64}$/);  // DNS/fingerprint identity requests get an ordinary Home code
   assert.equal(f.schedules.api('/api/runner/enroll','POST',{channel:'linux'},'Bearer '+code,new URLSearchParams()).host,'a');
