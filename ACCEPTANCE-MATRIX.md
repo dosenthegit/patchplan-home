@@ -66,7 +66,7 @@ A job changes exactly what was ordered, and everything that was ordered.
 
 | Case | Class | Platforms | Procedure | Must be shown | Implementation |
 |---|---|---|---|---|---|
-| `patch-selected` | 3 | 8 linux | Order one package. | That package has the offered version; besides it only packages with a strict dependency on it changed; nothing is removed; the package database is consistent. | linux: **full**, `lab/linux/cases.py:patch_selected` |
+| `patch-selected` | 3 | 8 linux | Order one package. | The changed packages and versions are exactly those that the package manager itself resolves for that one package; nothing is removed; the package database is consistent. | linux: **full**, `lab/linux/cases.py:patch_selected` |
 | `patch-bulk` | 3 | 8 linux | Order all updates with one exclusion. | The excluded package keeps its version AND every other update that the package manager offers has exactly the offered version; nothing is removed; the package database is consistent. | linux: **full**, `lab/linux/cases.py:patch_bulk` |
 | `kernel-update` | 4 | 8 linux | Order a kernel update, then restart. | Kernel and initramfs exist; no sandbox errors; Restart required is reported, also without a distribution hook; the machine runs the new kernel after the restart. | linux: **full**, `lab/linux/cases.py:kernel_update` |
 | `windows-update-install` | 3 | 3 windows | Order one KB. | Exactly that KB is installed, verified after the restart it needs. | windows: **full**, `lab/windows/cases.py:windows_update_install` |
@@ -81,11 +81,11 @@ A running transaction is never interrupted; an outcome is reported truthfully or
 | `long-running-install` | 5 | 8 linux, 3 windows | Linux: a package whose script takes at least 90 minutes. Windows: an update or MSI activity for more than 12 hours. | Nothing is interrupted, no parallel job starts, the real result is reported once. A shorter run is partial. | linux: **full**, `lab/linux/cases.py:long_running`<br>windows: **manual**, `ACCEPTANCE-TEST-PLAN.md` (missing: More than 12 hours of real MSI activity needs a prepared installer and a person to judge it.) |
 | `interrupted-job` | 3 | 8 linux, 3 windows | Stop the agent during a transaction. | The package manager finishes. A valid recorded result is reported; without a verifiable result OUTCOME_UNKNOWN and a local hold. Never a second run. | linux: **full**, `lab/linux/cases.py:interrupted_job`<br>windows: **full**, `lab/windows/cases.py:interrupted_job` |
 | `agent-crash` | 3 | 8 linux, 3 windows | Kill the agent process during a transaction (SIGKILL, taskkill). | As interrupted-job; the journal is preserved. | linux: **full**, `lab/linux/cases.py:agent_crash`<br>windows: **full**, `lab/windows/cases.py:agent_crash` |
-| `power-loss` | 5 | 8 linux, 3 windows | Cut the power from the hypervisor during a transaction. | OUTCOME_UNKNOWN with a hold; the package state is visible and not repaired automatically; only a local administrator lifts the hold, after repair. | linux: **full**, `lab/linux/cases.py:power_loss`<br>windows: **full**, `lab/windows/cases.py:power_loss` |
+| `power-loss` | 5 | 8 linux, 3 windows | Cut the power from the hypervisor during a transaction. | OUTCOME_UNKNOWN with a hold; the package state is visible and nothing is run again, repaired or claimed in further agent cycles; only a local administrator lifts the hold, with the right code and after repair. Where the package manager records an interrupted transaction, release is refused until it is repaired. | linux: **full**, `lab/linux/cases.py:power_loss`<br>windows: **full**, `lab/windows/cases.py:power_loss` |
 | `claim-abandoned` | 1 | 8 linux, 3 windows | Cut the connection right after the offer. | CLAIM_ABANDONED is reported, nothing is installed, the journal is closed. | linux: **full**, `lab/linux/cases.py:claim_abandoned`<br>windows: **full**, `lab/windows/cases.py:claim_abandoned` |
 | `outcome-unknown` | 1 | 8 linux, 3 windows | Leave the executor running while the agent restarts several times; then destroy the executor. | A running executor is observed, not finalised. A lost outcome becomes unknown with a persistent hold; no new job is claimed. | linux: **full**, `lab/linux/cases.py:outcome_unknown`<br>windows: **manual**, `ACCEPTANCE-TEST-PLAN.md` (missing: Needs a controllable long Windows installation; the logic is unit-tested in agents/windows/go/job.) |
 | `full-disk` | 5 | 8 linux, 3 windows | Fill the system disk before a job, before an upgrade and during a transaction. | No job starts, the upgrade leaves the installation unchanged or repairable, and the outcome of the running transaction stays explicit. | linux: **full**, `lab/linux/cases.py:full_disk`<br>windows: **manual**, `ACCEPTANCE-TEST-PLAN.md` (missing: Filling the Windows system disk safely needs a prepared volume layout.) |
-| `concurrent-task-start` | 3 | 3 windows | Start the task repeatedly during an installation. | One engine, one Guard authorization. | windows: **full**, `lab/windows/cases.py:concurrent_task_start` |
+| `concurrent-task-start` | 3 | 3 windows | Start the task repeatedly, and runners beside it, during an installation. | The other runners stop at the lock; exactly one job engine, one Guard authorization, one journaled job and one result on the server. | windows: **full**, `lab/windows/cases.py:concurrent_task_start` |
 
 ## R-RESTART
 
@@ -93,7 +93,7 @@ A restart happens once, only when allowed, and is verified after the new boot.
 
 | Case | Class | Platforms | Procedure | Must be shown | Implementation |
 |---|---|---|---|---|---|
-| `reboot` | 5 | 8 linux, 3 windows | Order a restart with Full. | The machine boots exactly once; the job is verified only after the new boot and a new inventory. | linux: **full**, `lab/linux/cases.py:reboot`<br>windows: **full**, `lab/windows/cases.py:reboot` |
+| `reboot` | 5 | 8 linux, 3 windows | Order a restart with Full. | The job is verified only after the new boot; a complete inventory is received after that boot; the machine boots exactly once with one Guard authorization; no journal or hold is left. Linux: local maintenance is refused while the restart may still happen. | linux: **full**, `lab/linux/cases.py:reboot`<br>windows: **full**, `lab/windows/cases.py:reboot` |
 
 ## R-REPAIR
 
@@ -123,7 +123,7 @@ A manipulated server, package or key cannot change the host.
 | Case | Class | Platforms | Procedure | Must be shown | Implementation |
 |---|---|---|---|---|---|
 | `revoked-token` | 2 | 8 linux, 3 windows | Revoke the token on the server. | The agent is refused (401/403), local tools still work. | linux: **full**, `lab/linux/cases.py:revoked_token`<br>windows: **full**, `lab/windows/cases.py:revoked_token` |
-| `tampered-package` | 1 | 8 linux, 3 windows | Offer a changed, a truncated and a foreign-signed package. | Refused before anything is executed; the installation is unchanged. | linux: **full**, `lab/linux/cases.py:tampered_package`<br>windows: **full**, `lab/windows/cases.py:tampered_package` |
+| `tampered-package` | 1 | 8 linux, 3 windows | Offer a changed, truncated, re-packed and foreign-signed package locally, and a changed package and index through the download. | Every one is refused before anything in it is executed; no installed file is changed or added; the unchanged package is then accepted. | linux: **full**, `lab/linux/cases.py:tampered_package`<br>windows: **full**, `lab/windows/cases.py:tampered_package` |
 | `compromised-server` | 1 | 8 linux, 3 windows | A server with the right certificate offers option injection, shell text, paths, unknown actions, expired and oversized jobs, removal, and a release signed with its own key. | Nothing is executed; policy, trust store and packages are unchanged. | linux: **full**, `lab/linux/cases.py:compromised_server`<br>windows: **full**, `lab/windows/cases.py:compromised_server` |
 
 ## R-SERVER

@@ -105,7 +105,7 @@
    "requirement": "R-PATCH",
    "class": 3,
    "procedure": "Order one package.",
-   "criterion": "That package has the offered version; besides it only packages with a strict dependency on it changed; nothing is removed; the package database is consistent.",
+   "criterion": "The changed packages and versions are exactly those that the package manager itself resolves for that one package; nothing is removed; the package database is consistent.",
    "components": [
     "agent-linux",
     "guard",
@@ -162,7 +162,7 @@
    "requirement": "R-RESTART",
    "class": 5,
    "procedure": "Order a restart with Full.",
-   "criterion": "The machine boots exactly once; the job is verified only after the new boot and a new inventory.",
+   "criterion": "The job is verified only after the new boot; a complete inventory is received after that boot; the machine boots exactly once with one Guard authorization; no journal or hold is left. Linux: local maintenance is refused while the restart may still happen.",
    "components": [
     "agent-linux",
     "agent-windows",
@@ -259,7 +259,7 @@
    "requirement": "R-OUTCOME",
    "class": 5,
    "procedure": "Cut the power from the hypervisor during a transaction.",
-   "criterion": "OUTCOME_UNKNOWN with a hold; the package state is visible and not repaired automatically; only a local administrator lifts the hold, after repair.",
+   "criterion": "OUTCOME_UNKNOWN with a hold; the package state is visible and nothing is run again, repaired or claimed in further agent cycles; only a local administrator lifts the hold, with the right code and after repair. Where the package manager records an interrupted transaction, release is refused until it is repaired.",
    "components": [
     "agent-linux",
     "agent-windows",
@@ -500,8 +500,8 @@
    "id": "tampered-package",
    "requirement": "R-TRUST",
    "class": 1,
-   "procedure": "Offer a changed, a truncated and a foreign-signed package.",
-   "criterion": "Refused before anything is executed; the installation is unchanged.",
+   "procedure": "Offer a changed, truncated, re-packed and foreign-signed package locally, and a changed package and index through the download.",
+   "criterion": "Every one is refused before anything in it is executed; no installed file is changed or added; the unchanged package is then accepted.",
    "components": [
     "agent-linux",
     "agent-windows",
@@ -592,8 +592,8 @@
    "id": "concurrent-task-start",
    "requirement": "R-OUTCOME",
    "class": 3,
-   "procedure": "Start the task repeatedly during an installation.",
-   "criterion": "One engine, one Guard authorization.",
+   "procedure": "Start the task repeatedly, and runners beside it, during an installation.",
+   "criterion": "The other runners stop at the lock; exactly one job engine, one Guard authorization, one journaled job and one result on the server.",
    "components": [
     "agent-windows",
     "guard",

@@ -40,6 +40,9 @@ class Apt:
         try: out = self.L.sh('LC_ALL=C apt-get -s --no-remove upgrade')
         finally: self.L.sh('apt-mark unhold ' + shlex.quote(excluded))
         return dict(re.findall(r'^Inst (\S+) \[[^]]*\] \((\S+) ', out, re.M))
+    def resolve(self, p):
+        """{package: version} that this package manager itself would change for exactly this one package."""
+        return {n.split(':')[0]: v for n, v in re.findall(r'^Inst (\S+) (?:\[[^]]*\] )?\((\S+) ', self.L.sh('LC_ALL=C apt-get -s --no-remove --only-upgrade install -- ' + shlex.quote(p)), re.M)}
     def packages(self): return dict(x.split('\t') for x in self.L.sh("dpkg-query -W -f='${binary:Package}\\t${Version}\\n'").splitlines())
     def version(self, p): return self.L.sh("dpkg-query -W -f='${Version}' " + shlex.quote(p))
     def audit(self): return self.L.sh('dpkg --audit', ok=False).stdout.strip()
@@ -79,6 +82,9 @@ mk 1.0 ''; rpm -q lab-slow >/dev/null 2>&1 || rpm -i /opt/labrepo/noarch/lab-slo
 class Dnf(Rpm):
     selected = ('tzdata', 'bash', 'gzip', 'tar', 'openssl-libs', 'curl', 'glibc-common')
     kernels = r'kernel-core'
+    def resolve(self, p):
+        out = self.L.sh('LC_ALL=C COLUMNS=250 dnf --assumeno upgrade ' + shlex.quote(p), ok=False).stdout.split('Transaction Summary')[0]
+        return {n: v.split(':')[-1] for n, v in re.findall(r'^ (\S+) +(?:x86_64|aarch64|noarch|i686) +(\S+) +\S+ +[\d.]+ \S+$', out, re.M)}
     def updates(self):
         r = self.L.sh('dnf -q check-update --refresh', ok=False)
         if r.returncode not in (0, 100): raise SystemExit('dnf check-update failed: ' + r.stderr[-500:])
@@ -92,6 +98,10 @@ class Dnf(Rpm):
 class Zypper(Rpm):
     selected = ('timezone', 'bash', 'gzip', 'tar', 'libopenssl3', 'curl')
     kernels = r'kernel-default'
+    def resolve(self, p):
+        out = self.L.sh('zypper --non-interactive --no-refresh --xmlout update --dry-run ' + shlex.quote(p)); rows = re.findall(r'<solvable [^>]*>', out)
+        field = lambda row, name: re.search(rf' {name}="(?:\d+:)?([^"]*)"', row)[1]
+        return {field(r, 'name'): field(r, 'edition') for r in rows if 'type="package"' in r}
     def updates(self):
         out = self.L.sh('zypper --non-interactive refresh >/dev/null; zypper --non-interactive --no-refresh --xmlout list-updates')
         return dict(re.findall(r'<update [^>]*?name="([^"]+)"[^>]*?edition="(?:\d+:)?([^"]+)"', out))
@@ -112,6 +122,7 @@ class Apk:
             if m: result[next(n for n, v in have.items() if f'{n}-{v}' == m[1])] = m[2]
         return result
     def installs(self, excluded): return {n: v for n, v in self.updates().items() if n != excluded}
+    def resolve(self, p): return {n: new or old for n, old, new in re.findall(r'^\(\d+/\d+\) (?:Upgrading|Installing) (\S+) \((\S+)(?: -> (\S+))?\)', self.L.sh('apk upgrade --simulate -- ' + shlex.quote(p)), re.M)}
     def packages(self): return dict(re.fullmatch(r'(.+)-([^-]+-r\d+)', x).groups() for x in self.L.sh('apk info -v 2>/dev/null').splitlines() if re.fullmatch(r'(.+)-([^-]+-r\d+)', x))
     def version(self, p): return self.packages()[p]
     def audit(self): return '' if self.L.sh('apk fix --simulate', ok=False).returncode == 0 else 'apk fix reports problems'
@@ -134,6 +145,8 @@ def slow_script(seconds):
 
 
 class Linux(Lab):
+    TRAP = "open('/root/trap', 'w').close()\n"
+
     def __init__(self, *a):
         super().__init__(*a); self._pm = None
 
@@ -276,13 +289,13 @@ P""")
 
 def patch_selected(L):
     L.install('managed'); s = L.scan(); listed = L.pm.updates(); pick = next(p for p in L.pm.selected if p in listed and p in {u['id'] for u in s['updates']})
+    # What the package manager itself resolves for this one package: it and its strict dependencies.
+    want = L.pm.resolve(pick); need(want.get(pick) == listed[pick], f'the package manager resolves {pick} to {len(want)} package(s): {want}')
     before = L.pm.packages(); L.plan('linux', [pick]); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
     need(j['state'] in ('installed', 'verified'), f"server records {j['state']} {j['report'].get('code')}"); need(L.pm.version(pick) == listed[pick], f'{pick} has the offered version {listed[pick]}')
-    changed = {n.split(':')[0] for n in after if before.get(n) != after[n]}; others = sorted(changed - {pick, pick + '.x86_64', pick + '.noarch', pick + '.aarch64'})
-    need(not set(before) - set(after), 'no package removed')
-    # A package manager may have to move packages with the same strict version (one source package).
-    need(set(x.rsplit('.', 1)[0] if x.endswith(('.x86_64', '.noarch', '.aarch64')) else x for x in others) <= set(listed) and len(others) <= 10, f'only the selected package and its strict dependencies changed: {others}')
-    need(L.pm.audit() == '', 'package database is consistent')
+    name = lambda n: re.sub(r'(\.(x86_64|aarch64|noarch|i686)|:\w+)$', '', n)
+    changed = {name(n): v for n, v in after.items() if before.get(n) != v}; need(changed == want, f'exactly the resolved packages and versions changed: {changed}')
+    need(not set(before) - set(after), 'no package removed'); need(L.pm.audit() == '', 'package database is consistent')
 
 
 def patch_bulk(L):
@@ -297,11 +310,17 @@ def patch_bulk(L):
 
 
 def reboot(L):
-    L.install('full'); L.scan(); b = L.boot(); count = lambda: int(L.sh('wc -l < /var/log/pph-lab-boots')); n = count()
-    L.plan('reboot'); L.cycle(); new = L.wait_up(b)
-    j = L.wait_result('verified', 'unknown', 'failed', 'action'); need(j['state'] == 'verified', 'server verified the restart after the new boot')
-    s = L.inventory('linux'); need(s['received'] > j.get('finished', 0) - 3600_000, 'complete inventory received after the restart')
-    time.sleep(100); need(L.boot() == new and count() == n + 1, 'the machine booted exactly once')
+    L.install('full'); L.scan(); b = L.boot(); count = lambda: int(L.sh('wc -l < /var/log/pph-lab-boots')); n = count(); jobs = f'ls {GP}/linux | wc -l'; used = int(L.sh(jobs))
+    L.plan('reboot'); L.cycle(); need(L.result()['state'] == 'running', 'the job stays open while the restart is only requested')
+    r = L.maint('--confirm', 'REMOVE', 'uninstall', ok=False); need('requested restart may still happen' in r.stdout + r.stderr, 'local maintenance is refused while the restart may still happen')
+    new = L.wait_up(b); booted = (time.time() - float(L.sh('cut -d" " -f1 /proc/uptime'))) * 1000
+    j = L.wait_result('verified', 'unknown', 'failed', 'action'); need(j['state'] == 'verified' and j['finished'] > booted, 'server verified the restart after the new boot')
+    for _ in range(20):
+        s = L.inventory('linux')
+        if s['received'] > booted: break
+    need(s['received'] > booted and s['updateState'] == 'ok' and not s.get('truncated') and {u['id'] for u in s['updates']} == set(L.pm.updates()), 'complete inventory received after the restart')
+    time.sleep(100); L.cycle(); L.cycle(); need(L.boot() == new and count() == n + 1 and int(L.sh(jobs)) == used + 1, 'the machine booted exactly once, with one Guard authorization')
+    need(not L.exists(f'{AG}/pending.json') and 'No local mutation hold' in L.hold(), 'journal closed, no hold')
 
 
 def long_running(L):
@@ -333,14 +352,21 @@ def agent_crash(L): _interrupted(L, 'kill', 'agent killed with SIGKILL')
 
 def power_loss(L):
     L.install('managed'); L.start_slow_job(3600); L.sh('sync'); b = L.boot(); L.vm('poweroff'); time.sleep(3); L.vm('start'); L.wait_up(b)
+    rows = 'dpkg -l lab-slow 2>/dev/null; rpm -qa lab-slow 2>/dev/null; apk info -v 2>/dev/null | grep lab-slow; true'; left = L.sh(rows); need(left, 'package state after the power loss: ' + left.splitlines()[-1])
     j = L.wait_result('unknown', 'installed', 'verified', 'failed', 'action'); need(j['state'] == 'unknown', 'server shows unknown after hard power-off')
-    need('OUTCOME_UNKNOWN' in L.hold(), 'persistent local hold OUTCOME_UNKNOWN'); need(L.sh('wc -l < ' + SLOW_RUNS) == '1', 'nothing was run again after the restart')
-    release = ('--confirm', 'RELEASE OUTCOME_UNKNOWN', 'release-hold', 'OUTCOME_UNKNOWN')
+    need('OUTCOME_UNKNOWN' in L.hold(), 'persistent local hold OUTCOME_UNKNOWN')
+    for _ in range(3): L.cycle()
+    need(L.sh('wc -l < ' + SLOW_RUNS) == '1' and L.sh(rows) == left, 'nothing was run again or repaired automatically in three more agent cycles')
+    L.offer(packages=['tzdata']); L.meet(); need(not [x for x in L.stub_log() if x['kind'] == 'claim'], 'no new job is claimed'); L.upstream('real')
+    def release(code, *more): return L.maint('--confirm', 'RELEASE ' + code, 'release-hold', code, *more, ok=False).returncode
+    need(release('JOURNAL_MISSING') != 0 and 'OUTCOME_UNKNOWN' in L.hold(), 'another hold code does not lift it')
     if L.pm.audit_finds_half_installed:
-        need(L.pm.audit() != '', 'the half-configured package is visible; nothing was repaired automatically')
-        need(L.maint(*release, ok=False).returncode != 0, 'hold cannot be released while the package database is inconsistent')
-    else: print('package state after power loss:', L.sh('rpm -q lab-slow || true; apk info -v lab-slow 2>/dev/null || true', ok=False).stdout.strip())
-    L.pm.repair_slow(); L.maint(*release, *([] if L.pm.audit_finds_half_installed else ['--package-state-repaired'])); need('No local mutation hold' in L.hold(), 'hold released only by the local administrator after repair')
+        need(L.pm.audit() != '', 'the half-configured package is visible'); need(release('OUTCOME_UNKNOWN') != 0 and 'OUTCOME_UNKNOWN' in L.hold(), 'hold cannot be released while the package database is inconsistent')
+        L.pm.repair_slow(); need(release('OUTCOME_UNKNOWN') == 0, 'released after the local repair')
+    else:
+        # rpm and apk do not record an interrupted script. The administrator reads the rows above and decides.
+        L.pm.repair_slow(); need(release('OUTCOME_UNKNOWN', '--package-state-repaired') == 0, 'released by the local administrator, who confirms the repair')
+    need('No local mutation hold' in L.hold() and L.pm.audit() == '', 'hold gone, package database consistent')
 
 
 def claim_abandoned(L):
@@ -444,12 +470,16 @@ def revoked_token(L):
 
 
 def tampered_package(L):
-    L.install('managed'); _send_next(L); state = f'sha256sum {CONF}/* {BIN}/* {GP}/linux.json'; before = L.sh(state)
-    z = bytearray(Path(L.c['next_package']).read_bytes()); z[len(z) // 2] ^= 1
-    for label, data in (('one flipped byte', bytes(z)), ('truncated package', bytes(z[:len(z) // 2])), ('package signed by another key', Path(L.c['foreign_package']).read_bytes())):
-        L.put(data, '/root/bad.zip'); r = L.maint('--confirm', 'UPGRADE', 'upgrade', '--zip', '/root/bad.zip', ok=False)
-        need(r.returncode != 0, label + ' rejected: ' + (r.stdout + r.stderr).strip()[-140:])
-    need(L.sh(state) == before, 'installation unchanged')
+    L.install('managed'); L.cycle(); _send_next(L); L.sh(L.service('disable'), ok=False)
+    # Every file of the installation, with content, owner and mode; so an added file is noticed too.
+    state = (f"find {CONF} {BIN} {GP} /etc/patchplan-home-release-trust /usr/local/sbin /usr/local/libexec /usr/local/lib /etc/systemd/system /etc/init.d {AG} -xdev \\( -type f -o -type l \\) ! -name lock ! -name '*.lock' "
+             "-exec stat -c '%n %U:%G %a' {} + -exec sha256sum {} + | sort"); before = L.sh(state)
+    def refused(label, *how):
+        r = L.maint('--confirm', 'UPGRADE', 'upgrade', *how, ok=False); need(r.returncode != 0, label + ' rejected: ' + (r.stdout + r.stderr).strip()[-140:])
+        need(L.sh(state) == before and not L.exists('/root/trap'), label + ': nothing executed, no file changed or added')
+    for label, data in L.bad_packages('upgrade-linux.py'): L.put(data, '/root/bad.zip'); refused(label, '--zip', '/root/bad.zip')
+    for label, files in L.bad_downloads('linux', 'upgrade-linux.py'): L.upstream('stub', files=files); refused(label, '--download')
+    L.upstream('real'); L.maint('repair'); L.cycle(); need(L.agent() and L.scan(), 'the installed agent still works'); need(_upgrade(L).returncode == 0, 'the unchanged package is accepted'); L.forget()
 
 
 def compromised_server(L):

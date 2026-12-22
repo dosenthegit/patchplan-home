@@ -23,6 +23,7 @@ KEEP = (f"Get-FileHash '{A}\\runner.json','C:\\Program Files\\Patchplan Home Rel
 
 
 class Windows(Lab):
+    TRAP = "New-Item C:\\Windows\\Temp\\trap | Out-Null;"
     BOOT = 'powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.Ticks"'
 
     def ps(self, script, ok=True, shell='powershell', **k):
@@ -51,6 +52,7 @@ class Windows(Lab):
     def exists(self, path): return self.ps(f"Test-Path -LiteralPath '{path}'") == 'True'
     def hold(self): return self.maint('HoldStatus', ok=False).stdout
     def journal(self): return self.ps(f"if (Test-Path '{A}\\pending-go.json') {{Get-Content -Raw '{A}\\pending-go.json'}}")
+    def authorizations(self): return int(self.ps(f"@(Get-ChildItem '{G}\\{CH}').Count"))
     def scan(self): return self.inventory(CH, rescan=True)
     def forget(self): (self.state / 'profile').unlink(missing_ok=True)
 
@@ -125,15 +127,29 @@ def windows_update_install(L):
 
 def reboot(L):
     L.install('full'); L.scan(); count = "@(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Kernel-General';Id=12}).Count"
-    n = int(L.ps(count)); b = L.boot(); L.plan('reboot'); L.start(); L.wait_up(b); need(L.wait_result('verified', 'unknown', 'failed', 'action', tries=200)['state'] == 'verified', 'server verified the restart after the new boot')
-    time.sleep(180); L.wait_up(); need(int(L.ps(count)) == n + 1, 'the machine booted exactly once')
+    n = int(L.ps(count)); b = L.boot(); L.plan('reboot'); L.start(); new = L.wait_up(b)
+    booted = time.time() * 1000 - float(L.ps("$o=Get-CimInstance Win32_OperatingSystem;[long]($o.LocalDateTime-$o.LastBootUpTime).TotalMilliseconds"))
+    j = L.wait_result('verified', 'unknown', 'failed', 'action', tries=200); need(j['state'] == 'verified' and j['finished'] > booted, 'server verified the restart after the new boot')
+    for _ in range(20):
+        s = L.inventory(CH)
+        if s['received'] > booted: break
+    need(s['received'] > booted and s['updateState'] == 'ok' and not s.get('truncated') and {u['id'] for u in s['updates']} == L.updates(False), 'complete inventory received after the restart')
+    time.sleep(180); L.cycle(); L.wait_up(); need(L.boot() == new and int(L.ps(count)) == n + 1 and L.authorizations() == 1, 'the machine booted exactly once, with one Guard authorization')
+    need(L.journal() == '' and 'No local mutation hold' in L.hold(), 'journal closed, no hold')
 
 
 def concurrent_task_start(L):
-    L.install('managed'); kb = L.pick(); L.begin(kb)
+    """The scheduler refuses a second instance; a runner started beside it must stop at its own lock."""
+    L.install('managed'); kb = L.pick(); busy = f"@(Select-String -LiteralPath '{A}\\runner.log' -Pattern 'lock-busy').Count"; n = int(L.ps(busy)); L.begin(kb); job = json.loads(L.journal())['offer']['id']
     for _ in range(20): L.start()
-    need(int(L.ps("@(Get-Process patchplan-windows-inventory -ErrorAction SilentlyContinue).Count")) <= 2, 'one engine and at most its own adapter helper are running')
-    L.wait_result('installed', 'verified', tries=600); need(L.ps(f"@(Get-ChildItem '{G}\\{CH}').Count") != '0', 'one Guard authorization used')
+    beside = f"1..4 | % {{Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"{A}\\Runner.ps1\"','-Config','\"{A}\\runner.json\"'}} | % {{$_.WaitForExit();$_.ExitCode}}"
+    need(L.ps(beside).split() == ['0'] * 4 and int(L.ps(busy)) == n + 4, 'four runners started beside the task stopped at the lock')
+    journal = L.journal(); need(journal and json.loads(journal)['offer']['id'] == job and json.loads(journal)['phase'] == 'executing', 'the first installation is still the only one')
+    # The engine and, for a moment, its inventory helper use this program; more would be a second engine.
+    need(int(L.ps("@(Get-CimInstance Win32_Process -Filter \"Name='patchplan-windows-inventory.exe'\" | ? CommandLine -match '--run-job').Count")) == 1, 'exactly one job engine is running')
+    j = L.wait_result('installed', 'verified', 'action', 'failed', 'unknown', tries=600); need(j['state'] in ('installed', 'verified'), 'the installation finished: ' + j['state'])
+    L.cycle(); need(L.authorizations() == 1 and L.journal() == '' and 'No local mutation hold' in L.hold(), 'one Guard authorization, one result, journal closed')
+    runs = L.api('GET', '/api/schedule?host=' + L.host)['runs']; need(len(runs) == 1, 'the server knows one run')
 
 
 def _refused(L, op, confirm):
@@ -154,7 +170,7 @@ def _unknown(L, act):
     L.install('managed'); kb = L.pick(); L.begin(kb); act(); j = L.wait_result('unknown', 'installed', 'verified', tries=600); recorded = 'OUTCOME_UNKNOWN' not in L.hold()
     need(j['state'] in ('installed', 'verified') if recorded else j['state'] == 'unknown', 'recorded result reported' if recorded else 'OUTCOME_UNKNOWN with a local hold')
     if recorded: need(kb in L.updates(True), f'the reported result is true: {kb} is installed')
-    need(int(L.ps(f"@(Get-ChildItem '{G}\\{CH}').Count")) == 1, 'no second authorization, nothing was run again'); return j
+    need(L.authorizations() == 1, 'no second authorization, nothing was run again'); return j
 
 
 def interrupted_job(L): _unknown(L, lambda: L.ps("Get-Process patchplan-windows-inventory | Stop-Process -Force"))
@@ -163,7 +179,13 @@ def agent_crash(L): _unknown(L, lambda: L.sh('taskkill /F /IM patchplan-windows-
 
 def power_loss(L):
     def cut(): b = L.boot(); L.vm('poweroff'); time.sleep(3); L.vm('start'); L.wait_up(b)
-    j = _unknown(L, cut); need(j['state'] == 'unknown', 'unknown after hard power-off'); L.maint('ReleaseHold', '-HoldCode OUTCOME_UNKNOWN', '-PackageStateRepaired', "-Confirm 'RELEASE OUTCOME_UNKNOWN'"); need('OUTCOME_UNKNOWN' not in L.hold(), 'hold released only by the local administrator')
+    j = _unknown(L, cut); need(j['state'] == 'unknown', 'unknown after hard power-off')
+    wu = "$i=New-Object -ComObject Microsoft.Update.Installer;'busy='+$i.IsBusy+' restart='+$i.RebootRequiredBeforeInstallation+' servicing='+(Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending')"
+    left = L.updates(True); print('update state after the power loss:', L.ps(wu), sorted(left))
+    for _ in range(3): L.cycle()
+    need('OUTCOME_UNKNOWN' in L.hold() and L.updates(True) == left and L.authorizations() == 1, 'the agent installed and repaired nothing in three more cycles; the hold stays')
+    need(L.maint('ReleaseHold', '-HoldCode JOURNAL_QUARANTINED', '-PackageStateRepaired', "-Confirm 'RELEASE JOURNAL_QUARANTINED'", ok=False).returncode != 0 and 'OUTCOME_UNKNOWN' in L.hold(), 'another hold code does not lift it')
+    L.maint('ReleaseHold', '-HoldCode OUTCOME_UNKNOWN', '-PackageStateRepaired', "-Confirm 'RELEASE OUTCOME_UNKNOWN'"); need('No local mutation hold' in L.hold(), 'hold released only by the local administrator')
 
 
 def claim_abandoned(L):
@@ -213,10 +235,14 @@ def revoked_token(L):
 
 
 def tampered_package(L):
-    L.install('managed'); L.maint('TrustAddLocal', '-Key', L.c['next_key'], '-Confirm', L.c['next_key_id']); state = f"Get-ChildItem '{G}','{A}' -File | Get-FileHash | sort Path | % {{$_.Path+$_.Hash}}"; before = L.ps(f"(Get-FileHash '{G}\\manifest.json').Hash")
-    z = bytearray(Path(L.c['next_package']).read_bytes()); z[len(z) // 2] ^= 1
-    for label, data in (('one flipped byte', bytes(z)), ('package signed by another key', Path(L.c['foreign_package']).read_bytes())):
-        L.put(data, r'C:\Windows\Temp\bad.zip'); a = L.ps(state); r = L.maint('Upgrade', '-Zip', r'C:\Windows\Temp\bad.zip', '-Confirm UPGRADE', ok=False); need(r.returncode != 0, label + ' rejected: ' + (r.stdout + r.stderr).strip()[-160:]); need(a.count('manifest.json') == L.ps(state).count('manifest.json') and L.ps(f"(Get-FileHash '{G}\\manifest.json').Hash") == before, 'installation unchanged')
+    L.install('managed'); L.maint('TrustAddLocal', '-Key', L.c['next_key'], '-Confirm', L.c['next_key_id']); L.ps(f"Disable-ScheduledTask -TaskName '{TASK}' | Out-Null")
+    state = f"Get-ChildItem '{G}','{A}','C:\\Program Files\\Patchplan Home Release Trust' -Recurse -File -Force | ? Name -notmatch '\\.lock$|^runner\\.log' | sort FullName | % {{$_.FullName+' '+(Get-FileHash -LiteralPath $_.FullName).Hash+' '+(Get-Acl -LiteralPath $_.FullName).Sddl}}"; before = L.ps(state)
+    def refused(label, *how):
+        r = L.maint('Upgrade', *how, '-Confirm UPGRADE', ok=False); need(r.returncode != 0, label + ' rejected: ' + (r.stdout + r.stderr).strip()[-160:])
+        need(L.ps(state) == before and not L.exists(r'C:\Windows\Temp\trap'), label + ': nothing executed, no file changed or added')
+    for label, data in L.bad_packages('Upgrade-Windows.ps1'): L.put(data, r'C:\Windows\Temp\bad.zip'); refused(label, '-Zip', r'C:\Windows\Temp\bad.zip')
+    for label, files in L.bad_downloads(CH, 'Upgrade-Windows.ps1'): L.upstream('stub', files=files); refused(label, '-Download')
+    L.upstream('real'); L.maint('Repair'); L.cycle(); need(L.agent(), 'the installed agent still works'); need(_upgrade(L).returncode == 0, 'the unchanged package is accepted'); L.forget()
 
 
 def compromised_server(L):

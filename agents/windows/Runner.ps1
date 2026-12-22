@@ -314,8 +314,6 @@ function Save-LastResult([hashtable]$Detail) {
     } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
-# N-14: boot identity "bootid=<Windows boot counter>;tick=<uptime ms>". A new boot is observed only
-# when the counter changed or the monotonic uptime went back. Wall-clock times are not compared.
 # Persistent local mutation hold (same file format as the Linux agent and the Go engine).
 function Get-LocalHold {
     $path = Join-Path $directory 'hold.json'

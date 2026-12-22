@@ -1,5 +1,5 @@
 """One disposable guest, one lab server and the switchboard between them (shared by all platforms)."""
-import hashlib, http.client, json, os, pty, re, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
+import hashlib, http.client, io, json, os, pty, re, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -153,6 +153,30 @@ class Lab:
         listed = {x['name']: x['sha256'] for x in json.loads(self.index)['files']}
         need(listed[f.name] == hashlib.sha256(raw).hexdigest(), 'package under test: ' + f.name)
         with zipfile.ZipFile(f) as z: return {n: hashlib.sha256(z.read(n)).hexdigest() for n in names}
+
+    # --- hostile packages
+    TRAP = ''  # code that leaves a trace on the guest when a doctored script is executed
+    def doctored(self, member, prefix):
+        """The newer signed release as a valid archive in which one file differs from the signed manifest."""
+        out = io.BytesIO()
+        with zipfile.ZipFile(self.c['next_package']) as z, zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as w:
+            need(member in z.namelist(), f'{member} is part of the package')
+            for i in z.infolist(): w.writestr(i, (prefix.encode() if i.filename == member else b'') + z.read(i))
+        return out.getvalue()
+
+    def bad_packages(self, script):
+        raw = Path(self.c['next_package']).read_bytes(); flipped = bytearray(raw); flipped[len(raw) // 2] ^= 1
+        return (('one flipped byte', bytes(flipped)), ('truncated package', raw[:len(raw) // 2]), ('changed program in a valid archive', self.doctored(script, self.TRAP)),
+                ('changed manifest under the old signature', self.doctored('release.json', ' ')), ('package signed by another key', Path(self.c['foreign_package']).read_bytes()))
+
+    def bad_downloads(self, channel, script):
+        """What a compromised server can put behind the download button: (label, stub files)."""
+        good = Path(self.c['next_package']); index, sig = good.parent / 'RELEASE-INDEX.json', good.parent / 'RELEASE-INDEX.sig'; path = f'/install/package/{channel}/{good.name}'
+        swapped = self.root / 'swapped.zip'; swapped.write_bytes(self.doctored(script, self.TRAP)); doc = json.loads(index.read_bytes())
+        next(f for f in doc['files'] if f['name'] == good.name).update(size=swapped.stat().st_size, sha256=hashlib.sha256(swapped.read_bytes()).hexdigest())
+        changed = self.root / 'changed-index.json'; changed.write_text(json.dumps(doc, sort_keys=True, separators=(',', ':')) + '\n')
+        files = lambda i, p: {'/install/release-index.json': str(i), '/install/release-index.sig': str(sig), path: str(p)}
+        return (('download: package differs from the signed index', files(index, swapped)), ('download: index changed to fit the package', files(changed, swapped)))
 
     def new_host(self, channel, system):
         w = self.api('GET', '/api/workspace'); data = w['data'] or dict(hosts=[], runs=[], history=[], guide=[], threshold=48)
