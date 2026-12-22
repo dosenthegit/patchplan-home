@@ -1,11 +1,46 @@
 """One disposable guest, one lab server and the switchboard between them (shared by all platforms)."""
-import hashlib, http.client, io, json, os, pty, re, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
+import hashlib, http.client, io, json, os, pty, re, runpy, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import driver, fail, strict_ssh
 
 PARTIAL = 4  # exit status of a case that ran but could not check its whole criterion: never a PASS
+
+
+LINUX = {'debian': 'Debian', 'ubuntu': 'Ubuntu', 'rocky': 'Rocky Linux', 'fedora': 'Fedora', 'alpine': 'Alpine Linux', 'opensuse-leap': 'openSUSE Leap'}
+ARCH = {'x86_64': 'amd64', 'aarch64': 'arm64', 'X64': 'amd64', 'Arm64': 'arm64'}
+GATE = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/release-gate.py'), run_name='lab')
+REQUIRED = {p['id']: p for p in json.loads((Path(__file__).resolve().parents[1] / 'release/acceptance-requirements.json').read_text())['platforms']}
+
+
+def windows_name(installation, build):
+    """Windows calls itself by one product name in the registry; type and build tell the releases apart."""
+    if installation == 'Client': return 'Windows 11' if build >= 22000 else 'Windows 10'
+    return {20348: 'Windows Server 2022', 26100: 'Windows Server 2025'}.get(build, f'Windows Server build {build}')
+
+
+def vulnerability_problems(report, since, system, packages, offered, covered=True):
+    """Why this vulnerability result does not describe the tested machine. Empty: it does.
+    system: "<distribution> <version> <architecture>"; packages: {name: {installed versions}} read on the
+    guest now; offered: names that the package manager would update; covered: the scanner knows the system."""
+    if not report: return ['the server has no result for this host']
+    bad = []
+    if (report.get('received') or 0) < since: bad.append('the result is older than this inventory')
+    if report.get('os') != system: bad.append(f"the result is for {report.get('os')!r}, the machine is {system!r}")
+    count = sum(map(len, packages.values()))
+    if report.get('packages') != count: bad.append(f"{report.get('packages')} packages were assessed, {count} are installed")
+    if not covered:
+        if report.get('status') != 'unsupported' or not report.get('reason') or report.get('findings'): bad.append('a system outside the coverage must be reported as unsupported, with a reason')
+        return bad
+    if report.get('status') != 'completed': return bad + [f"status {report.get('status')}: {report.get('reason')}"]
+    findings = report.get('findings') or []; clean = lambda v: re.sub(r'^0:', '', v)
+    foreign = [f"{f['id']} {f['package']} {f['installed']}" for f in findings if clean(f['installed']) not in {clean(v) for v in packages.get(f['package'], ())}]
+    if foreign: bad.append(f'{len(foreign)} finding(s) name a package version that is not installed: ' + ', '.join(foreign[:3]))
+    if not findings or report.get('total', 0) < len(findings): bad.append('no finding at all, although the snapshot has pending updates')
+    if any(not re.fullmatch(r'[A-Z]+-[\w:.-]+', f['id']) or f.get('severity') not in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN') for f in findings): bad.append('a finding has no valid identifier or severity')
+    if not any(f.get('fixed') and f['package'] in offered for f in findings): bad.append('no finding with a published fix matches an update that the package manager offers')
+    return bad
 
 
 def need(ok, message):
@@ -51,6 +86,11 @@ class Lab:
 
     MARKER = '/etc/patchplan-lab'
     def guest_identity(self): return self.sh(f'cat {self.MARKER}; cat /sys/class/dmi/id/product_uuid', ok=False).stdout
+    FACTS = '. /etc/os-release; echo "$ID|$VERSION_ID|$(uname -m)"'
+    def facts(self):
+        """(os, version, architecture) as the guest itself reports them, in the words of the requirements."""
+        name, version, arch = self.sh(self.FACTS).split('|'); return LINUX.get(name, name), version, ARCH.get(arch, arch)
+
     def reaches(self, host, port): return self.sh(f"python3 -c \"import socket;socket.create_connection(('{host}',{port}),8)\"", ok=False).returncode == 0
 
     def marker(self):
@@ -61,6 +101,10 @@ class Lab:
         self.marked = True; seen = self.guest_identity().split()
         if seen != [self.c['lab'], *seen[1:]] or len(seen) != 2 or seen[1].lower() != self.driver.uuid:
             self.marked = False; fail(f'the guest at the SSH address is not {self.c["vm"]["name"]}: it needs {self.MARKER} with the lab name and the configured machine UUID')
+        line = GATE['guest_line'](*self.facts())
+        try: GATE['observed_guest'](line.encode(), REQUIRED[self.platform])
+        except ValueError as e: self.marked = False; fail(f'the guest is not {self.platform}: {e}')
+        print(line, flush=True)
         if self.isolated: return
         u = urllib.parse.urlsplit(self.c['server'])
         if not self.c['must_not_reach']: fail('must_not_reach needs at least one address of your own network')
@@ -201,6 +245,14 @@ class Lab:
             if s and s.get('received') and not ch.get('scanRequested'): return s
             time.sleep(3)
         raise SystemExit('No inventory received: ' + json.dumps(ch))
+
+    def vulnerabilities(self, since):
+        """The finished central assessment of this host that is based on evidence received after `since`."""
+        for _ in range(60):
+            d = self.api('GET', f'/api/schedule/vulnerabilities?host={self.host}&full=1')['report']
+            if d and d.get('received', 0) >= since: return d
+            self.cycle(); time.sleep(5)
+        return d
 
     def plan(self, action, packages=(), **extra):
         # Rights are validated by the server too; the local boundary is tested with the stub.

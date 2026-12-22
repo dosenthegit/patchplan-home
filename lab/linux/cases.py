@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'lab'))
-from common import Lab, main, need
+from common import Lab, main, need, vulnerability_problems
 
 COMPONENTS = json.loads((ROOT / 'package.json').read_text())['components']
 AGENT, GUARD_VERSION = COMPONENTS['linux'], COMPONENTS['guard']
@@ -26,6 +26,13 @@ BIN = '/usr/local/lib/patchplan-home-agent-go'
 SLOW_START, SLOW_DONE, SLOW_RUNS = '/var/lib/lab-slow.pid', '/var/lib/lab-slow.done', '/var/lib/lab-slow.runs'
 KEEP = (f"sha256sum {CONF}/runner.json; ls {GP}/linux | sort | sha256sum; python3 -c \"import json;d=json.load(open('{GP}/linux.json'));d.pop('manifestSHA256');print(sorted(d.items()))\"; "
         "sha256sum /etc/patchplan-home-release-trust/release-keys.json")
+
+
+def several(rows):
+    """{name: [versions]}: one name can be installed for two architectures or in two versions."""
+    found = {}
+    for name, version in rows: found.setdefault(name, []).append(version)
+    return found
 
 
 class Apt:
@@ -43,6 +50,7 @@ class Apt:
     def resolve(self, p):
         """{package: version} that this package manager itself would change for exactly this one package."""
         return {n.split(':')[0]: v for n, v in re.findall(r'^Inst (\S+) (?:\[[^]]*\] )?\((\S+) ', self.L.sh('LC_ALL=C apt-get -s --no-remove --only-upgrade install -- ' + shlex.quote(p)), re.M)}
+    def installed(self): return several(x.split('\t')[1:] for x in self.L.sh("dpkg-query -W -f='${db:Status-Status}\\t${Package}\\t${Version}\\n'").splitlines() if x.startswith('installed\t'))
     def packages(self): return dict(x.split('\t') for x in self.L.sh("dpkg-query -W -f='${binary:Package}\\t${Version}\\n'").splitlines())
     def version(self, p): return self.L.sh("dpkg-query -W -f='${Version}' " + shlex.quote(p))
     def audit(self): return self.L.sh('dpkg --audit', ok=False).stdout.strip()
@@ -68,6 +76,7 @@ class Rpm:
     audit_finds_half_installed = False
     def __init__(self, L): self.L = L
     def installs(self, excluded): return {n: v for n, v in self.updates().items() if n != excluded}
+    def installed(self): return several(x.split('\t') for x in self.L.sh("rpm -qa --qf '%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\n' | grep -v ^gpg-pubkey").splitlines())
     def packages(self): return dict(x.split('\t') for x in self.L.sh("rpm -qa --qf '%{NAME}.%{ARCH}\\t%{VERSION}-%{RELEASE}\\n' | grep -v ^gpg-pubkey").splitlines())
     def version(self, p): return self.L.sh("rpm -q --qf '%{VERSION}-%{RELEASE}\\n' " + shlex.quote(p) + ' | sort -V | tail -1')
     def repair_slow(self): self.L.sh('rpm -e --noscripts --allmatches lab-slow; rpm --verifydb')
@@ -123,6 +132,7 @@ class Apk:
         return result
     def installs(self, excluded): return {n: v for n, v in self.updates().items() if n != excluded}
     def resolve(self, p): return {n: new or old for n, old, new in re.findall(r'^\(\d+/\d+\) (?:Upgrading|Installing) (\S+) \((\S+)(?: -> (\S+))?\)', self.L.sh('apk upgrade --simulate -- ' + shlex.quote(p)), re.M)}
+    def installed(self): return several(self.packages().items())
     def packages(self): return dict(re.fullmatch(r'(.+)-([^-]+-r\d+)', x).groups() for x in self.L.sh('apk info -v 2>/dev/null').splitlines() if re.fullmatch(r'(.+)-([^-]+-r\d+)', x))
     def version(self, p): return self.packages()[p]
     def audit(self): return '' if self.L.sh('apk fix --simulate', ok=False).returncode == 0 else 'apk fix reports problems'
@@ -252,13 +262,14 @@ def install_clean(L):
 def inventory(L):
     L.install('inventory'); s = L.scan(); local = L.pm.updates(); shown = {u['id'] for u in s['updates']}
     need(set(local) == shown and local, f'server shows exactly the {len(local)} updates that the package manager lists')
-    if L.c.get('trivy'):
-        for _ in range(60):
-            v = next((h for h in L.api('GET', '/api/schedule/vulnerabilities')['hosts'] if h['id'] == L.host), {})
-            if v.get('scannedAt') or v.get('received') or v.get('status') == 'ok': break
-            time.sleep(10)
-        need(v.get('scannedAt') or v.get('received') or v.get('status') == 'ok', 'vulnerability status is populated')
-    else: L.gap('Trivy status (the lab server has no vulnerability database)')
+    name, version, arch = L.sh(L.FACTS).split('|'); shown = s['system']
+    need((shown['distro'], shown['version'], shown['arch']) == (name, version, arch), f'server shows the system that the machine reports: {name} {version} {arch}')
+    L.api('POST', '/api/schedule/vulnerabilities', dict(host=L.host, action='scan')); report = L.vulnerabilities(s['received'])
+    bad = vulnerability_problems(report, s['received'], f'{name} {version} {arch}', L.pm.installed(), set(local), covered=name != 'fedora')
+    if L.c.get('trivy'): need(not bad, f"the vulnerability result describes this machine: {report and report.get('total')} findings in {report and report.get('packages')} packages. {'; '.join(bad)}")
+    else:
+        # Without a database only the evidence can be checked: system and packages, not the findings.
+        need(report and not [b for b in bad if not b.startswith('status ')], 'the assessed system and packages are those of the machine: ' + '; '.join(bad)); L.gap('vulnerability findings (the lab server has no vulnerability database)')
 
 
 def local_policy(L):

@@ -23,7 +23,8 @@ import runpy  # noqa: E402
 
 F = runpy.run_path(str(ROOT / 'scripts/release_fixture.py'))
 V = F['V']
-HEADER = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))['observation_header']
+GATE = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
+HEADER, GUEST = GATE['observation_header'], GATE['guest_line']
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 VERSIONS = {'debian-12': '12.8', 'debian-13': '13.1', 'ubuntu-24.04': '24.04.2', 'ubuntu-24.04-arm64': '24.04.2', 'rocky': '9.5',
             'fedora': '42', 'alpine': '3.21.2', 'opensuse-leap': '15.6', 'windows-11': '24H2', 'windows-server-2022': '21H2',
@@ -119,7 +120,7 @@ def documents(packages_dir, commit, external_images, synthetic=True, start='2026
         for i, test_id in enumerate(p['tests']):
             path = f'logs/{pid}/{test_id}.log'
             data = ((f'COMMIT {commit}\nPLATFORM {pid}\nTEST {test_id}\nIMAGE {candidate}\n' if server
-                     else HEADER(commit, pid, test_id, hashlib.sha256(index_raw).hexdigest(), candidate, arts))
+                     else HEADER(commit, pid, test_id, hashlib.sha256(index_raw).hexdigest(), candidate, arts) + GUEST(p['os'], VERSIONS[pid], p['arch']) + '\n')
                     + 'SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN\nRESULT PASS\n').encode()
             logs[path] = data
             tests.append({'id': test_id, 'result': 'PASS', 'log': path, 'logSha256': hashlib.sha256(data).hexdigest(),

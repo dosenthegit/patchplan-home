@@ -35,7 +35,7 @@ Test only disposable machines in an isolated lab. Never a production machine, ne
 
 ## 3. Cases for a person
 
-Notes must contain what was done, on which machine, at what time, and the output that shows each part of the criterion.
+Notes must contain what was done, on which machine, at what time, and the output that shows each part of the criterion. Add the output of `python3 -I lab/lab.py facts --lab /lab/lab.json --platform <platform>`: without the line that names the tested system, a PASS is not recorded.
 
 | Case | How |
 |---|---|

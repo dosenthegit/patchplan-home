@@ -103,8 +103,10 @@ PLATFORM <platform>
 TEST <case>
 RELEASE-INDEX <SHA-256 of RELEASE-INDEX.json>
 CANDIDATE <manifest digest>
-ARTIFACT <SHA-256> <name>        one line for each package and launcher of the platform
+ARTIFACT <name> <SHA-256>        one line for each package and launcher of the platform
 ```
+
+The output must contain exactly one kind of `GUEST <system> | <version> | <architecture>` line, read from the tested machine. It must meet the requirement and equal `platform` in the document: what somebody types when assembling is compared, never trusted.
 
 The gate computes these lines from the approved release and compares them. Observations of different sets can therefore not be combined, and an old observation cannot be assembled for a new set. `LAB_REUSE` is refused in every formal run, and the lab compares the installed files and the server's index with the set under test. Server-image logs must additionally contain `IMAGE <manifest or index digest>` for the exact approved image. Logs from previous or different builds are therefore rejected.
 

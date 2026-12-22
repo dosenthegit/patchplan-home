@@ -9,6 +9,8 @@
             --packages and --candidate are what was tested: the log names the release index, the
             candidate image and the SHA-256 of each package and launcher read from that directory.
             Assembly and the gate refuse an observation of any other set.
+            The log must also name the tested system, as read from the machine itself ("GUEST ..." line).
+            The lab writes it; for a manual record, "lab.py facts" prints it for the notes.
             server-image tests also name the image (K-13): --image sha256:<manifest digest> or
             --image-metadata <buildx --metadata-file output>; the log then carries "IMAGE <digest>".
   assemble  write evidence/<platform>.json (canonical, unsigned) from the recorded tests:
@@ -109,6 +111,14 @@ def record(args):
             raise SystemExit('A manual record needs --observed <result> and --notes <file>')
         result = args.observed
         body = b'MANUAL OBSERVATION\n' + Path(args.notes).read_bytes() + b'\n'
+    if tested and result == 'PASS':
+        try:
+            print('Tested machine:', *GATE['observed_guest'](body, platform))
+        except ValueError as exc:
+            result = 'FAIL' if args.command else None
+            if not result:
+                raise SystemExit(f'{exc}. Add the output of "lab.py facts" for this machine to the notes; nothing was recorded')
+            body += f'NOT ACCEPTED: {exc}\n'.encode()
     if tested and tested != tested_release(args, platform):
         raise SystemExit('The release set changed during the test; nothing was recorded')
     finished = now()
@@ -155,6 +165,12 @@ def assemble(args):
             log = (d / t['log']).read_bytes()
             if hashlib.sha256(log).hexdigest() != t['logSha256'] or not log.startswith(wanted):
                 raise SystemExit(f"{args.platform} / {t['id']}: recorded for other packages, another release index or another candidate, or altered. Test again.")
+            try:
+                seen = GATE['observed_guest'](log, platform)
+            except ValueError as exc:
+                raise SystemExit(f"{args.platform} / {t['id']}: {exc}")
+            if seen != (args.os, args.os_version, args.arch):
+                raise SystemExit(f"{args.platform} / {t['id']}: tested on {' '.join(seen)}, not on {args.os} {args.os_version} {args.arch}. One document is one machine.")
     info = json.loads((ROOT / 'package.json').read_text())
     tools = dict(t.split('=', 1) for t in args.tool)
     repo = Path(args.repo or ROOT)

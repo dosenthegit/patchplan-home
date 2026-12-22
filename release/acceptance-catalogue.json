@@ -55,7 +55,7 @@
    "requirement": "R-INVENTORY",
    "class": 3,
    "procedure": "Request a new inventory and compare it with the package manager or Windows Update on the host.",
-   "criterion": "Exactly the same updates; the vulnerability status is populated.",
+   "criterion": "Exactly the same updates, system, version and architecture as the machine reports. The vulnerability result is newer than the inventory and covers exactly the installed packages; every finding names an installed version, and at least one matches an offered update. Fedora: reported as outside the coverage. Windows: exactly the installed programs.",
    "components": [
     "agent-linux",
     "agent-windows",

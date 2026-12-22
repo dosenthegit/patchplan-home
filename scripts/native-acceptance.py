@@ -49,6 +49,8 @@ def already_passed(directory, platform, test, commit, tested):
     insist(l.read_bytes().startswith(E['GATE']['observation_header'](commit,platform,test,*tested).encode()),
            'Existing observation belongs to other packages, another release index or another candidate; keep it elsewhere')
     insist(data['result']=='PASS' and 'RESULT PASS' in lines,'Preserve failed attempt privately before rerun')
+    try:E['GATE']['observed_guest'](l.read_bytes(),NATIVE[platform])
+    except ValueError as exc:raise SystemExit(f'Existing observation of {test}: {exc}')
     return True
 
 

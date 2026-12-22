@@ -5,13 +5,14 @@
   lab.py try     --lab lab.json --platform P [--tests a,b]     development run: prints results, writes no evidence
   lab.py run     --lab lab.json --evidence DIR --candidate candidate.json [--platform P]
                                                        record evidence through scripts/native-acceptance.py
+  lab.py facts   --lab lab.json --platform P           what the running machine says it is, for the notes of a manual case
   lab.py summary --evidence DIR                        what is recorded and what is still missing
 
 `run` uses only cases whose automation covers the whole criterion on that platform
 (release/acceptance-catalogue.json); the others stay pending and are recorded by hand. Signing
 stays with the owner of the acceptance key.
 """
-import argparse, json, os, subprocess, sys, time
+import argparse, importlib.util, json, os, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,14 +42,19 @@ def automated(platform):
     return {t for t in NATIVE[platform]['tests'] if CATALOGUE[t]['automation'].get(family, {}).get('coverage') == 'full'}
 
 
+def machine(path, platform):
+    family = NATIVE[platform]['family']  # both files are called cases.py
+    spec = importlib.util.spec_from_file_location(family + '_cases', RUNNER[family]); module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return getattr(module, family.capitalize())(path, platform)
+
+
 def check(path):
-    from common import Lab
     lab, bad = load(path), []
     roots = json.loads((ROOT / 'release/trust-roots.json').read_text())['roots']
     if lab['next_key'] in {r['publicKey'] for r in roots.values()}: bad.append('next_key is a committed trust root; use a separate lab key')
     if lab['key_id'] != roots['production']['keyId']: print('NOTE: installed packages are not production-signed; results are development results only')
     for platform in lab['platforms']:
-        guest = Lab(path, platform)
+        guest = machine(path, platform)
         try:
             guest.vm('reset'); guest.wait_up(); guest.marker(); print('ok  ', platform, lab['platforms'][platform]['vm']['name'])
         except (SystemExit, subprocess.SubprocessError, OSError) as e: bad.append(f'{platform}: {e}')
@@ -56,6 +62,11 @@ def check(path):
             try: guest.vm('poweroff')
             except (SystemExit, subprocess.SubprocessError, OSError): pass
     print('\n'.join('FAIL ' + b for b in bad)); return bool(bad)
+
+
+def facts(path, platform):
+    """Changes nothing: no reset, start or stop. Prints the identity, system, version and architecture."""
+    load(path); machine(path, platform).marker(); return False
 
 
 def attempt(path, platform, tests):
@@ -96,10 +107,11 @@ def summary(evidence):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('operation', choices=('check', 'try', 'run', 'summary'))
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument('operation', choices=('check', 'try', 'run', 'summary', 'facts'))
     ap.add_argument('--lab'); ap.add_argument('--platform', choices=NATIVE); ap.add_argument('--tests'); ap.add_argument('--evidence', type=Path); ap.add_argument('--candidate', type=Path); a = ap.parse_args()
     if a.operation == 'summary': return summary(a.evidence)
     if a.operation == 'check': return check(a.lab)
+    if a.operation == 'facts': return facts(a.lab, a.platform)
     if a.operation == 'run': return run(a)
     return attempt(a.lab, a.platform, a.tests.split(',') if a.tests else NATIVE[a.platform]['tests'])
 

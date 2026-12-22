@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'lab'))
-from common import Lab, main, need
+from common import ARCH, Lab, main, need, windows_name
 
 COMPONENTS = json.loads((ROOT / 'package.json').read_text())['components']
 G = r'C:\Program Files\Patchplan Home Guard'
@@ -32,6 +32,9 @@ class Windows(Lab):
 
     MARKER = r'C:\ProgramData\patchplan-lab.txt'
     def guest_identity(self): return self.ps(f'Get-Content {self.MARKER}; (Get-CimInstance Win32_ComputerSystemProduct).UUID', ok=False).stdout
+    FACTS = r"$k=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion';@($k.InstallationType,$k.CurrentBuildNumber,$k.UBR,$k.DisplayVersion,$k.EditionID,[Runtime.InteropServices.RuntimeInformation]::OSArchitecture) -join '|'"
+    def facts(self):
+        kind, build, _, version, _, arch = self.ps(self.FACTS).split('|'); return windows_name(kind, int(build)), version, ARCH.get(arch, arch)
     def reaches(self, host, port): return self.ps(f"if (!(New-Object Net.Sockets.TcpClient).ConnectAsync('{host}',{port}).Wait(8000)) {{exit 1}}", ok=False).returncode == 0
 
     def put(self, data, path, chmod=True):
@@ -106,7 +109,13 @@ def install_clean(L):
 
 def inventory(L):
     L.install('inventory'); shown = {u['id'] for u in L.scan()['updates']}; local = L.updates(False); need(shown == local and local, f'server shows exactly the {len(local)} updates Windows Update lists')
-    if not L.c.get('trivy'): L.gap('Trivy status (the lab server has no vulnerability database)')
+    s = L.scan(); osv, arch = L.ps("$o=Get-CimInstance Win32_OperatingSystem;$o.Version+'|'+$o.OSArchitecture").split('|'); need((s['system']['version'], s['system']['arch']) == (osv, arch), f'server shows the system that the machine reports: {osv} {arch}')
+    # Windows vulnerabilities are not assessed: the server must show exactly the system and programs.
+    since = max(x['received'] for x in L.api('GET', '/api/schedule/inventory?host=' + L.host)['snapshots']); report = L.vulnerabilities(since)
+    _, build, ubr, _, edition, _ = L.ps(L.FACTS).split('|'); need(report and report['status'] == 'completed' and report['os'] == f'{edition} {build}.{ubr}', f"assessed system is {edition} {build}.{ubr}: {report and report.get('os')}")
+    apps = L.ps(r"'','\WOW6432Node' | % {Get-ItemProperty \"HKLM:\SOFTWARE$_\Microsoft\Windows\CurrentVersion\Uninstall\*\" -ErrorAction SilentlyContinue} | ? {$_.PSObject.Properties['DisplayName'] -and $_.DisplayName} | % {$v=if ($_.PSObject.Properties['DisplayVersion']) {$_.DisplayVersion} else {''};\"$($_.DisplayName)|$v\"}")
+    pairs = lambda rows: {(a.strip().lower(), b.strip().lower()) for a, b in rows}; local = pairs(x.rsplit('|', 1) for x in apps.splitlines() if '|' in x)
+    need(pairs((a['name'], a['installed']) for a in report['applications']) == local, f'exactly the {len(local)} installed programs are shown')
 
 
 def local_policy(L):

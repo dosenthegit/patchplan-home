@@ -147,15 +147,15 @@ assert (W / 'hv-calls').read_text() == 'reset\n'
 
 # --- the guest behind the SSH address
 tool('ssh', f'''for last; do :; done; echo "$*" >> {W}/ssh-args
-case "$last" in *product_uuid*) cat {W}/guest ;; *"'10.99.0.1',3443"*) exit $(cat {W}/server) ;; *create_connection*) exit $(cat {W}/other) ;; *boot_id*) echo new ;; *) echo "$last" >> {W}/ran ;; esac''')
+case "$last" in *product_uuid*) cat {W}/guest ;; *"'10.99.0.1',3443"*) exit $(cat {W}/server) ;; *create_connection*) exit $(cat {W}/other) ;; *boot_id*) echo new ;; *os-release*) cat {W}/system ;; *) echo "$last" >> {W}/ran ;; esac''')
 doc = json.loads((ROOT / 'lab/lab.example.json').read_text()); (W / 'packages').mkdir(); (W / 'packages/RELEASE-INDEX.json').write_text('{}'); (W / 'known').write_text('')
 doc.update(state=str(W / 'state'), packages=str(W / 'packages'), server='https://10.99.0.1:3443', must_not_reach=['192.168.1.1:443'])
 p = doc['platforms']['debian-12']; p['known_hosts'] = str(W / 'known'); p['vm'].update(vm); del p['vm']['node_ssh']; (W / 'state').mkdir()
 p['ssh'] = ['ssh', '-o', 'StrictHostKeyChecking=no', 'root@10.99.0.12']
 
 
-def guest(identity=f'pph-lab-1\n{A.upper()}\n', server=0, other=1, **change):
-    for name, value in dict(guest=identity, server=str(server), other=str(other), ran='').items(): (W / name).write_text(value)
+def guest(identity=f'pph-lab-1\n{A.upper()}\n', server=0, other=1, system='debian|12|x86_64', **change):
+    for name, value in dict(system=system + '\n', guest=identity, server=str(server), other=str(other), ran='').items(): (W / name).write_text(value)
     d = copy.deepcopy(doc); d.update(change); (W / 'lab.json').write_text(json.dumps(d)); return common.Lab(W / 'lab.json', 'debian-12')
 
 
@@ -166,7 +166,8 @@ assert first.index('StrictHostKeyChecking=yes') < first.index('StrictHostKeyChec
 L.vm('start'); refused(lambda: L.sh('destroy'), 'is not pph-lab-x')  # checked again after every start
 L = guest(); L.sh('one'); (W / 'guest').write_text(f'pph-lab-1\n{B}\n'); L.wait_up('old'); refused(lambda: L.sh('two'), 'is not pph-lab-x')  # and after a restart from inside
 for text, change in (('is not pph-lab-x', dict(identity=f'pph-lab-2\n{A}\n')), ('is not pph-lab-x', dict(identity=f'pph-lab-1\n{B}\n')), ('is not pph-lab-x', dict(identity=f'{A}\n')), ('is not pph-lab-x', dict(identity='')),
-                     ('not isolated: the guest reaches 192.168.1.1:443', dict(other=0)), ('cannot reach the lab server', dict(server=1)), ('must_not_reach', dict(must_not_reach=[]))):
+                     ('tested on Debian 11 amd64', dict(system='debian|11|x86_64')), ('tested on Ubuntu 24.04 amd64', dict(system='ubuntu|24.04|x86_64')), ('tested on Debian 12 arm64', dict(system='debian|12|aarch64')),
+                     ('tested on kali 12 amd64', dict(system='kali|12|x86_64')), ('not isolated: the guest reaches 192.168.1.1:443', dict(other=0)), ('cannot reach the lab server', dict(server=1)), ('must_not_reach', dict(must_not_reach=[]))):
     for command in (lambda L: L.sh('destroy'), lambda L: L.put(b'x', '/etc/x'), lambda L: L.tty('destroy', [])):
         refused(lambda: command(guest(**change)), text); assert (W / 'ran').read_text() == '', text
 p['known_hosts'] = str(W / 'missing'); refused(guest, 'known_hosts')

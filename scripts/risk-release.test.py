@@ -103,12 +103,12 @@ for bad in ({'platform':p,'commands':{}},{'platform':'wrong','commands':config['
     except SystemExit:pass
     else:raise AssertionError('bad native harness accepted')
 import os
-E=N['E']
+E=N['E'];GUEST=('Ubuntu','24.04','amd64')
 with tempfile.TemporaryDirectory() as w:
     d=Path(w);(d/'logs'/p).mkdir(parents=True)
     tested=('1'*64,'sha256:'+'2'*64,[{'name':'a.zip','sha256':'3'*64}])
-    def observe(header):
-        raw=header.encode()+b'RESULT PASS\n';(d/'logs'/p/'reboot.log').write_bytes(raw)
+    def observe(header,guest=E['GATE']['guest_line'](*GUEST)+'\n'):
+        raw=header.encode()+guest.encode()+b'RESULT PASS\n';(d/'logs'/p/'reboot.log').write_bytes(raw)
         (d/'logs'/p/'reboot.result.json').write_text(json.dumps({'id':'reboot','result':'PASS','log':f'logs/{p}/reboot.log','logSha256':hashlib.sha256(raw).hexdigest()}))
     header=lambda *t:E['GATE']['observation_header']('a'*40,p,'reboot',*t)
     observe(header(*tested));assert N['already_passed'](d,p,'reboot','a'*40,tested)
@@ -117,6 +117,11 @@ with tempfile.TemporaryDirectory() as w:
         try:N['already_passed'](d,p,'reboot','a'*40,tested)
         except SystemExit as e:assert 'other packages' in str(e)
         else:raise AssertionError('observation of another release accepted')
+    for guest in ('','GUEST Ubuntu | 22.04 | amd64\n','GUEST Ubuntu | 24.04 | arm64\n'):
+        observe(header(*tested),guest)
+        try:N['already_passed'](d,p,'reboot','a'*40,tested)
+        except SystemExit as e:assert 'Existing observation of reboot' in str(e)
+        else:raise AssertionError('observation of another system accepted')
     # Development shortcuts cannot reach formal acceptance.
     for script,args in (('native-acceptance.py',['run','--platform',p,'--config',str(d/'c'),'--dir',w,'--packages',w,'--candidate',str(d/'c'),'--pubkey',str(d/'c'),'--commit','a'*40,'--disposable-lab','isolated-native-vm']),
                         ('acceptance-evidence.py',['record','--dir',w,'--platform',p,'--test','reboot','--commit','a'*40,'--','true'])):

@@ -50,7 +50,7 @@ The server shows the updates that the host really has.
 
 | Case | Class | Platforms | Procedure | Must be shown | Implementation |
 |---|---|---|---|---|---|
-| `inventory` | 3 | 8 linux, 3 windows | Request a new inventory and compare it with the package manager or Windows Update on the host. | Exactly the same updates; the vulnerability status is populated. | linux: **full**, `lab/linux/cases.py:inventory`<br>windows: **full**, `lab/windows/cases.py:inventory` |
+| `inventory` | 3 | 8 linux, 3 windows | Request a new inventory and compare it with the package manager or Windows Update on the host. | Exactly the same updates, system, version and architecture as the machine reports. The vulnerability result is newer than the inventory and covers exactly the installed packages; every finding names an installed version, and at least one matches an offered update. Fedora: reported as outside the coverage. Windows: exactly the installed programs. | linux: **full**, `lab/linux/cases.py:inventory`<br>windows: **full**, `lab/windows/cases.py:inventory` |
 
 ## R-RIGHTS
 

@@ -221,6 +221,23 @@ def observation_header(commit, platform, test, index_sha, candidate, artifacts):
             + ''.join(f"ARTIFACT {a['name']} {a['sha256']}\n" for a in sorted(artifacts, key=lambda a: a['name'])))
 
 
+def guest_line(os, version, arch):
+    """What the tested machine said about itself. The lab reads it from the guest after every start."""
+    return f'GUEST {os} | {version} | {arch}'
+
+
+def observed_guest(log, platform):
+    """(os, version, architecture) in the log of a native test. ValueError unless it names exactly one
+    machine type, and one that the requirement for this platform allows."""
+    rows = {line for line in log.decode('utf-8', 'replace').splitlines() if line.startswith('GUEST ')}
+    m = re.fullmatch(r'GUEST ([^|]+) \| ([^|]+) \| ([^| ]+)', rows.pop()) if len(rows) == 1 else None
+    if not m:
+        raise ValueError('the log does not name one tested operating system, version and architecture (GUEST line)')
+    if m[1] != platform['os'] or not re.fullmatch(platform['osVersion'], m[2]) or m[3] != platform['arch']:
+        raise ValueError(f"tested on {m[1]} {m[2]} {m[3]}, not on {platform['os']} ({platform['osVersion']}) {platform['arch']}")
+    return m[1], m[2], m[3]
+
+
 def candidate_digest(directory):
     """Manifest digest that the server-image document approves; that document is verified on its own."""
     try:
@@ -370,6 +387,11 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                                                 binding['candidateManifestDigest'], arts if ok_arts else [])
                     check(data.startswith(wanted.encode()) and data.endswith(b'\nRESULT PASS\n'),
                           label + ': the observation names other packages, another release index or another candidate')
+                    try:
+                        check(observed_guest(data, platform) == (plat.get('os'), plat.get('osVersion'), plat.get('arch')),
+                              label + ': the document names another operating system, version or architecture than the machine reported')
+                    except (ValueError, AttributeError) as exc:
+                        check(False, label + ': ' + str(exc))
                 if bound_images:
                     lines = set(data.decode('utf-8', 'replace').splitlines())
                     check(any(isinstance(i, str) and 'IMAGE ' + i in lines for i in bound_images),

@@ -16,7 +16,10 @@ server/         upgrade.py: the server upgraded to a controlled newer release
 
 - Machine names and the lab name must start with `pph-lab-`.
 - `vm.uuid` is the machine UUID. The hypervisor must report it before every operation, and the guest behind the SSH address must report the same one, together with the marker, before the first command after every start. The machine that is reset is therefore the machine that is tested.
-- Proxmox: also exactly that name, the tag `pph-lab`, no template flag, no passed-through device and only the configured lab bridge, for the VM and for the snapshot. A locked VM is refused; the lock is never skipped.
+- A reset destroys the content of every writable disk, so each must belong to the machine alone. Proxmox: only volumes named `vm-<vmid>-…`, not shared, no device path. Any other hypervisor: `disks` prints the writable disks, and their file names must begin with the machine name.
+- Proxmox: also exactly that name, the tag `pph-lab`, no template flag, passed-through device, raw argument or hook, and only the configured lab bridge, for the running, the pending and the snapshot configuration. A locked VM is refused; the lock is never skipped.
+- QEMU: `args` is a closed list (`lab/driver.py`); the only writable disk is `run.qcow2` on top of `base.qcow2`. The directory must hold the file `lab-machine` with `<name> <uuid>`. A process or image that matches only in part is left alone and stops the run.
+- `reset`, `start`, `poweroff`, `identity` and `disks` of any other hypervisor must each name the machine.
 - SSH accepts only the host key in `known_hosts` of that platform; arguments in `ssh` cannot relax this.
 - `must_not_reach` lists addresses of your own network that answer, for example a router and the hypervisor. A guest that reaches one of them, or cannot reach the lab server, is refused.
 - The guest must carry the lab name in `/etc/patchplan-lab` or `C:\ProgramData\patchplan-lab.txt`. `prepare` writes it and refuses a machine with an installed agent.
@@ -33,6 +36,10 @@ server/         upgrade.py: the server upgraded to a controlled newer release
 5. **Server:** the candidate image with an empty volume, port reachable only from the controller.
 6. **Releases:** `python3 -I lab/releases.py --work /lab/releases`.
 7. **Configuration:** copy `lab.example.json` outside the repository and fill it in. `server_image` is a command that prints the image reference with digest that the lab server runs; formal runs compare it with the candidate.
+
+## What a log proves
+
+After every start the guest is asked for its operating system, version and architecture. They must match the platform, and the log carries them as `GUEST <system> | <version> | <architecture>`. Recording, assembly and the release gate need exactly one such line. For a case done by hand, `lab.py facts` prints it; it changes nothing on the machine.
 
 ## Run
 

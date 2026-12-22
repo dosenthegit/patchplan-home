@@ -595,8 +595,8 @@ def evidence_tests(rel, good):
         d = Path(tempfile.mkdtemp(dir=work, prefix='rec-'))
         AF['write'](d, {k: v for k, v in base_docs.items() if k != 'debian-12'}, seed)
         for test_id in json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['platforms'][0]['tests']:
-            cmd = 'false' if test_id == failing else 'true'
-            subprocess.run(tool + ['record', '--dir', str(d), '--platform', 'debian-12', '--test', test_id, '--commit', commit, *tested, '--', cmd], capture_output=True)
+            cmd = 'echo "GUEST Debian | 12.8 | amd64"; ' + ('false' if test_id == failing else 'true')
+            subprocess.run(tool + ['record', '--dir', str(d), '--platform', 'debian-12', '--test', test_id, '--commit', commit, *tested, '--', 'sh', '-c', cmd], capture_output=True)
         subprocess.run(tool + ['assemble', '--dir', str(d), '--platform', 'debian-12', *tested, '--commit', commit, '--repo', str(repo),
                                '--source-kind', 'manual', '--source-id', 'fixture-run', '--operator', 'SYNTHETIC FIXTURE', '--os', 'Debian', '--os-version', '12.8',
                                '--arch', 'amd64', '--kind', 'vm', '--builder', 'fixture', '--tool', 'python=3'], check=True, capture_output=True)
@@ -631,6 +631,23 @@ def evidence_tests(rel, good):
     broken = work / 'broken-set'; shutil.copytree(good, broken)
     z = next(broken.glob('*-linux-amd64.zip')); z.write_bytes(z.read_bytes() + b'x')
     assert 'differs from the release index' in evidence('record', fresh, broken, candidate, *one).stderr
+    # The machine itself says what was tested. A PASS needs exactly one system, version and architecture,
+    # the required one, whatever is typed at the command line or claimed by a tester.
+    right = 'GUEST Debian | 12.8 | amd64'
+    for output, needle in (('', 'does not name one tested'), ('GUEST Debian | 11.9 | amd64', 'tested on Debian 11.9'), ('GUEST Ubuntu | 12.8 | amd64', 'tested on Ubuntu'), ('GUEST Debian | 12.8 | arm64', 'tested on Debian 12.8 arm64'),
+                           (right + '\nGUEST Debian | 12.9 | amd64', 'does not name one tested'), ('GUEST Debian 12.8 amd64', 'does not name one tested')):
+        d = Path(tempfile.mkdtemp(dir=work, prefix='guest-'))
+        r = evidence('record', d, good, candidate, '--test', 'reboot', '--', 'printf', '%s\\n', *output.split('\n'))
+        written = (d / 'logs/debian-12/reboot.log').read_text()
+        assert r.returncode and needle in written and written.endswith('\nRESULT FAIL\n') and json.loads((d / 'logs/debian-12/reboot.result.json').read_text())['result'] == 'FAIL', (output, written)
+        note = d / 'note.txt'; note.write_text('done by hand\n' + output + '\n'); shutil.rmtree(d / 'logs')
+        r = evidence('record', d, good, candidate, '--test', 'reboot', '--observed', 'PASS', '--notes', str(note))
+        assert r.returncode and needle in r.stderr and not (d / 'logs').exists(), (output, r.stderr)
+    note.write_text('done by hand\n' + right + '\n')
+    assert evidence('record', d, good, candidate, '--test', 'reboot', '--observed', 'PASS', '--notes', str(note)).returncode == 0
+    for typed in (['--os-version', '12.9'], ['--arch', 'arm64'], ['--os', 'Ubuntu']):
+        i = fields.index(typed[0]); r = evidence('assemble', recorded, good, candidate, *fields[:i], *typed, *fields[i + 2:])
+        assert r.returncode and 'One document is one machine' in r.stderr, r.stderr
     # A set that is exchanged while the test runs is noticed.
     swap = work / 'swap-set'; shutil.copytree(good, swap); z = next(swap.glob('*-linux-amd64.zip'))
     r = evidence('record', fresh, swap, candidate, '--test', 'reboot', '--', 'sh', '-c', f'echo x >> {z}')
@@ -657,6 +674,11 @@ def evidence_tests(rel, good):
         failures = run(docs)
         if label == 'claims inside the output': assert failures == [], failures; continue  # output cannot replace the header
         assert any('names other packages' in f for f in failures), (label, failures)
+    for label, new, needle in (('no system named', b'', 'does not name one tested'), ('other version', b'GUEST Debian | 11.9 | amd64\n', 'tested on Debian 11.9'), ('other architecture', b'GUEST Debian | 12.8 | arm64\n', 'arm64, not on'),
+                               ('other release than the document', b'GUEST Debian | 12.99 | amd64\n', 'names another operating system'), ('two machines', b'GUEST Debian | 12.8 | amd64\nGUEST Debian | 12.9 | amd64\n', 'does not name one tested')):
+        guest = next(l for l in base_docs['debian-12'][1]['logs/debian-12/reboot.log'].splitlines(True) if l.startswith(b'GUEST '))
+        failures = run(relabel(guest, new)); assert any(needle in f for f in failures), (label, failures)
+    print('PASS: the gate accepts a native result only for the operating system, version and architecture that the machine reported')
     assert any('another release' in f for f in run(changed(lambda d: d['debian-12'][0]['release'].__setitem__('candidateManifestDigest', 'sha256:' + '7' * 64))))
     print('PASS: native observations are bound to signed packages, release index and candidate when recorded, assembled and accepted')
     # Server image: record binds each log to the image; assemble derives digests from the manifest, index and metadata files.
