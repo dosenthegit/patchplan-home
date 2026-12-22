@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r'[a-f0-9]{40}')
 POLICY = json.loads((ROOT / 'release/risk-policy.json').read_text())
 FAMILIES = ('linux', 'windows', 'server')
+SENTINELS = POLICY['sentinels']
 MAX_AGE = dt.timedelta(days=POLICY['maxAgeDays'])
 
 
@@ -52,6 +53,10 @@ def component(path):
     return {'id': 'unknown', 'families': list(FAMILIES)}
 
 
+def affected(c):
+    return tuple(c['families']) + tuple(f + '-sentinel' for f in c.get('sentinels', []))
+
+
 def content(repo, commit, path, blob_id):
     """The bytes that count. Two files change in every release without changing what was tested."""
     if path in ('package.json', 'package-lock.json'):
@@ -70,6 +75,10 @@ def content(repo, commit, path, blob_id):
     return blob_id
 
 
+def base_images(text):
+    return ' '.join(sorted(re.findall(r'^FROM ((?:node|ghcr\.io/aquasecurity/trivy):\S+)', text, re.M)))
+
+
 def tree(repo, commit):
     """{path: (component, families, identity, blob)} for every tracked file of a commit."""
     result = {}
@@ -78,7 +87,7 @@ def tree(repo, commit):
         mode, _, blob_id = header.decode('ascii').split()
         path = raw.decode('utf-8', 'surrogateescape')
         c = component(path) if mode in ('100644', '100755') else {'id': 'unknown', 'families': list(FAMILIES)}
-        result[path] = (c['id'], tuple(c['families']), mode + ' ' + content(repo, commit, path, blob_id), blob_id)
+        result[path] = (c['id'], affected(c), mode + ' ' + content(repo, commit, path, blob_id), blob_id)
     return result
 
 
@@ -89,23 +98,30 @@ def digest(files, family):
 
 def classify(repo, old, new):
     """Component names and counts only; no path or file content in diagnostics."""
-    full = {'risk': 'full', 'components': ['unknown-history'], 'families': list(FAMILIES), 'changed': None}
+    full = {'risk': 'full', 'components': ['unknown-history'], 'families': list(FAMILIES), 'sentinels': list(SENTINELS), 'changed': None}
     if not ancestor(repo, old, new):
         return full
     try:
         a, b = tree(repo, old), tree(repo, new)
+        # The Node and Trivy releases of the image are part of the running server (see content()).
+        for files, commit in ((a, old), (b, new)):
+            if 'Dockerfile' in files:
+                files['Dockerfile#runtime'] = ('server-runtime', ('server', 'linux-sentinel', 'windows-sentinel'), base_images(blob(repo, commit, 'Dockerfile').decode()), None)
         changed = [path for path in {*a, *b} if a.get(path) != b.get(path)]
         # The server image is built and verified for every release; it is never reused.
         families = [f for f in FAMILIES if f == 'server' or digest(a, f) != digest(b, f)]
+        sentinels = [f for f in SENTINELS if f in families or digest(a, f + '-sentinel') != digest(b, f + '-sentinel')]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return full
     names = sorted({(b.get(path) or a[path])[0] for path in changed})
     risk = 'full' if set(families) == set(FAMILIES) else 'documentation' if set(names) <= {'documentation'} else 'targeted'
-    return {'risk': risk, 'components': names, 'families': families, 'changed': len(changed)}
+    return {'risk': risk, 'components': names, 'families': families, 'sentinels': sentinels, 'changed': len([p for p in changed if '#' not in p])}
 
 
-def eligible(change, family):
-    return family in ('linux', 'windows') and family not in change['families']
+def eligible(change, platform):
+    family = platform['family']
+    return (family in SENTINELS and family not in change['families']
+            and not (family in change['sentinels'] and platform['id'] == SENTINELS[family]))
 
 
 def reused_release(doc, platform, expected, index_sha, now, repo=ROOT):
@@ -115,7 +131,7 @@ def reused_release(doc, platform, expected, index_sha, now, repo=ROOT):
     """
     prior=doc['release']
     old,new=prior['gitCommit'],expected['gitCommit']
-    if not eligible(classify(repo,old,new),platform['family']):
+    if not eligible(classify(repo,old,new),platform):
         raise ValueError('Changes require fresh platform evidence')
     start=dt.datetime.fromisoformat(doc['startedAt'].replace('Z','+00:00'))
     end=dt.datetime.fromisoformat(doc['finishedAt'].replace('Z','+00:00'))
@@ -140,10 +156,10 @@ def plan(repo, base, current, requirements):
     change=classify(repo,base,current)
     rows=[]
     for p in requirements['platforms']:
-        reuse=eligible(change,p['family'])
+        reuse=eligible(change,p)
         rows.append(dict(platform=p['id'],tests=len(p['tests']),action='verify-prior-evidence-or-run' if reuse else 'run-current',
                          reason='nothing that can affect it changed; the gate still requires identical signed packages' if reuse
-                         else 'server image is never reused' if p['family']=='server' else 'affected by the change'))
+                         else 'server image is never reused' if p['family']=='server' else 'first platform of its family to meet the changed server' if p['family'] not in change['families'] else 'affected by the change'))
     return dict(schema='patchplan-home-risk-plan-v1',base=base,current=current,change=change,
                 freshTests=sum(p['tests'] for p in rows if p['action']=='run-current'),
                 reusableIfVerified=sum(p['tests'] for p in rows if p['action']!='run-current'),

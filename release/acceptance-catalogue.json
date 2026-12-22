@@ -776,7 +776,8 @@
    "criterion": "Everything works; the real client address reaches the login limit; an agent refuses an invalid certificate.",
    "components": [
     "server-agent-protocol",
-    "server-operation"
+    "server-deployment",
+    "server-process"
    ],
    "automation": {
     "server": {
@@ -794,7 +795,8 @@
    "criterion": "Blocked by the documented firewall rule or refused with 403; no password or token in clear text.",
    "components": [
     "server-agent-protocol",
-    "server-operation"
+    "server-deployment",
+    "server-process"
    ],
    "automation": {
     "server": {
@@ -812,7 +814,8 @@
    "criterion": "The job becomes unknown, revoked tokens stay revoked, the live database is never replaced in place.",
    "components": [
     "server-agent-protocol",
-    "server-operation"
+    "server-deployment",
+    "server-process"
    ],
    "automation": {
     "server": {
@@ -830,7 +833,8 @@
    "criterion": "Data kept, verified copy written first, no half migration, the older server refuses the newer database unchanged and starts again from the copy; a database from before 3.3.0 is refused unchanged.",
    "components": [
     "server-agent-protocol",
-    "server-operation"
+    "server-deployment",
+    "server-process"
    ],
    "automation": {
     "server": {

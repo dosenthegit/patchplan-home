@@ -26,12 +26,16 @@ with tempfile.TemporaryDirectory() as work:
                  'release/trust-roots.json','scripts/release-gate.py','lab/linux/cases.py','lab/windows/Cases.ps1','lab/driver.py'):put(name,'fixture')
     old=commit(r)
     ALL=['linux','windows','server']
-    def change(edit,risk,families,components=None):
+    PL={p['id']:p for p in json.loads((ROOT/'release/acceptance-requirements.json').read_text())['platforms']}
+    def change(edit,risk,families,components=None,sentinels=False):
         git(r,'checkout','-q','-f',old);edit();new=commit(r)
         p=P['classify'](r,old,new)
         assert (p['risk'],p['families'])==(risk,families),p
         assert components is None or p['components']==components,p
-        assert not P['eligible'](p,'server') and all(P['eligible'](p,f)==(f not in families) for f in ('linux','windows'))
+        assert not P['eligible'](p,PL['server-image'])
+        for x in PL.values():
+            first=x['id'] in ('ubuntu-24.04','windows-server-2025')
+            assert x['family']=='server' or P['eligible'](p,x)==(x['family'] not in families and not (sentinels and first)),(x['id'],p)
         return new
     change(lambda:put('README.md','x'),'documentation',['server'],['documentation'])
     change(lambda:put('public/styles.css','x'),'targeted',['server'],['interface'])
@@ -41,7 +45,15 @@ with tempfile.TemporaryDirectory() as work:
     change(lambda:put('package-lock.json',lock%('3.3.1','3.3.1','1')),'targeted',['server'])
     change(lambda:put('package-lock.json',lock%('3.3.0','3.3.0','2')),'full',ALL)
     change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.1","dependencies":{"a":"1"}}'),'full',ALL)
-    change(lambda:dockerfile('2'),'targeted',['server'])
+    change(lambda:dockerfile('2'),'targeted',['server'],['server-image','server-runtime'],sentinels=True)
+    change(lambda:put('home-login.mjs','x'),'targeted',['server'],['server-process'],sentinels=True)
+    change(lambda:put('reports.mjs','x'),'targeted',['server'],['server-process'],sentinels=True)
+    change(lambda:put('compose.yaml','x'),'targeted',['server'],['server-deployment'])
+    change(lambda:put('.github/workflows/ci.yml','x'),'targeted',['server'],['delivery-chain'])
+    change(lambda:put('scripts/a.test.mjs','x'),'targeted',['server'],['regression-tests'])
+    change(lambda:put('scripts/a.test.ps1','x'),'targeted',['windows','server'],['native-tests-windows'])
+    change(lambda:put('home-https.mjs','x'),'full',ALL,['server-agent-protocol'])
+    change(lambda:put('packaging/build.py','x'),'full',ALL,['packages-and-signing'])
     change(lambda:dockerfile(command='false'),'full',ALL)
     change(lambda:put('agents/go/main.go','x'),'targeted',['linux','server'],['agent-linux'])
     change(lambda:put('agents/windows/Runner.ps1','x'),'targeted',['windows','server'],['agent-windows'])
@@ -127,4 +139,7 @@ while queue:
     seen.add(f)
     if f not in ('server.mjs','trivy-central.mjs'):queue+=re.findall(r"from '\./([a-z-]+\.mjs)'",(ROOT/f).read_text())
 assert all(P['component'](f)['id']=='server-agent-protocol' for f in seen-{'trivy-central.mjs'}),seen  # the scanner only adds findings to stored inventories
+assert all(len(c['why'])>40 for c in P['POLICY']['components'])
+served=set(re.findall(r"from '\./([a-z-]+\.mjs)'",(ROOT/'server.mjs').read_text()))
+assert all(P['component'](f)['id'] in ('server-agent-protocol','server-process') for f in served),served  # nothing in the server process is interface only
 print('PASS: every tracked file has a component; all modules behind the agent API require native acceptance')
