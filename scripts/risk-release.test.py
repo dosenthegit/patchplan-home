@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as work:
     ci=w/'ci';ci.mkdir()
     (ci/'ci-verification.json').write_text('fixture')
     (ci/'ci-results.json').write_text(json.dumps(dict(commit=c['commit'],run='https://example.invalid/actions/runs/123',
-          jobs={'linux':'PASS','windows':'PASS','migration-323':'PASS'})))
+          jobs={'linux':'PASS','windows':'PASS'})))
     out=w/'observations'
     O['emit'](e,ci,out,'2026-12-01T12:00:00Z','456','123')
     a=O['validate'](out,e/'candidate.json')

@@ -86,13 +86,7 @@ def sha(raw):
 def ci_check(doc, repo, commit, run_id):
     require(doc.get('commit') == commit and doc.get('run') == f'https://github.com/{repo}/actions/runs/{run_id}',
             'CI result is for another commit or run')
-    require(doc.get('jobs') == {'linux': 'PASS', 'windows': 'PASS', 'migration-323': 'PASS'},
-            'CI result does not cover every mandatory job')
-    baseline = json.loads((ROOT / 'release/baseline-3.2.3.json').read_text())
-    m = doc.get('migration', {})
-    require(m.get('result') == 'PASS' and m.get('commit') == commit and
-            m.get('baselineSha256') == baseline['sha256'] and m.get('exitCode') == 0,
-            'Pinned migration evidence failed or differs')
+    require(doc.get('jobs') == {'linux': 'PASS', 'windows': 'PASS'}, 'CI result does not cover every mandatory job')
 
 
 def verify_ci(run_id, destination):
@@ -114,7 +108,7 @@ def verify_ci(run_id, destination):
             '--signer-workflow', repo + '/.github/workflows/ci.yml',
             '--source-digest', commit, '--source-ref', 'refs/heads/main',
             '--deny-self-hosted-runners', '--format', 'json', stdout=out)
-    print('PASS: exact main commit, all CI jobs, pinned migration, verified CI attestation')
+    print('PASS: exact main commit, all CI jobs, verified CI attestation')
 
 
 def package_endpoint(candidate):

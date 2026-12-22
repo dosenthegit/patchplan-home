@@ -19,17 +19,12 @@ def main():
     for bad in ('|| true', '|| echo', 'continue-on-error', '|| :', 'set +e', '|| exit 0'):
         assert bad not in wf, 'failure masking in the workflow: ' + bad
     jobs = job_blocks(wf)
-    assert {'linux', 'migration-323', 'windows', 'release-readiness'} <= set(jobs), sorted(jobs)
+    assert {'linux', 'windows', 'release-readiness'} <= set(jobs), sorted(jobs)
     m = re.search(r'needs: \[([^\]]*)\]', jobs['release-readiness'])
     needs = {x.strip() for x in m.group(1).split(',')} if m else set()
     assert needs == set(jobs) - {'release-readiness'}, f'release-readiness must depend on every other job: {needs}'
     for m in re.finditer(r'if: always\(\)\n(.*)\n', wf):
         assert 'uses: actions/upload-artifact' in m.group(1), 'if: always() is only allowed for keeping results: ' + m.group(1)
-    migration = jobs['migration-323']
-    assert 'sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json' in migration
-    assert 'PATCHPLAN_HOME_323_ZIP_SHA256' not in wf, 'the baseline digest must come from the repository, not a CI variable'
-    readiness = jobs['release-readiness']
-    assert "migration['result'] == 'PASS'" in readiness and "migration['commit'] == os.environ['GITHUB_SHA']" in readiness
     # K-16/K-18: the isolated Node stage needs the OpenSSL executable.
     dockerfile = (ROOT / 'Dockerfile').read_text()
     node_stage = dockerfile.split('FROM build AS test-node\n', 1)[1].split('\nFROM ', 1)[0]
@@ -120,16 +115,16 @@ def main():
     assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
     assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
     assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
-    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
+    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
     for action, commit in pins.items():
         assert set(re.findall(r'actions/' + action + r'@([^\s]+)', wf)) == {commit}, action
     assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)', wf))
     assert 'Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
     assert 'Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
-    for block in (jobs['linux'], jobs['migration-323'], jobs['windows']):
+    for block in (jobs['linux'], jobs['windows']):
         assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
-    for suite in ('ci-migration', 'ci-workflow', 'image-packages', 'windows-task-policy', 'release-gate'):
+    for suite in ('ci-workflow', 'upgrade-recovery', 'image-packages', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite
     assert re.search(r"Get-ChildItem scripts -Filter '\*\.test\.ps1'", jobs['windows']), 'Windows job must run every PowerShell test'
     # K-13/K-27: CI builds both modes, but its signed image is a throwaway

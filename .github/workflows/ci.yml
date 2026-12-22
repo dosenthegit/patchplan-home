@@ -1,7 +1,7 @@
 # Patchplan Home 3.3.0 CI (E: H-03, N-04; cross-review K-02). No job publishes anything or uses a production
 # private key. The signed runtime regression uses a disposable, locally generated test key.
 # No step masks a failure (no or-true/or-echo fallbacks, no error continuation), and
-# the release-readiness job runs only when every test job, including the 3.2.3 migration, passed.
+# the release-readiness job runs only when every test job passed.
 name: ci
 on:
   push:
@@ -51,7 +51,7 @@ jobs:
       - name: Python suites
         run: |
           set -e
-          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu image-packages production-pipeline; do python3 -I scripts/$t.test.py; done
+          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-workflow windows-task-policy agent-menu image-packages production-pipeline; do python3 -I scripts/$t.test.py; done
           python3 -I scripts/check-shared-sources.py
           python3 -I scripts/check-git-files.py
           python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
@@ -79,25 +79,6 @@ jobs:
       - name: Keep the signed regression image metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: signed-test-image-metadata, path: signed-test-image-metadata.json, if-no-files-found: error}
-  migration-323:
-    # K-02: PASS only for the baseline whose SHA-256 is pinned in release/baseline-3.2.3.json and a
-    # passing migration test. A missing baseline is BLOCKED and fails this job; so does a tampered
-    # baseline, a failed test and an interrupted test. Configure the repository variable
-    # PATCHPLAN_HOME_323_ZIP_URL (owner-controlled HTTPS location of the 3.2.3 source archive).
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
-        # These dependency-free modules have no go.sum; disable the default cache.
-        with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with: {node-version: '26'}
-      - name: Migration from the pinned 3.2.3 baseline (chroot, fixture Guard/runtime)
-        run: sudo python3 -I scripts/ci-migration-test.py --url "${{ vars.PATCHPLAN_HOME_323_ZIP_URL }}" --result migration-result.json
-      - name: Keep the migration result and log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: migration-323, path: 'migration-result.json*', if-no-files-found: error}
   windows:
     runs-on: windows-latest
     steps:
@@ -160,24 +141,20 @@ jobs:
     # to the commit) with a verifiable GitHub artifact attestation. It is not release approval: the
     # release owner verifies the attestation and signs evidence with the acceptance key
     # (docs/RELEASE-ACCEPTANCE.md), and scripts/release-gate.py decides.
-    needs: [linux, migration-323, windows]
+    needs: [linux, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: migration-323, digest-mismatch: error}
       - name: CI results for this commit
         run: |
           set -e
           python3 - <<'PY'
           import json, os
-          migration = json.load(open('migration-result.json'))
-          assert migration['result'] == 'PASS' and migration['commit'] == os.environ['GITHUB_SHA'], migration
           doc = {'commit': os.environ['GITHUB_SHA'], 'run': os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY'] + '/actions/runs/' + os.environ['GITHUB_RUN_ID'],
-                 'jobs': {'linux': 'PASS', 'windows': 'PASS', 'migration-323': migration['result']}, 'migration': migration}
+                 'jobs': {'linux': 'PASS', 'windows': 'PASS'}}
           json.dump(doc, open('ci-results.json', 'w'), sort_keys=True, indent=1)
           PY
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3

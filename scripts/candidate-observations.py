@@ -33,14 +33,14 @@ def emit(evidence, ci_dir, out, started, run_id, ci_id):
          and diag['scanDecision']['passed'] is True and diag['scanDecision']['reviewRequired'] is c['criticalReviewRequired']
          and diag['candidateGate']['blocked'] is False and diag['commit']==c['commit']
          and diag['selectedManifestDigest']==c['manifestDigest'])
-    need(ci['commit']==c['commit'] and ci['jobs']=={'linux':'PASS','windows':'PASS','migration-323':'PASS'}
+    need(ci['commit']==c['commit'] and ci['jobs']=={'linux':'PASS','windows':'PASS'}
          and ci['run'].endswith('/actions/runs/'+ci_id) and (ci_dir/'ci-verification.json').stat().st_size>0)
     need(COMMIT.fullmatch(c['commit']) and all(HEX.fullmatch(c[k].removeprefix('sha256:')) and c[k].startswith('sha256:') for k in ('indexDigest','manifestDigest')))
     need(NUMBER.fullmatch(run_id) and NUMBER.fullmatch(ci_id))
     finish=dt.datetime.now(dt.timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
     scan_hash=sha(evidence/'scan/server-image.trivy.json')
     notes={'docker-build':'Protected candidate build, signing gate, raw OCI binding and runtime smoke passed.',
-           'ci-linux':'Exact main CI and migration verified by GitHub attestation before candidate signing.',
+           'ci-linux':'Exact main CI verified by GitHub attestation before candidate signing.',
            'ci-windows':'Exact main CI Windows suite verified by GitHub attestation before candidate signing.'}
     if not c['criticalReviewRequired']:
         notes['image-scan']='Exact manifest scan and scanner policy passed with no unresolved CRITICAL findings. Owner review remains required.'

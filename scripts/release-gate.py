@@ -36,7 +36,6 @@ It never signs anything and never needs a private key. Synthetic test evidence i
 import argparse
 import datetime
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -138,233 +137,76 @@ def verify_launchers(d, pubkey, entries, check):
 
 
 # --- 4: Dockerfile ------------------------------------------------------------------------------
-INSTRUCTIONS = {'FROM', 'RUN', 'CMD', 'LABEL', 'MAINTAINER', 'EXPOSE', 'ENV', 'ADD', 'COPY', 'ENTRYPOINT', 'VOLUME',
-                'USER', 'WORKDIR', 'ARG', 'ONBUILD', 'STOPSIGNAL', 'HEALTHCHECK', 'SHELL'}
-FLAGS = {'FROM': {'platform'}, 'COPY': {'from', 'chown', 'chmod', 'link', 'parents', 'exclude'},
-         'ADD': {'chown', 'chmod', 'link', 'exclude'}, 'RUN': {'mount', 'network', 'security'}}
-MOUNT_KEYS = {'type', 'from', 'source', 'src', 'target', 'dst', 'destination', 'id', 'sharing', 'readonly', 'ro', 'rw',
-              'readwrite', 'mode', 'uid', 'gid', 'required', 'size', 'env'}
-VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}$]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)')
-
-
-class Instruction:
-    def __init__(self, line, keyword, flags, rest, json_args):
-        self.line, self.keyword, self.flags, self.rest, self.json = line, keyword, flags, rest, json_args
-
-    def args(self):
-        return self.json if self.json is not None else self.rest.split()
-
-
-def parse_dockerfile(text):
-    """Parse a Dockerfile the way BuildKit reads it (K-12).
-
-    Returns (directives, annotations, instructions, errors). Whitespace is any mix of spaces and
-    tabs, keywords are case-insensitive, a backslash at the end of a line (trailing whitespace
-    allowed) continues it, and comment or empty lines inside a continuation are dropped. Syntax
-    this verifier cannot read with certainty - a different escape character, heredocs, unknown
-    instructions or flags, an unterminated continuation or a malformed JSON form - is an error, so
-    an image reference can never hide in it.
-    """
-    directives, annotations, instructions, errors = {}, [], [], []
-    lines = text.split('\n')
-    i, in_directives = 0, True
-    while i < len(lines):
-        raw = lines[i]
-        number = i + 1
-        stripped = raw.strip()
-        i += 1
-        if in_directives:
-            m = re.fullmatch(r'#[ \t]*([A-Za-z]+)[ \t]*=[ \t]*(.*?)[ \t]*', raw)
-            if m and m.group(1).lower() in ('syntax', 'escape', 'check'):
-                key = m.group(1).lower()
-                if key in directives:
-                    errors.append(f'line {number}: repeated parser directive {key}')
-                directives[key] = (m.group(2), number)
-                continue
-            in_directives = False
-        if not stripped:
-            continue
-        if stripped.startswith('#'):
-            m = re.fullmatch(r'#\s*release-gate:\s*(.*)', stripped)
-            if m:
-                annotations.append((m.group(1).strip(), number))
-            continue
-        logical, start = raw, number
-        while re.search(r'\\[ \t]*$', logical):
-            logical = re.sub(r'\\[ \t]*$', ' ', logical)
-            while i < len(lines) and (not lines[i].strip() or lines[i].lstrip().startswith('#')):
-                i += 1  # BuildKit drops comment and empty lines inside a continuation
-            if i >= len(lines):
-                errors.append(f'line {start}: unterminated line continuation')
-                break
-            logical += lines[i]
-            i += 1
-        m = re.fullmatch(r'\s*([A-Za-z]+)(?:\s+(.*?))?\s*', logical, re.S)
-        if not m or m.group(1).upper() not in INSTRUCTIONS:
-            errors.append(f'line {start}: unsupported or unknown instruction: {logical.strip()[:60]}')
-            continue
-        keyword, rest = m.group(1).upper(), (m.group(2) or '')
-        if keyword in ('RUN', 'COPY', 'ADD') and re.search(r'<<-?\s*["\']?[A-Za-z_]', rest):
-            errors.append(f'line {start}: heredoc syntax is not supported by the release gate')
-            continue
-        flags = []
-        if keyword in FLAGS:
-            while True:
-                fm = re.match(r'--([A-Za-z][A-Za-z0-9-]*)(?:=(\S*))?(?:\s+|$)', rest)
-                if not fm:
-                    break
-                if fm.group(1) not in FLAGS[keyword]:
-                    errors.append(f'line {start}: unsupported flag --{fm.group(1)} for {keyword}')
-                flags.append((fm.group(1), fm.group(2)))
-                rest = rest[fm.end():]
-            if rest.startswith('-'):
-                errors.append(f'line {start}: cannot parse {keyword} flags: {rest[:40]}')
-        json_args = None
-        if keyword in ('COPY', 'ADD', 'RUN', 'CMD', 'ENTRYPOINT', 'SHELL', 'VOLUME') and rest.startswith('['):
-            try:
-                json_args = json.loads(rest)
-                if not (isinstance(json_args, list) and all(isinstance(x, str) for x in json_args)):
-                    raise ValueError
-            except ValueError:
-                if keyword in ('COPY', 'ADD'):
-                    errors.append(f'line {start}: {keyword} JSON form cannot be parsed')
-                json_args = None
-        instructions.append(Instruction(start, keyword, flags, rest, json_args))
-    escape = directives.get('escape')
-    if escape and escape[0] != '\\':
-        errors.append(f'line {escape[1]}: escape directive {escape[0]!r} is not supported by the release gate')
-    return directives, annotations, instructions, errors
-
-
-def _expand(ref, values):
-    """Replace $NAME, ${NAME} and ${NAME:-default}; returns (text, unresolved names, used names)."""
-    unresolved, used = [], []
-
-    def sub(m):
-        name, default = m.group(1) or m.group(3), m.group(2)
-        used.append(name)
-        if values.get(name, '') != '':
-            return values[name]
-        if default is not None:
-            return default
-        unresolved.append(name)
-        return ''
-    text = VARIABLE.sub(sub, ref)
-    if '$' in text or '\\' in text:  # ${X:+y}, ${X:?e}, nested or escaped forms: not read reliably
-        unresolved.append('unsupported variable syntax')
-    return text, unresolved, used
+# The release Dockerfile uses a small, fixed part of the Dockerfile language. Everything else is
+# refused, so an image reference cannot hide in syntax that this gate does not read. BuildKit's own
+# record of the resolved base images is compared with the same digests in verify_server_image.
+PINNED = re.compile(r'[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}')
+STAGE = re.compile(r'[a-z][a-z0-9-]*')
+PACKAGE_STAGE = 'packages-${PATCHPLAN_PACKAGES}'  # the only variable in an image reference
+PACKAGE_MODES = ('build', 'prebuilt')
+PLAIN = ('ARG', 'ENV', 'WORKDIR', 'USER', 'EXPOSE', 'CMD', 'HEALTHCHECK')
 
 
 def check_dockerfile(text):
-    """Return (failures, external image references) for a Dockerfile (K-03, K-12)."""
-    directives, annotations, instructions, failures = parse_dockerfile(text)
-    failures = list(failures)
-    externals = []
-    allow = {}
-    for note, number in annotations:
-        m = re.fullmatch(r'arg\s+([A-Za-z_][A-Za-z0-9_]*)=([A-Za-z0-9._:/@|-]+)', note)
-        if not m:
-            failures.append(f'line {number}: unreadable release-gate annotation: {note}')
+    """Return (failures, external image references) for the release Dockerfile (K-03, K-12)."""
+    failures, externals, stages = [], set(), []
+    lines, logical = [], ''
+    for number, line in enumerate(text.split('\n'), 1):
+        if re.match(r'#\s*(syntax|escape|check)\s*=', line, re.I) or re.search(r'[^\x20-\x7e]', line):
+            failures.append(f'line {number}: parser directives, tabs and non-ASCII text are not allowed')
+        if not line.strip() or line.lstrip().startswith('#'):
             continue
-        allow[m.group(1)] = m.group(2).split('|')
-    if 'syntax' in directives:  # an external frontend image
-        ref = directives['syntax'][0]
-        externals.append(ref)
-        if not re.fullmatch(r'[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}', ref):
-            failures.append('Dockerfile frontend not pinned by a full sha256 digest: ' + ref)
-    global_args, stages, local_args, seen_from = {}, [], {}, False
-
-    def classify(ref, where, values):
-        text, unresolved, used = _expand(ref, values)
-        if unresolved:
-            failures.append(f'{where}: unresolved variable {", ".join(unresolved)} in {ref}')
-            return
-        candidates = [text]
-        names = sorted(set(used))
-        for name in names:
-            if name not in allow:
-                failures.append(f'{where}: build argument {name} in an image reference has no "# release-gate: arg" allowlist')
-                return
-        if names:  # a build argument can be overridden: every allowed value must stay safe
-            candidates = [_expand(ref, dict(values, **dict(zip(names, combo))))[0] for combo in itertools.product(*(allow[n] for n in names))]
-        for c in candidates:
-            if c.lower() == 'scratch' or c.lower() in stages:
+        if re.search(r'\\[ ]+$', line):
+            failures.append(f'line {number}: space after a line continuation')
+        if line.endswith('\\'):
+            logical += line[:-1] + ' '
+            continue
+        lines.append((number, logical + line))
+        logical = ''
+    if logical:
+        failures.append('unterminated line continuation')
+    for number, line in lines:
+        keyword, _, rest = line.partition(' ')
+        rest = rest.strip()
+        if '<<' in rest:
+            failures.append(f'line {number}: heredoc syntax is not allowed')
+        elif keyword == 'FROM':
+            m = re.fullmatch(r'(\S+)(?: AS (\S+))?', rest)
+            if not m or m.group(2) and (not STAGE.fullmatch(m.group(2)) or m.group(2) in stages):
+                failures.append(f'line {number}: unreadable FROM or stage name: {rest}')
                 continue
-            externals.append(c)
-            if not re.fullmatch(r'[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}', c):
-                failures.append(f'{where}: external image not pinned by a full sha256 digest: {c}')
-
-    def arg_definition(rest, table, inherit):
-        for item in rest.split():
-            name, eq, default = item.partition('=')
-            if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name):
-                failures.append('ARG: cannot parse ' + rest)
-                continue
-            table[name] = default.strip('"\'') if eq else inherit.get(name, '')
-
-    for ins in instructions:
-        where = f'line {ins.line}: {ins.keyword}'
-        if ins.keyword == 'ARG':
-            if not seen_from:
-                arg_definition(ins.rest, global_args, {})
-            else:
-                arg_definition(ins.rest, local_args, global_args)
-        elif ins.keyword == 'FROM':
-            seen_from = True
-            local_args = {}
-            tokens = ins.rest.split()
-            if len(tokens) not in (1, 3) or (len(tokens) == 3 and tokens[1].upper() != 'AS'):
-                failures.append(f'{where}: cannot parse')
-                continue
-            classify(tokens[0], where, global_args)
-            if len(tokens) == 3:
-                name = tokens[2].lower()
-                if not re.fullmatch(r'[a-z][a-z0-9_.-]*', name) or name in stages:
-                    failures.append(f'{where}: invalid or duplicate stage name {tokens[2]}')
-                stages.append(name)
-            else:
-                stages.append(str(len(stages)))
-        elif ins.keyword in ('COPY', 'ADD'):
-            if not seen_from:
-                failures.append(f'{where}: before the first FROM')
-            for name, value in ins.flags:
-                if name == 'from':
-                    if value is None or value == '':
-                        failures.append(f'{where}: empty --from')
-                    elif value.isdigit():
-                        if int(value) >= len(stages) - 1:
-                            failures.append(f'{where}: --from={value} is not an earlier stage')
-                    else:
-                        classify(value, where + ' --from', dict(global_args, **local_args))
-            args = ins.args()
-            if len(args) < 2:
-                failures.append(f'{where}: needs a source and a destination')
-            for source in args[:-1]:
-                if re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', source) or source.startswith('git@'):
-                    failures.append(f'{where}: remote URL source is not reproducible: {source}')
-        elif ins.keyword == 'RUN':
-            for name, value in ins.flags:
-                if name == 'mount':
-                    options = dict(o.partition('=')[::2] for o in (value or '').split(',') if o)
-                    unknown = set(options) - MOUNT_KEYS
-                    if not value or unknown:
-                        failures.append(f'{where}: cannot read --mount={value}')
-                    if 'from' in options:
-                        classify(options['from'], where + ' --mount from', dict(global_args, **local_args))
-                elif name == 'network' and value not in ('none', 'default'):
-                    failures.append(f'{where}: --network={value} is not allowed')
-                elif name == 'security' and value != 'sandbox':
-                    failures.append(f'{where}: --security={value} is not allowed')
-        elif ins.keyword == 'ONBUILD':
-            failures.append(f'{where}: ONBUILD is not allowed in a release Dockerfile')
-        elif not seen_from and ins.keyword != 'ARG':
-            failures.append(f'{where}: before the first FROM')
+            ref = m.group(1)
+            if ref == PACKAGE_STAGE:
+                if not {'packages-' + mode for mode in PACKAGE_MODES} <= set(stages):
+                    failures.append(f'line {number}: package stages must be defined before they are selected')
+            elif PINNED.fullmatch(ref):
+                externals.add(ref)
+            elif ref != 'scratch' and ref not in stages:
+                failures.append(f'line {number}: external image not pinned by a full sha256 digest: {ref}')
+            stages.append(m.group(2) or '')
+        elif keyword == 'ARG' and rest.startswith('PATCHPLAN_PACKAGES') and rest not in ('PATCHPLAN_PACKAGES', 'PATCHPLAN_PACKAGES=build'):
+            failures.append(f'line {number}: unexpected package mode default: {rest}')
+        elif not stages and keyword != 'ARG':
+            failures.append(f'line {number}: {keyword} before the first FROM')
+        elif keyword == 'RUN':
+            if rest.startswith(('-', '[')):
+                failures.append(f'line {number}: RUN options and JSON form are not allowed')
+        elif keyword == 'COPY':
+            m = re.fullmatch(r'(?:--from=(\S+) )?(?:--chown=\d+:\d+ )?([^-\[\s]\S*(?: [^-\s]\S*)+)', rest)
+            if not m:
+                failures.append(f'line {number}: unreadable COPY: {rest[:60]}')
+            elif m.group(1) and m.group(1) not in stages[:-1]:
+                failures.append(f'line {number}: COPY --from is not an earlier stage: {m.group(1)}')
+            elif re.search(r'://|@', m.group(2)):
+                failures.append(f'line {number}: COPY from a remote source is not allowed')
+        elif keyword not in PLAIN:
+            failures.append(f'line {number}: instruction is not allowed: {keyword[:40]}')
     if not stages:
         failures.append('Dockerfile has no FROM')
-    return failures, sorted(set(externals))
+    return failures, sorted(externals)
 
 
-# --- 5: acceptance evidence ---------------------------------------------------------------------
+# --- 5: evidence --------------------------------------------------------------------------------
 def _parse_time(value):
     if not isinstance(value, str) or not STAMP.fullmatch(value):
         raise ValueError('timestamp must be RFC 3339 UTC (…Z)')

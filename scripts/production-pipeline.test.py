@@ -63,14 +63,11 @@ def core(work):
     diag=(evidence.parent/'candidate-digest-diagnostics.json').read_text()
     assert 'ignored-sensitive-fixture' not in diag
     assert json.loads(diag)['sourceChecks']=={'before':{'clean':True,'statusRecords':0},'after':{'clean':False,'statusRecords':1}}
-    baseline = json.loads((ROOT/'release/baseline-3.2.3.json').read_text())
-    ci = {'commit': COMMIT, 'run': f'https://github.com/{REPO}/actions/runs/123',
-          'jobs': {'linux':'PASS','windows':'PASS','migration-323':'PASS'},
-          'migration': {'commit':COMMIT,'result':'PASS','baselineSha256':baseline['sha256'],'exitCode':0}}
+    ci = {'commit': COMMIT, 'run': f'https://github.com/{REPO}/actions/runs/123', 'jobs': {'linux':'PASS','windows':'PASS'}}
     P['ci_check'](ci, REPO, COMMIT, '123')
-    for change in ({'commit':'b'*40}, {'jobs':{'linux':'PASS'}},
-                   {'migration':dict(ci['migration'],baselineSha256='0'*64)}, {'run':'https://example.invalid/'}):
-        reject(lambda: P['ci_check'](dict(ci, **change), REPO, COMMIT, '123'), 'CI' if 'migration' not in change else 'migration')
+    for change in ({'commit':'b'*40}, {'jobs':{'linux':'PASS'}}, {'jobs':{'linux':'PASS','windows':'FAIL'}}, {'jobs':{'linux':'PASS','windows':'PASS','extra':'FAIL'}},
+                   {'run':'https://example.invalid/'}):
+        reject(lambda: P['ci_check'](dict(ci, **change), REPO, COMMIT, '123'), 'CI')
     trusted_run={'head_sha':COMMIT,'head_branch':'main','path':'.github/workflows/ci.yml',
                  'event':'push','status':'completed','conclusion':'success',
                  'head_repository':{'full_name':REPO}}

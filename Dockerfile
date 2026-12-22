@@ -19,10 +19,9 @@
 # replace the reference in one commit, rebuild twice (reproducible-build test) and record the
 # resolved digests in the server-image acceptance evidence. Never invent a digest.
 #
-# The only build argument that appears in an image reference is PATCHPLAN_PACKAGES. The gate
-# accepts it only with the allowlist below, and the build-args stage fails the build for any
-# other value, so a build argument cannot redirect a stage to an unpinned external image.
-# release-gate: arg PATCHPLAN_PACKAGES=build|prebuilt
+# The only variable in an image reference is PATCHPLAN_PACKAGES, and it selects one of two stages of
+# this file. scripts/release-gate.py accepts exactly the instructions used here and refuses every
+# other Dockerfile syntax; the build-args stage fails the build for any other package mode.
 ARG PATCHPLAN_PACKAGES=build
 
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS build-args
@@ -91,7 +90,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 nodejs 
 WORKDIR /repo
 COPY . .
 RUN set -e; mkdir -p /tests; \
-    for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-migration ci-workflow windows-task-policy agent-menu; do \
+    for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-workflow windows-task-policy agent-menu; do \
       python3 -I scripts/$t.test.py >> /tests/python.log 2>&1 || { cat /tests/python.log; exit 1; }; \
     done; \
     python3 -I scripts/check-shared-sources.py >> /tests/python.log; \

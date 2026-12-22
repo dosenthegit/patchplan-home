@@ -186,63 +186,35 @@ def dockerfile_tests():
     def bad(text, needle):
         f, _ = check(text)
         assert any(needle in x for x in f), (text, f)
-    ok(f'FROM node:26{d64} AS build\nFROM build AS test\nFROM scratch AS empty\nCOPY --from=build /a /b\n')
-    ok(f'FROM --platform=$BUILDPLATFORM golang:1.27{d64} AS go\nFROM go\nCOPY --from=0 /a /b\n')
-    ok(f'# release-gate: arg MODE=a|b\nARG MODE=a\nFROM python{d64} AS packages-a\nFROM python{d64} AS packages-b\nFROM packages-${{MODE}} AS packages\n')
-    ok(f'ARG BASE=node:26{d64}\n# release-gate: arg BASE=node:26{d64}\nFROM ${{BASE}} AS x\n')
-    bad('FROM node:26 AS build\n', 'not pinned by a full sha256 digest: node:26')
-    bad('FROM node:26@sha256:' + 'a' * 63 + '\n', 'not pinned')
-    bad('FROM node:26@sha256:' + 'a' * 65 + '\n', 'not pinned')
-    bad('FROM node:26@sha256:' + 'A' * 64 + '\n', 'not pinned')
-    bad('FROM node:26@sha256:' + 'g' * 64 + '\n', 'not pinned')
-    bad('FROM node:26@sha512:' + 'a' * 64 + '\n', 'not pinned')
-    bad(f'FROM node:26{d64} AS build\nFROM buildpack-deps:latest\n', 'not pinned by a full sha256 digest: buildpack-deps:latest')
-    bad(f'FROM node:26{d64} AS one\nFROM trivy-evil/image AS x\n', 'trivy-evil/image')
-    bad(f'FROM later AS first\nFROM node:26{d64} AS later\n', 'not pinned by a full sha256 digest: later')  # stage must be defined earlier
-    bad(f'ARG MODE=build\nFROM node:26{d64} AS packages-build\nFROM packages-${{MODE}}\n', 'no "# release-gate: arg" allowlist')
-    bad(f'# release-gate: arg MODE=build|evil\nARG MODE=build\nFROM node:26{d64} AS packages-build\nFROM packages-${{MODE}}\n', 'packages-evil')
-    bad(f'ARG BASE\nFROM ${{BASE}}\n', 'unresolved variable BASE')
-    bad(f'ARG TAG=26\n# release-gate: arg TAG=26\nFROM node:${{TAG}}\n', 'not pinned by a full sha256 digest: node:26')
-    bad(f'FROM node:26{d64} AS build\nCOPY --from=alpine:3 /bin/sh /sh\n', 'COPY --from: external image not pinned by a full sha256 digest: alpine:3')
-    ok(f'FROM node:26{d64} AS build\nCOPY --from=alpine:3{d64} /bin/sh /sh\n')
-    bad(f'FROM node:26{d64}\nRUN --mount=type=bind,from=busybox:1,target=/b true\n', 'RUN --mount from: external image not pinned')
-    bad(f'# syntax=docker/dockerfile:1\nFROM node:26{d64}\n', 'frontend not pinned')
-    bad(f'FROM --network=host node:26{d64}\n', 'unsupported flag')
-    bad(f'FROM node:26{d64}\nADD https://example.org/x /x\n', 'remote URL')
-    bad(f'FROM node:26{d64}\nONBUILD RUN x\n', 'ONBUILD')
-    # K-12: whitespace, case, continuations, JSON forms, flags, directives and unreadable syntax.
-    bad('FROM\tnode:26 AS build\n', 'not pinned by a full sha256 digest: node:26')
-    bad(f'FROM node:26{d64} AS one\nFROM \t node:26 AS two\n', 'not pinned by a full sha256 digest: node:26')
-    bad(f'from node:26{d64}\nfrom\tbusybox:1\n', 'busybox:1')
-    bad(f'FROM node:26{d64}\nRUN\t--mount=type=bind,from=busybox:1,target=/b true\n', 'RUN --mount from: external image not pinned')
-    bad(f'FROM node:26{d64}\nrun --mount=type=cache,target=/c \\\n  --mount=from=busybox:1,target=/b true\n', 'busybox:1')
-    ok(f'FROM\t--platform=$BUILDPLATFORM\tnode:26{d64}\tAS\tbuild\nFROM \t build \t AS test\nCOPY\t--from=build\t/a\t/b\n'
-       f'RUN  --mount=type=bind,from=build,target=/x \t true\n')
-    bad(f'FROM node:26{d64}\nADD ["https://example.org/x", "/x"]\n', 'remote URL')
-    bad(f'FROM node:26{d64}\nADD --chown=1:1 ["git@github.com:a/b.git", "/x"]\n', 'remote URL')
-    bad(f'FROM node:26{d64}\nADD\thttps://example.org/x /x\n', 'remote URL')
-    bad(f'FROM node:26{d64}\nCOPY ["a", "b"\n', 'JSON form cannot be parsed')
-    bad(f'FROM node:26{d64}\nCOPY --from=alpine:3 ["/bin/sh", "/sh"]\n', 'COPY --from: external image not pinned')
-    bad(f'FROM node:26{d64}\nCOPY --from=alpine:3 \\\n# a comment inside the continuation\n\n  /bin/sh /sh\n', 'COPY --from: external image not pinned')
-    bad(f'FROM node:26{d64} \\\n # comment\n AS build\nFROM \\\n# comment\n busybox:1\n', 'busybox:1')
-    bad(f'FROM node:26{d64}\nRUN true \\\n', 'unterminated line continuation')
-    bad('ARG BASE=busybox:1\nFROM ${BASE}\n', 'no "# release-gate: arg" allowlist')
-    bad('FROM ${BASE:+node}@sha256:' + 'a' * 64 + '\n', 'unresolved variable')
-    bad('ARG X=a\nFROM $${X}\n', 'unresolved variable')
-    bad(f'FROM node:26{d64} AS build\nARG SRC=alpine:3\nCOPY --from=$SRC /a /b\n', 'no "# release-gate: arg" allowlist')
-    bad(f'FROM node:26{d64} AS build\nCOPY --from=2 /a /b\n', 'not an earlier stage')
-    bad(f'FROM node:26{d64} AS build\nCOPY --from=missing /a /b\n', 'not pinned by a full sha256 digest: missing')
-    bad(f'# escape=`\nFROM node:26{d64}\n', 'escape directive')
-    bad(f'FROM node:26{d64}\nRUN <<EOF\ncurl evil\nEOF\n', 'heredoc')
-    bad(f'FROM node:26{d64}\nFETCH busybox:1\n', 'unknown instruction')
-    bad(f'FROM node:26{d64}\nRUN --network=host true\n', '--network=host is not allowed')
-    bad(f'FROM node:26{d64}\nRUN --security=insecure true\n', '--security=insecure is not allowed')
-    bad(f'FROM node:26{d64}\nRUN --mount=type=bind,from=build,evil=1 true\n', 'cannot read --mount')
-    bad(f'FROM node:26{d64}\nADD --checksum=sha256:{"a"*64} https://x/y /y\n', 'unsupported flag --checksum')
-    bad(f'FROM node:26{d64}\nCOPY --frm=alpine:3 /a /b\n', 'unsupported flag --frm')
-    bad(f'# syntax = docker/dockerfile:1\nFROM node:26{d64}\n', 'frontend not pinned')
-    ok(f'# syntax=docker/dockerfile:1.10@sha256:{"b"*64}\n# check=error=true\nFROM node:26{d64}\n')
-    bad('# release-gate: arg BROKEN\nFROM node:26' + d64 + '\n', 'unreadable release-gate annotation')
+    node = f'node:26{d64}'
+    stages = f'FROM {node} AS packages-build\nFROM {node} AS packages-prebuilt\n'
+    ok(f'# comment\nARG PATCHPLAN_PACKAGES=build\nFROM {node} AS build\nFROM build AS test\nFROM scratch AS empty\nCOPY --from=build /a /b\n')
+    ok(stages + 'FROM packages-${PATCHPLAN_PACKAGES} AS packages\nCOPY --from=packages-build --chown=0:0 /a/ b/ /c/\n')
+    ok(f'FROM {node}\nARG X\nENV A=b\nWORKDIR /a\nRUN a \\\n    && b \\\n  # comment\n\n    && c\nUSER 1:1\nEXPOSE 1\nHEALTHCHECK --interval=1s \\\n  CMD ["a"]\nCMD ["a", "b"]\n')
+    pin = 'not pinned by a full sha256 digest: '
+    for ref in ('node:26', 'node:26@sha256:' + 'a' * 63, 'node:26@sha256:' + 'a' * 65, 'node:26@sha256:' + 'A' * 64, 'node:26@sha256:' + 'g' * 64,
+                'node:26@sha512:' + 'a' * 64, '${BASE}', '$BASE', 'node:${TAG}' + d64, 'packages-$PATCHPLAN_PACKAGES', 'later'):
+        bad(f'FROM {node} AS one\nFROM {ref} AS x\nFROM {node} AS later\n', pin + ref)
+    bad(f'FROM {node} AS packages-build\nFROM packages-${{PATCHPLAN_PACKAGES}}\n', 'package stages must be defined')
+    bad('ARG PATCHPLAN_PACKAGES=evil\n' + stages, 'unexpected package mode default')
+    for text, needle in (
+            ('COPY --from=alpine:3 /bin/sh /sh', 'not an earlier stage'), (f'COPY --from=alpine:3{d64} /bin/sh /sh', 'not an earlier stage'),
+            ('COPY --from=0 /a /b', 'not an earlier stage'), ('COPY --from=missing /a /b', 'not an earlier stage'), ('COPY --from=$SRC /a /b', 'not an earlier stage'),
+            ('COPY --from=self /a /b', 'not an earlier stage'),
+            ('COPY --frm=alpine:3 /a /b', 'unreadable COPY'), ('COPY --link /a /b', 'unreadable COPY'), ('COPY ["a", "b"]', 'unreadable COPY'), ('COPY a', 'unreadable COPY'),
+            ('COPY --from=alpine:3 ["/bin/sh", "/sh"]', 'unreadable COPY'), ('COPY https://example.org/x /x', 'remote source'), ('COPY git@github.com:a/b.git /x', 'remote source'),
+            ('ADD https://example.org/x /x', 'instruction is not allowed: ADD'), ('ADD a b', 'instruction is not allowed: ADD'), ('ONBUILD RUN x', 'instruction is not allowed: ONBUILD'),
+            ('SHELL ["/x"]', 'instruction is not allowed: SHELL'), ('VOLUME /x', 'instruction is not allowed'), ('FETCH busybox:1', 'instruction is not allowed: FETCH'),
+            ('from busybox:1', 'instruction is not allowed: from'), ('run true', 'instruction is not allowed: run'), (' FROM busybox:1', 'instruction is not allowed'),
+            ('RUN --mount=type=bind,from=busybox:1,target=/b true', 'RUN options'), ('RUN --network=host true', 'RUN options'), ('RUN \\\n  --security=insecure true', 'RUN options'),
+            ('RUN ["a"]', 'RUN options'), ('RUN <<EOF\ncurl evil\nEOF', 'heredoc'), ('COPY <<EOF /x\nevil\nEOF', 'heredoc'), ('RUN true \\', 'unterminated'),
+            ('FROM\tbusybox:1', 'tabs'), ('FROM \\\n# comment\n busybox:1', pin + 'busybox:1'), ('FROM --platform=linux/amd64 busybox:1', 'unreadable FROM'),
+            ('FROM busybox:1 as x', 'unreadable FROM'), ('FROM ' + node + ' AS self', 'unreadable FROM'), ('RUN \u00a0x', 'non-ASCII')):
+        bad(f'FROM {node} AS self\n{text}\n', needle)
+    for directive in ('# syntax=docker/dockerfile:1', '# syntax = docker/dockerfile:1' + d64, '#escape=`', '# check=error=true', '#SYNTAX=x'):
+        bad(f'{directive}\nFROM {node}\n', 'parser directives')
+    bad(f'RUN true\nFROM {node}\n', 'before the first FROM')
+    bad('# nothing\n', 'no FROM')
     # K37: all four external image references are now pinned to the digests
     # actually resolved by the green RC5 build. Unpin the real Dockerfile in a
     # negative fixture to retain the previous fail-closed regression coverage.
@@ -253,10 +225,8 @@ def dockerfile_tests():
     unpinned = re.sub(r'@sha256:[a-f0-9]{64}(?=\s|$)', '', real)
     f, _ = check(unpinned)
     assert f and all('not pinned by a full sha256 digest' in x for x in f), f
-    print('PASS: Dockerfile digest pinning (K-03): length, characters, algorithm, false stages, ARG resolution and override allowlist, '
-          'scratch, --platform, stage index, COPY --from, RUN --mount, # syntax, ADD URL, ONBUILD; K-12: tabs, mixed whitespace, case, '
-          'continuations with comments, JSON forms, unknown flags and instructions, heredocs, escape directive, unsupported variables, '
-          'local ARG, wrong stage references; repository Dockerfile pinned; removing the pins is rejected')
+    print('PASS: release Dockerfile (K-03, K-12): only the fixed subset is accepted; unpinned, malformed or variable references, other '
+          'instructions, options, JSON forms, heredocs, directives and foreign stages are refused; the repository Dockerfile is pinned')
 
 
 def fixture_repo(work, dockerfile_text):

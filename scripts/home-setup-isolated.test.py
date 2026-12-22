@@ -90,7 +90,6 @@ def run_suite(work):
     for binary in ('getent','useradd','userdel'):
         write(root,'usr/bin/'+binary,'#!/bin/bash\nexit 0\n',0o755)
     write(root,'usr/bin/systemctl','''#!/bin/bash
-case "$*" in *patchmon*) exit 1;; esac
 case "$*" in
  'enable --now patchplan-home-agent-go.timer') echo active > /activated;;
  'is-active --quiet patchplan-home-agent-go.timer') [[ -f /activated ]];;
@@ -119,17 +118,17 @@ def api(config, endpoint, data):
     # Fixture Guard: release-verify is emulated with the bootstrap verifier against the local
     # trust store (the real Guard implementation is unit-tested in guard/, including parity).
     fixture_guard=(b'#!/bin/bash\n[[ $1 == release-verify || $1 == version || ! -e /fail-guard ]] || exit 1\n'
-                   b'case "$1" in\n version) echo "Patchplan Home Guard 3.2.0";;\n'
+                   b'case "$1" in\n version) echo "Patchplan Home Guard 3.3.0";;\n'
                    b' release-verify) key=$(python3 -I -c \'import json;print(json.load(open("/etc/patchplan-home-release-trust/release-keys.json"))["keys"][0]["publicKey"])\') || exit 31\n'
                    b'  exec python3 -I /usr/local/lib/patchplan-home-maint/release_verify.py verify "$2" "$key" linux-'+arch.encode()+b' "$3" "$4";;\nesac\n')
-    # Fixture runtime 3.2.0 with the local maintenance check (agent rules are unit-tested in Go).
+    # Fixture runtime with the local maintenance check (agent rules are unit-tested in Go).
     fixture_agent=(b'#!/bin/bash\ncase "$1" in\n --maintenance-check)\n'
                    b'  if [[ -e /mutation-active ]]; then echo \'{"journal":"executing","job":"x","mutationActive":true,"reason":"fixture"}\'; exit 3; fi\n'
                    b'  p=/var/lib/patchplan-home-agent/pending.json\n'
                    b'  if [[ -e $p ]]; then grep -q \'"id"\' "$p" || { echo \'{"error":"invalid job journal"}\'; exit 5; }; echo \'{"journal":"claiming","job":"x","mutationActive":false}\'; exit 0; fi\n'
                    b'  echo \'{"journal":"none","mutationActive":false}\';;\n'
                    b' --hold-status) echo "No local mutation hold.";;\n'
-                   b' *) echo "Patchplan Go agent 3.2.0";;\nesac\n')
+                   b' *) echo "Patchplan Go agent 3.3.0";;\nesac\n')
     for machine in ('amd64','arm64'):
         (binaries/('patchplan-agent-linux-'+machine)).write_bytes(fixture_agent)
         (binaries/('guard-linux-'+machine)).write_bytes(fixture_guard)
@@ -229,79 +228,92 @@ def api(config, endpoint, data):
     call('/root/package',*install,data='full\n'+token,ok=False)
     (root/'fail-guard').unlink()
     old_config=(config/'runner.json').read_bytes()
-    # Optional: reconstruct a previous release from the exact supplied baseline.
-    previous=os.environ.get('PATCHPLAN_HOME_PREVIOUS_ZIP')
-    if previous:
-        previous_source=work/'previous-source'
-        previous_source.mkdir()
-        with zipfile.ZipFile(previous) as z:z.extractall(previous_source)
-        previous_info=json.loads((previous_source/'package.json').read_text())
-        old_version=previous_info['agentVersion']
-        (binaries/('patchplan-agent-linux-'+arch)).write_bytes(b'#!/bin/bash\necho "Patchplan Go agent '+previous_info.get('components',{}).get('linux',old_version).encode()+b'"\n')
-        (binaries/('guard-linux-'+arch)).write_bytes(b'#!/bin/bash\nexit 0\n')
-        previous_out=work/'previous-packages'
-        runpy.run_path(str(previous_source/'packaging/build.py'))['package'](previous_source,binaries,previous_out)
-        with zipfile.ZipFile(previous_out/f'patchplan-home-{old_version}-linux-{arch}.zip') as z:
-            for n in ('approval.json','manifest.json','check-runtime.py'):
-                write(root,'etc/patchplan-home-agent/'+n,z.read(n))
-            for n in ('patchplan-home-agent-go.timer','patchplan-home-agent-go.service'):
-                write(root,'etc/systemd/system/'+n,z.read(n),0o644)
-            write(root,'usr/local/lib/patchplan-home-agent-go/patchplan-agent',
-                  z.read('patchplan-agent-linux-'+arch),0o755)
-            write(root,'usr/local/libexec/patchplan-home-guard',z.read('patchplan-guard'),0o755)
-        # A host installed by the previous release has no local maintenance tool.
-        shutil.rmtree(root/'usr/local/lib/patchplan-home-maint',ignore_errors=True)
-        (root/'usr/local/sbin/patchplan-home-maint').unlink(missing_ok=True)
-        previous_manifest=(config/'manifest.json').read_bytes()
-        assert 'Home setup completed' in call('/root/package','--resume')
+    assert 'Home setup completed' in call('/root/package','--resume')
+    # An installation from before 3.3.0 (no local maintenance tool, older agent) is refused by the
+    # new package without a single changed file. Its documented exit is a verified local removal.
+    def snapshot():
+        return {str(f.relative_to(root)):f.read_bytes() for top in ('etc','usr/local','var') for f in (root/top).rglob('*') if f.is_file() and not f.is_symlink()}
+    for top in ('etc','usr/local','var'):shutil.copytree(root/top,work/'saved'/top,symlinks=True)
+    runtime=root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent'
+    runtime.write_bytes(b'#!/bin/bash\necho "Patchplan Go agent 3.1.9"\n')
+    shutil.rmtree(root/'usr/local/lib/patchplan-home-maint'); (root/'usr/local/sbin/patchplan-home-maint').unlink()
+    old=json.loads((config/'manifest.json').read_bytes())
+    old['version']='3.1.11'
+    old['files']={n:h for n,h in old['files'].items() if not n.startswith('patchplan-home-maint') and n not in ('maint-linux.py','release_verify.py','trust-linux.py')}
+    old['files']['patchplan-agent-linux-'+arch]=sha(runtime.read_bytes())
+    raw=json.dumps(old).encode()
+    (config/'manifest.json').write_bytes(raw)
+    (config/'approval.json').write_text(json.dumps(dict(Version='3.1.11',ManifestSHA256=sha(raw))))
+    policy=json.loads((guard/'linux.json').read_bytes())
+    (guard/'linux.json').write_text(json.dumps(dict(policy,manifestSHA256=sha(raw)))); (guard/'linux.manifest.json').write_bytes(raw)
+    before=snapshot()
+    for operation in ('--upgrade','--resume'):
+        out=call('/root/package',operation,ok=False)
+        assert 'before 3.3.0' in out or 'older than 3.3.0' in out,out
+        assert 'Nothing was changed' in out and {k:v for k,v in snapshot().items() if 'release-trust' not in k}=={k:v for k,v in before.items() if 'release-trust' not in k}
+    write(root,'var/lib/patchplan-home-agent/pending.json','{"id":"x"}')
+    (root/'run/systemd/system').mkdir(parents=True,exist_ok=True)
+    assert 'before 3.3.0' in call('/root/package','--uninstall',ok=False) and (config/'runner.json').exists()
+    (state/'pending.json').unlink()
+    shutil.rmtree(root/'run/systemd')
+    print('PASS: an installation from before 3.3.0 is refused unchanged; an unfinished old job also blocks its removal')
+    for top in ('etc','usr/local','var'):
+        shutil.rmtree(root/top); shutil.copytree(work/'saved'/top,root/top,symlinks=True)
+    assert 'Home setup completed' in call('/root/package','--resume')
+
+    # Signed upgrade to a newer lab release of the supported generation, then the local rollback.
+    later=work/'source-later'; shutil.copytree(source,later)
+    info=json.loads((later/'package.json').read_text()); UPGRADE=info['agentVersion']=next_fixture_version(RELEASE); (later/'package.json').write_text(json.dumps(info))
+    signed_build(later,work/'later',owner)
+    (root/'root/upgrade').mkdir(mode=0o700)
+    with zipfile.ZipFile(work/'later'/f'patchplan-home-{UPGRADE}-linux-{arch}.zip') as z:
+        for n in z.namelist():write(root,'root/upgrade/'+n,z.read(n))
+    previous_manifest=(config/'manifest.json').read_bytes()
+    old_policy=(guard/'linux.json').read_bytes()
+    (guard/'linux/used-test').mkdir()
+    old_agent=(root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent').read_bytes()
+    journal=state/'pending.json'
+    ident='12345678-1234-1234-1234-123456789012'
+    saved=dict(id=ident,job=dict(id=ident,action='linux'),phase='result',result=dict(state='action',message='denied',code='GUARD_JSON_INVALID'))
+    # The installed runtime judges its own journal (rules are unit-tested in Go): unreadable or
+    # possibly running work blocks the upgrade and leaves the journal and schedule untouched.
+    for content,active in (('{}',False),(json.dumps(saved),True)):
+        write(root,'var/lib/patchplan-home-agent/pending.json',content)
+        if active:write(root,'mutation-active','yes')
+        call('/root/upgrade','--upgrade',ok=False)
+        assert journal.read_text()==content and (root/'activated').exists()
         assert (config/'manifest.json').read_bytes()==previous_manifest
-        assert (config/'runner.json').read_bytes()==old_config
-        assert json.loads(previous_manifest)['version']==old_version
-        print(f'PASS: exact {old_version} source-based fixture resumes without replacing the old manifest or token')
-        old_policy=(guard/'linux.json').read_bytes()
-        (guard/'linux/used-test').mkdir()
-        old_agent=(root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent').read_bytes()
-        journal=state/'pending.json'
-        ident='12345678-1234-1234-1234-123456789012'
-        saved=dict(id=ident,job=dict(id=ident,action='linux'),phase='result',result=dict(state='action',message='denied',code='GUARD_JSON_INVALID'))
-        for invalid in ({},dict(saved,phase='claiming'),dict(saved,id='invalid'),dict(saved,phase='reboot')):
-            write(root,'var/lib/patchplan-home-agent/pending.json',json.dumps(invalid))
-            call('/root/package','--upgrade',ok=False)
-            assert json.loads(journal.read_bytes())==invalid and (root/'activated').exists()
-        original=json.dumps(saved).encode()
-        journal.write_bytes(original)
-        write(root,'fail-guard','yes')
-        call('/root/package','--upgrade',ok=False)
-        assert journal.read_bytes()==original
-        assert (config/'manifest.json').read_bytes()==previous_manifest
-        assert (config/'runner.json').read_bytes()==old_config
-        assert (guard/'linux.json').read_bytes()==old_policy
-        assert (root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent').read_bytes()==old_agent
-        assert (root/'activated').exists() and (guard/'linux/used-test').is_dir()
-        # Rollback also removes the maintenance files that the failed upgrade had created.
-        assert not (root/'usr/local/lib/patchplan-home-maint').exists() and not (root/'usr/local/sbin/patchplan-home-maint').exists()
-        (root/'fail-guard').unlink()
-        assert 'Home setup completed' in call('/root/package','--upgrade')
-        assert json.loads((config/'manifest.json').read_bytes())['version']==RELEASE
-        # Migration installs the offline maintenance tool and keeps the trust store.
-        assert (root/'usr/local/sbin/patchplan-home-maint').is_file() and (root/'usr/local/lib/patchplan-home-maint/maint-linux.py').is_file()
-        assert (root/'etc/patchplan-home-release-trust/release-keys.json').is_file()
-        assert journal.read_bytes()==original and (root/'activated').exists()
-        journal.unlink() # simulate agent acknowledgement in this fixture only
-        new_policy=json.loads((guard/'linux.json').read_bytes())
-        assert new_policy.pop('manifestSHA256')==sha((config/'manifest.json').read_bytes())
-        before=json.loads(old_policy);before.pop('manifestSHA256')
-        assert new_policy==before and (config/'runner.json').read_bytes()==old_config
-        assert (root/'activated').exists() and (guard/'linux/used-test').is_dir()
-        assert 'Only a newer signed release' in call('/root/package','--upgrade',ok=False)
-        # H-11: the migration keeps the pre-3.3.0 release, but maint never rolls back to it.
-        rolled=subprocess.run(['/usr/sbin/chroot',str(root),'/usr/local/sbin/patchplan-home-maint','--confirm','ROLLBACK','rollback'],
-                              stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=120,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'})
-        assert rolled.returncode!=0 and 'predates the local maintenance tool' in rolled.stdout+rolled.stderr, rolled.stdout+rolled.stderr
-        assert json.loads((config/'manifest.json').read_bytes())['version']==RELEASE
-        print('PASS: upgrade rollback, local pin refresh, preserved policy/token/replay, same-version refusal, no rollback to pre-3.3.0')
-    else:
-        assert 'Home setup completed' in call('/root/package','--resume')
+        (root/'mutation-active').unlink(missing_ok=True)
+    original=json.dumps(saved).encode()
+    journal.write_bytes(original)
+    write(root,'fail-guard','yes')
+    call('/root/upgrade','--upgrade',ok=False)
+    assert journal.read_bytes()==original
+    assert (config/'manifest.json').read_bytes()==previous_manifest
+    assert (config/'runner.json').read_bytes()==old_config
+    assert (guard/'linux.json').read_bytes()==old_policy
+    assert (root/'usr/local/lib/patchplan-home-agent-go/patchplan-agent').read_bytes()==old_agent
+    assert (root/'activated').exists() and (guard/'linux/used-test').is_dir()
+    (root/'fail-guard').unlink()
+    assert 'Home setup completed' in call('/root/upgrade','--upgrade')
+    assert json.loads((config/'manifest.json').read_bytes())['version']==UPGRADE
+    # The upgrade keeps the offline maintenance tool and the trust store.
+    assert (root/'usr/local/sbin/patchplan-home-maint').is_file() and (root/'usr/local/lib/patchplan-home-maint/maint-linux.py').is_file()
+    assert (root/'etc/patchplan-home-release-trust/release-keys.json').is_file()
+    assert journal.read_bytes()==original and (root/'activated').exists()
+    journal.unlink() # simulate agent acknowledgement in this fixture only
+    new_policy=json.loads((guard/'linux.json').read_bytes())
+    assert new_policy.pop('manifestSHA256')==sha((config/'manifest.json').read_bytes())
+    before=json.loads(old_policy);before.pop('manifestSHA256')
+    assert new_policy==before and (config/'runner.json').read_bytes()==old_config
+    assert (root/'activated').exists() and (guard/'linux/used-test').is_dir()
+    assert 'Only a newer signed release' in call('/root/upgrade','--upgrade',ok=False)
+    rolled=subprocess.run(['/usr/sbin/chroot',str(root),'/usr/local/sbin/patchplan-home-maint','--confirm','ROLLBACK','rollback'],
+                          stdin=subprocess.DEVNULL,text=True,capture_output=True,timeout=120,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'})
+    assert rolled.returncode==0, rolled.stdout+rolled.stderr
+    assert (config/'manifest.json').read_bytes()==previous_manifest and (guard/'linux.json').read_bytes()==old_policy
+    assert (config/'runner.json').read_bytes()==old_config and (guard/'linux/used-test').is_dir()
+    print('PASS: signed upgrade within the 3.3 generation: failed upgrade restored, policy, token, replay state and job result preserved, same version refused, rollback to the exact previous release')
     # Reject a symlink even when contents match the package.
     path=root/'root/package/enroll.py'; path.rename(path.with_suffix('.copy'))
     path.symlink_to('enroll.copy')
