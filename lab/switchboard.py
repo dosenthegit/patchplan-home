@@ -33,7 +33,7 @@ def stub(state, port, cert, key):
             op = self.path.rsplit('/', 1)[-1]
             kind = 'claim' if 'claim' in body else op
             with (state / 'stub.log').open('a') as f:
-                f.write(json.dumps({'t': time.time(), 'kind': kind, 'body': {k: body[k] for k in body if k in ('claim', 'id', 'state', 'code', 'localHold', 'permissions')}}) + '\n')
+                f.write(json.dumps({'t': time.time(), 'kind': kind, 'inventory': 'inventory' in body, 'body': {k: body[k] for k in body if k in ('claim', 'id', 'state', 'code', 'localHold', 'permissions')}}) + '\n')
             answer = plan.get(kind, {'status': 503, 'json': {}})
             if answer.get('hangup'):
                 self.close_connection = True; self.connection.close(); return

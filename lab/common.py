@@ -88,7 +88,7 @@ class Lab:
         network role changed belongs to the earlier server."""
         for _ in range(6):
             self.cycle()
-            if self.stub_log(): return
+            if any(not x['inventory'] for x in self.stub_log()): return  # an inventory alone ends an earlier cycle
             time.sleep(5)
         print('note: the agent did not contact the server')
 
