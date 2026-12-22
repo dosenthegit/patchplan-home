@@ -11,7 +11,7 @@ Done by the implementer. It does not replace an independent review; `REVIEW-FOR-
 | Replay protection | Unchanged | Guard tests |
 | An uncertain outcome is never run again | Unchanged for packages. Windows restarts now follow the same journal: at most one request, also after an interruption before or after it | `TestRestartIsRequestedAtMostOnce`, `scripts/windows-restart-worker.test.ps1`, VM cases |
 | Only signed packages; no downgrade except local verified rollback | Unchanged; packages before 3.3.0 are refused | `release-verify`, `home-setup-isolated`, VM cases |
-| Fail-closed release | Stricter: one CVE rule, bound waivers, small Dockerfile language, wider reuse conditions | `release-gate`, `production-pipeline`, `risk-release` tests |
+| Fail-closed release | Stricter: one CVE rule, bound waivers, small Dockerfile language, wider reuse conditions, observations bound to one artifact set, immutable package versions | `release-gate`, `production-pipeline`, `risk-release` tests |
 | Separate production, acceptance and lab keys | Unchanged. Lab releases refuse the committed roots | `lab/releases.py` |
 | No secrets for untrusted pull requests | Unchanged: `ci` has read permission and no secrets | `ci-workflow.test.py` |
 
@@ -21,8 +21,8 @@ It covers one CVE, package, installed version and location in one image digest a
 
 ## New or changed attack surface
 
-- `lab/` can reset and cut the power of machines. It acts only on names with `pph-lab-`, on Proxmox only with the tag and lab bridge, and only if the guest carries the lab's marker. It is not part of the image or packages.
-- The database refuses unknown files before it opens them for writing.
+- `lab/` can reset and cut the power of machines. Hypervisor, snapshot and guest must report the same configured UUID; names, tag, bridge, marker, SSH host key and isolation are checked too, and a Proxmox lock is never skipped. It is not part of the image or packages.
+- The database refuses unknown files before it opens them for writing, and leaves no file beside them.
 - Alpine uses musl. Node.js publishes musl builds as unofficial; the Docker image `node:alpine` is the official Docker image built on them. This is a trust decision that the owner should know. Alpine's advisories list mostly fixed issues, so a low count is partly a reporting difference. Trivy uses the same source.
 
 ## Remaining risks
@@ -35,7 +35,8 @@ It covers one CVE, package, installed version and location in one image digest a
 | Proxy without a forwarded client address | One attacker can lock out all logins for a while. Documented and visible in `PPH_AUTH` |
 | Full rights and a compromised server | The server can order all updates and restarts that the host allowed. By design; choose lower rights |
 | Server exclusions are not a local boundary | By design; lock packages locally |
-| Linux restart command that times out | May be reported as failed although the restart comes. It is not repeated |
+| Restart that Windows delays | The host stays closed until it has started again or an administrator decides. Safe, but it needs attention |
+| Interrupted package script with rpm or apk | The package manager does not record it. The hold and the administrator's check are the protection |
 | Restart need without hook covers kernels only | Libraries are not detected on minimal systems |
 | Review by one maintainer | `CODEOWNERS` cannot give a second pair of eyes. Use an independent reviewer for `release/`, gate and workflows |
 | Secret scanning | A pattern check in CI; GitHub scanning must be switched on by the owner |

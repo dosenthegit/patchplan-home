@@ -22,6 +22,8 @@ Base: commit `94c2e77284646c32b69aedf47295cd9c1f20cbd8` (K38, unchanged and stil
 
 `FORENKLING-K38.md` was not among the files. The decisions A1–A6 were taken from the brief itself.
 
+The points of the independent review (G1–G8) are answered in `REVIEW-RESPONSE.md`.
+
 ## Faults that were found and corrected
 
 | Fault | Effect | Correction |
@@ -44,7 +46,7 @@ Base: commit `94c2e77284646c32b69aedf47295cd9c1f20cbd8` (K38, unchanged and stil
 | Risk | Result |
 |---|---|
 | Go and PowerShell validate journals differently | PowerShell no longer reads or writes a job journal |
-| Installation, restart, upgrade and removal at the same time | One deployment lock per host, agent locks held during replacement, and a requested restart counts as running maintenance |
+| Installation, restart, upgrade and removal at the same time | One deployment lock per host, agent locks held during replacement, and a requested restart counts as running maintenance until a new boot or a local release |
 | Inconsistent versions | One number for the first release, bound to source by the build |
 | Login behind a proxy | No new authentication. The condition is documented in README and `docs/SECURITY-MODEL.md`: not on the internet, forwarded address configured and checked |
 

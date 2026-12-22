@@ -1,5 +1,7 @@
 # For the independent reviewer
 
+Your points G1–G8 are answered one by one in `REVIEW-RESPONSE.md`. The list below is what I would challenge next.
+
 Base `94c2e77284646c32b69aedf47295cd9c1f20cbd8`, branch `k38-final`. Read the diff, not only the reports. Please try to refute the following; each names the place.
 
 ## Claims to challenge
@@ -7,13 +9,14 @@ Base `94c2e77284646c32b69aedf47295cd9c1f20cbd8`, branch `k38-final`. Read the di
 1. **Waivers.** `verify_scan_exceptions` and `scan_decision` in `scripts/release-gate.py`. Can any waiver hide a second finding, another image, another scan or an incomplete scan? Is the same call made in `production-pipeline.py` for candidate and promotion? The location is `PkgPath`, else the scan target: is that unique enough for operating system packages?
 2. **Interrupted upgrade.** `packaging/upgrade-linux.py`, `maint-linux.py`; Windows `Restore-HomeUpgrade` (two identical copies, compared by CI). `scripts/upgrade-recovery.test.py` stops at every step. Is there a step it does not see, for example between file system calls?
 3. **Guard `status`.** `guard/main.go`. It replaced separate questions. Does it reveal or allow anything new? The Linux executor asks again just before it runs, and Guard's authorization is still consumed once.
-4. **One Windows engine.** `RequestRestart` in `agents/windows/go/job`, `Request-WindowsRestart` in `Runner.ps1`. Can a restart be requested twice, or be reported as done when it was not? Not run on Windows.
+4. **One Windows engine.** `RequestRestart` in `agents/windows/go/job`, `Request-WindowsRestart` in `Runner.ps1`. Can a restart be requested twice, or be reported as done when it was not? `RestartPending` and `otherChannel` in `runner_windows.go`: can the two channels still collide? Not run on Windows.
 5. **Archive bound.** Can a hostile server make the host lose evidence of an unresolved outcome by flooding it?
-6. **Database.** `database.mjs`. Is there a way to write to an unknown database before it is refused? WAL files?
+6. **Database.** `database.mjs`. `inspect` reads an immutable connection, or a temporary copy when a log exists. Can the two give another answer than the later normal connection?
 7. **Dockerfile reader.** `check_dockerfile`. Is there syntax that BuildKit understands differently from this reader but that is still accepted?
-8. **Evidence reuse.** `release/risk-policy.json`. Is a file mapped too narrowly? Suspects: `trivy-central.mjs`, `home-login.mjs`, `reports.mjs`, `*.mjs` tests.
-9. **Lab.** Do the cases in `lab/linux/cases.py` check the whole criterion in `ACCEPTANCE-MATRIX.md`? `coverage: full` for Windows is a statement about the design: the code has never run.
-10. **Removed cases.** The reasons at the end of `ACCEPTANCE-MATRIX.md`.
+8. **Evidence reuse.** `release/risk-policy.json`. Is one real machine of each family (the sentinel) enough for `server-process`?
+9. **Ledger.** `published_packages` and `package_history`. Can a package version get other contents without a refusal, short of rewriting `main` and deleting releases?
+10. **Lab.** Do the cases in `lab/linux/cases.py` check the whole criterion in `ACCEPTANCE-MATRIX.md`? `coverage: full` for Windows is a statement about the design: the code has never run.
+11. **Removed cases.** The reasons at the end of `ACCEPTANCE-MATRIX.md`.
 
 ## Earlier statements that I correct
 

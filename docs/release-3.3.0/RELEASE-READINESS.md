@@ -7,6 +7,7 @@ The source is a technically improved candidate. It is not a release.
 | Condition | Status |
 |---|---|
 | F1–F3 corrected and regression tested | PASS |
+| G1–G8 of the independent review corrected and regression tested on Linux | PASS; Windows parts NOT RUN on Windows |
 | Regression of Go, Node, Python on Linux | PASS |
 | Agent on a real Linux machine | See `TEST-RESULTS.md`: Ubuntu 24.04 with lab keys. Development result, not evidence |
 | Agent on the other seven Linux platforms | NOT RUN |
@@ -17,7 +18,7 @@ The source is a technically improved candidate. It is not a release.
 | Production signature | BLOCKED: owner's key |
 | Signed acceptance evidence, 272 results | NOT RUN: 0 of 272 |
 | Full release gate on real evidence | BLOCKED by the above. The gate was tested with fixtures and refuses synthetic evidence |
-| Independent review | NOT RUN |
+| Independent review | First round answered in `REVIEW-RESPONSE.md`; the corrections themselves are not reviewed |
 
 REUSED: none. The first release needs complete current evidence.
 
