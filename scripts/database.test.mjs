@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -54,6 +54,42 @@ test('older, foreign, newer and damaged databases are refused without changing a
   assert.throws(()=>openDatabase(damaged),/PPH_DATABASE_UNREADABLE.*not changed/);
   assert.equal(sha(damaged),before);
   assert.equal(readdirSync(dir).filter(n=>/-wal$|-shm$|-journal$/.test(n)).length,0);
+});
+
+// G6: also a read-only connection to a WAL database creates a -shm file, and closing it can write.
+test('a refused WAL database keeps its bytes, its log and its folder exactly as they were',t=>{
+  const root=folder(t);
+  const all=dir=>Object.fromEntries(readdirSync(dir).sort().map(n=>[n,sha(join(dir,n))]));
+  const kinds={
+    foreign:[db=>db.exec('CREATE TABLE notes(id);PRAGMA application_id=42;PRAGMA user_version=1;'),/PPH_DATABASE_UNSUPPORTED/],
+    old:[db=>db.exec('CREATE TABLE rollout_workspace(id INTEGER PRIMARY KEY);PRAGMA user_version=2;'),/PPH_DATABASE_UNSUPPORTED/],
+    newer:[db=>{prepareDatabase(db);db.exec('PRAGMA user_version=99');},/PPH_DATABASE_NEWER/],
+  };
+  for(const [name,[create,message]] of Object.entries(kinds)){
+    const live=join(root,name+' #1.sqlite'),db=new DatabaseSync(live);
+    db.exec('PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;');create(db);
+    // As after a power loss: identity and schema exist only in the log.
+    const crashed=join(root,name+'-crashed');mkdirSync(crashed);
+    for(const part of ['','-wal'])copyFileSync(live+part,join(crashed,'home.sqlite'+part));
+    db.close();
+    const clean=join(root,name+'-clean');mkdirSync(clean);copyFileSync(live,join(clean,'home.sqlite'));
+    for(const dir of [crashed,clean]){
+      const before=all(dir);
+      assert.equal(Object.keys(before).length,dir===crashed?2:1);
+      assert.throws(()=>openDatabase(join(dir,'home.sqlite')),message,dir);
+      assert.deepEqual(all(dir),before,dir);
+    }
+  }
+  // The own database after a power loss opens with everything that was committed.
+  const file=join(root,'own.sqlite'),db=openDatabase(file);
+  db.exec("INSERT INTO rollout_workspace(id,revision,payload) VALUES(1,7,'{}')");
+  const dir=join(root,'own');mkdirSync(dir);
+  for(const part of ['','-wal'])copyFileSync(file+part,join(dir,'home.sqlite'+part));
+  db.close();
+  const again=openDatabase(join(dir,'home.sqlite'));
+  assert.equal(again.prepare('SELECT revision FROM rollout_workspace').get().revision,7);
+  again.close();
+  assert.deepEqual(readdirSync(dir),['home.sqlite']);
 });
 
 test('a later release migrates step by step after a verified copy; a failed step changes nothing',t=>{

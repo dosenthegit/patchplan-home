@@ -191,7 +191,8 @@ function Get-MaintenanceState {
 }
 function Assert-NoActiveMutation {
  $state=Get-MaintenanceState
- if ($state.code -eq 3) {throw 'An installation may still be running. Wait until it finishes; never kill it. No changes made.'}
+ if ($state.code -eq 3 -and $state.info -and $state.info.PSObject.Properties['restartPending']) {throw "A requested restart may still happen. Restart the host, or run -Operation ReleaseHold when it was not carried out. No changes made."}
+ if ($state.code -eq 3) {throw ("An installation may still be running ({0}). Wait until it finishes; never kill it. No changes made." -f $(if ($state.info -and $state.info.PSObject.Properties['reason']) {$state.info.reason} else {'no reason reported'}))}
  if ($state.code -eq 4) {throw 'The agent is running a cycle. Retry in a minute.'}
  if ($state.code -eq 5) {throw 'The local job journal or hold is unreadable; local administrator review required. Nothing was removed.'}
  if ($state.code -ne 0) {throw "Maintenance check failed (exit $($state.code))."}
@@ -287,6 +288,13 @@ function Invoke-HoldStatus {
  Write-Host ("Local mutation hold: {0} (job {1}, since {2}): {3}" -f (Get-HoldField $hold 'code'),(Get-HoldField $hold 'job'),$when,(Get-HoldField $hold 'detail'))
 }
 
+# 0: a waiting restart was cancelled, 1116: none was waiting.
+function Stop-WaitingRestart {
+ $ErrorActionPreference='Continue'
+ $null=& "$env:SystemRoot\System32\shutdown.exe" /a 2>&1
+ return $LASTEXITCODE
+}
+
 function Invoke-ReleaseHold {
  $path=Join-Path $runtime 'hold.json'
  if (!(Test-Path -LiteralPath $path)) {Write-Host 'No local mutation hold is present.';return}
@@ -294,13 +302,21 @@ function Invoke-ReleaseHold {
  $hold=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
  $code=[string](Get-HoldField $hold 'code')
  if ($HoldCode -cnotmatch '^[A-Z_]{1,60}$' -or $HoldCode -cne $code) {throw "Confirm the current hold code: $code."}
- Assert-NoActiveMutation
+ # A restart that was not observed keeps the host busy until it is decided here: cancel what may
+ # still be waiting. Every other activity is refused as usual.
+ $restart=$code -ceq 'RESTART_NOT_OBSERVED'
+ $state=Get-MaintenanceState
+ if (!($restart -and $state.code -eq 3 -and $state.info -and $state.info.PSObject.Properties['restartPending'] -and $state.info.journal -ceq 'none')) {Assert-NoActiveMutation}
  $installer=New-Object -ComObject Microsoft.Update.Installer
  if ($installer.IsBusy) {throw 'Windows Update is installing. Wait until it has finished; do not stop it.'}
  if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -and !$PackageStateRepaired) {
   throw 'Windows reports pending servicing work. Restart or verify the update state, then run again with -PackageStateRepaired.'
  }
  Confirm-Local "Type RELEASE $HoldCode to lift the local mutation hold" ("RELEASE "+$HoldCode)
+ if ($restart) {
+  $exit=Stop-WaitingRestart
+  if ($exit -notin 0,1116) {throw "The waiting restart could not be cancelled (shutdown.exe exit $exit). Restart the host instead; the hold remains."}
+ }
  $archive=Join-Path $runtime ('hold-released-'+[DateTime]::UtcNow.Ticks+'.json')
  [IO.File]::Move($path,$archive)
  Write-Host "Local mutation hold $HoldCode released by the local administrator. Record kept in $(Split-Path -Leaf $archive)."

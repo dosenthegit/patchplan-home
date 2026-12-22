@@ -67,3 +67,52 @@ func TestHomeJournalRecovery(t *testing.T) {
 		})
 	}
 }
+
+// G5: a restart that was not observed in time may still come. Until a new boot or a local release
+// the host takes no job and no local maintenance starts, however long ago it was requested.
+func TestUnobservedRestartHoldsHost(t *testing.T) {
+	stubActivity(t, false, false, false)
+	dir := t.TempDir()
+	reboot := journal{Schema: journalSchema, MutationStarted: true, ID: testID, Phase: "reboot", Boot: bootID(), Job: &job{ID: testID, Action: "reboot"}}
+	for _, age := range []int64{0, 400, 100000, -3600} {
+		reboot.Started = time.Now().Unix() - age
+		journalAt(t, dir, reboot)
+		if code := maintenanceCheck(dir, true); code != maintActive {
+			t.Fatalf("maintenance %d s after the restart request: %d", age, code)
+		}
+	}
+	reboot.Boot = "another-boot"
+	journalAt(t, dir, reboot)
+	if code := maintenanceCheck(dir, true); code != maintSafe {
+		t.Fatalf("maintenance after the restart: %d", code)
+	}
+	os.Remove(filepath.Join(dir, "pending.json"))
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"ok":true}`)) }))
+	defer srv.Close()
+	a := agent{cfg: config{URL: srv.URL}, client: srv.Client()}
+	reboot.Boot, reboot.Started = bootID(), time.Now().Unix()-700
+	path := journalAt(t, dir, reboot)
+	if err := a.resume(path, reboot); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := readHold(dir); h == nil || h.Code != holdRestart || h.Boot != bootID() {
+		t.Fatalf("hold after an unobserved restart: %+v", h)
+	}
+	if code := maintenanceCheck(dir, true); code != maintActive {
+		t.Fatalf("maintenance while the restart may still happen: %d", code)
+	}
+	if s, err := a.recoverState(path); err != nil || s.persistent == nil {
+		t.Fatalf("the hold was lifted without a new boot: %+v %v", s, err)
+	}
+	os.Remove(filepath.Join(dir, "hold.json"))
+	if err := saveHold(dir, hold{Schema: 1, Code: holdRestart, Since: 1, Job: testID, Boot: "another-boot"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := maintenanceCheck(dir, true); code != maintSafe {
+		t.Fatalf("maintenance after the late restart: %d", code)
+	}
+	if s, err := a.recoverState(path); err != nil || s.persistent != nil {
+		t.Fatalf("the hold remains after the late restart: %+v %v", s, err)
+	}
+}

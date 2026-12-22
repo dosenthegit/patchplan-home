@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -102,7 +104,41 @@ func executorActive(dir string) (bool, string) {
 		syscall.CloseHandle(syscall.Handle(h))
 		return true, "Windows Installer transaction running"
 	}
+	// The other channel shares the host: its requested restart would also interrupt this one.
+	if other := otherChannel(dir); other != "" {
+		if pending, _ := job.RestartPending(other, bootIdentity()); pending {
+			return true, "restart requested by the other channel"
+		}
+	}
 	return false, ""
+}
+
+// otherChannel is the installed agent directory of the other Windows channel, or "".
+func otherChannel(dir string) string {
+	for _, name := range []string{"PatchplanHomeAgent - Windows Update", "PatchplanHomeAgent - WinGet System"} {
+		other := filepath.Join(filepath.Dir(dir), name)
+		if info, err := os.Lstat(other); err == nil && info.IsDir() && !strings.EqualFold(other, filepath.Clean(dir)) {
+			return other
+		}
+	}
+	return ""
+}
+
+var getTickCount64 = syscall.NewLazyDLL("kernel32.dll").NewProc("GetTickCount64")
+
+// bootIdentity is the Windows boot counter and the monotonic uptime. If the counter cannot be
+// read it is left empty; then only an uptime that went back proves a new boot.
+func bootIdentity() string {
+	id := ""
+	if key, err := open(syscall.HKEY_LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters`, readOnly|syscall.KEY_WOW64_64KEY); err == nil {
+		id, _ = value(key, "BootId")
+		syscall.RegCloseKey(key)
+	}
+	if _, err := strconv.ParseUint(id, 10, 32); err != nil {
+		id = ""
+	}
+	tick, _, _ := getTickCount64.Call()
+	return fmt.Sprintf("bootid=%s;tick=%d", id, uint64(tick))
 }
 
 // exclusiveHeld probes a lock file without disturbing its holder: a sharing violation means
@@ -129,13 +165,20 @@ func (w worker) Execute(ctx context.Context, offer job.Offer) (job.Result, error
 	return result, err
 }
 
-func (w worker) BootID(ctx context.Context) (string, error) {
-	var boot string
-	err := w.call(ctx, "boot", nil, &boot)
-	return boot, err
+func (w worker) BootID(context.Context) (string, error) {
+	return bootIdentity(), nil
 }
 
 func (w worker) RequestRestart(ctx context.Context, offer job.Offer) (*job.Result, error) {
+	// The restart would interrupt an installation of the other channel. Its journal lock is held
+	// until this process ends, so that no installation starts there while the request is made;
+	// afterwards the open restart in this journal refuses it (executorActive).
+	if other := otherChannel(filepath.Dir(w.config)); other != "" {
+		held, _ := exclusiveHeld(filepath.Join(other, "executor.lock"))
+		if _, err := lockJournal(other); err != nil || held {
+			return &job.Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "The other Windows channel is working. No restart was requested."}, nil
+		}
+	}
 	var refused *job.Result // null: Windows accepted the request
 	err := w.call(ctx, "reboot", offer, &refused)
 	return refused, err
@@ -188,7 +231,7 @@ func maintenanceCheck(args []string) int {
 		}
 		defer syscall.CloseHandle(lock)
 	}
-	code, out := job.MaintenanceCheck(filepath.Join(dir, "pending-go.json"), func() (bool, string) { return executorActive(dir) }, time.Now())
+	code, out := job.MaintenanceCheck(filepath.Join(dir, "pending-go.json"), func() (bool, string) { return executorActive(dir) }, bootIdentity(), time.Now())
 	b, _ := json.Marshal(out)
 	fmt.Println(string(b))
 	return code

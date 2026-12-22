@@ -281,6 +281,12 @@ func releaseHold(dir string, args []string) int {
 		fmt.Fprintln(os.Stderr, "Refused: the package database check did not pass. Repair it manually (for example dpkg --configure -a), verify, then run again with --package-state-repaired.")
 		return 5
 	}
+	if h.Code == holdRestart && systemdAvailable() {
+		if _, err := runCommand([]string{"shutdown", "-c"}, 30*time.Second); err != nil {
+			fmt.Fprintln(os.Stderr, "Refused: the waiting restart could not be cancelled; restart the host instead:", safeError(err))
+			return 4
+		}
+	}
 	archive := statePath(dir, fmt.Sprintf("hold-released-%d.json", time.Now().UnixNano()))
 	if err := os.Rename(statePath(dir, "hold.json"), archive); err != nil {
 		fmt.Fprintln(os.Stderr, "Could not release hold:", safeError(err))
@@ -344,12 +350,14 @@ func maintenanceCheck(dir string, lockHeld bool) int {
 				return maintActive
 			}
 		}
-		// The host may go down at any moment: no upgrade, repair or removal starts now.
-		if since := time.Now().Unix() - entry.Started; entry.Phase == "reboot" && since >= 0 && since < 180 {
-			out["mutationActive"] = true
-			out["reason"] = "restart requested"
-			return maintActive
-		}
+	}
+	// The host may go down at any moment: no upgrade, repair or removal starts now. Time does not
+	// end that; a new boot or the local administrator who releases the hold does.
+	requested := entry != nil && entry.Phase == "reboot" && !bootChanged(entry.Boot, bootID())
+	if h, _ := readHold(dir); requested || h != nil && h.Code == holdRestart && !bootChanged(h.Boot, bootID()) {
+		out["mutationActive"] = true
+		out["reason"] = "a requested restart may still happen; restart the host, or release the hold if it was not carried out"
+		return maintActive
 	}
 	if executorLockHeld(dir) {
 		out["mutationActive"] = true

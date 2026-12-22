@@ -111,6 +111,14 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 	}
 	fresh := false
 	if current == nil {
+		// The restart that was given up on has happened after all: nothing is left to decide.
+		if h, _ := ReadHold(e.dir()); h != nil && h.Code == HoldRestart {
+			if boot, err := e.Host.BootID(ctx); err == nil && NewBootObserved(h.Boot, boot) {
+				if err := os.Remove(statePath(e.dir(), "hold.json")); err != nil {
+					return err
+				}
+			}
+		}
 		if offer == nil {
 			return nil
 		}
@@ -251,7 +259,7 @@ func (e Engine) verifyRestart(ctx context.Context, current *entry) error {
 		return e.finish(ctx, current, Result{State: "verified", Message: "A new boot was observed."})
 	}
 	if e.Now().UnixMilli()-current.Started >= (10 * time.Minute).Milliseconds() {
-		// A restart does not change package state: unknown for the server, no local hold.
+		// Unknown for the server. The host may still go down, so it takes no new work (publish).
 		return e.finish(ctx, current, Result{State: "unknown", Code: "RESTART_NOT_OBSERVED",
 			Message: "A restart could not be verified within ten minutes."})
 	}
@@ -314,7 +322,7 @@ func classify(err error) (string, int) {
 		switch {
 		case d.Status == 401 || d.Status == 403:
 			return "auth", d.Status
-		case d.Status == 408 || d.Status == 429 || d.Status >= 500:
+		case d.Status == 408 || d.Status == 425 || d.Status == 429 || d.Status >= 500:
 			return "retry", d.Status
 		case d.Status >= 400 && d.Status < 500:
 			return "rejected", d.Status
@@ -325,7 +333,11 @@ func classify(err error) (string, int) {
 
 func (e Engine) publish(ctx context.Context, current *entry) error {
 	result := current.Result
-	if result.State == "unknown" && result.Code != "RESTART_NOT_OBSERVED" {
+	if result.State == "unknown" && result.Code == HoldRestart {
+		if err := ensureHold(e.dir(), Hold{Schema: 1, Code: HoldRestart, Since: e.Now().UnixMilli(), Job: result.ID, Detail: result.Message, Boot: current.Boot}); err != nil {
+			return err
+		}
+	} else if result.State == "unknown" {
 		if err := EnsureHold(e.dir(), HoldOutcomeUnknown, result.ID, result.Message, e.Now()); err != nil {
 			return err
 		}
@@ -370,7 +382,7 @@ func (e Engine) publish(ctx context.Context, current *entry) error {
 
 // MaintenanceCheck reports whether local maintenance may proceed (exit codes as on Linux:
 // 0 safe, 3 a mutation may be running, 5 unreadable journal or hold). It changes nothing.
-func MaintenanceCheck(journal string, executorActive func() (bool, string), now time.Time) (int, map[string]any) {
+func MaintenanceCheck(journal string, executorActive func() (bool, string), boot string, now time.Time) (int, map[string]any) {
 	out := map[string]any{"journal": "none", "mutationActive": false}
 	dir := filepath.Dir(journal)
 	if h, err := ReadHold(dir); err != nil {
@@ -394,11 +406,11 @@ func MaintenanceCheck(journal string, executorActive func() (bool, string), now 
 			out["mutationActive"], out["reason"] = true, "execute worker starting"
 			return 3, out
 		}
-		// The host may go down at any moment: no upgrade, repair or removal starts now.
-		if since := now.Sub(time.UnixMilli(current.Started)); current.Phase == "reboot" && since >= 0 && since < restartWait {
-			out["mutationActive"], out["reason"] = true, "restart requested"
-			return 3, out
-		}
+	}
+	// The host may go down at any moment: no upgrade, repair or removal starts now.
+	if pending, why := RestartPending(dir, boot); pending {
+		out["mutationActive"], out["restartPending"], out["reason"] = true, true, why
+		return 3, out
 	}
 	return 0, out
 }

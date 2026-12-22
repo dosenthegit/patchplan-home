@@ -29,6 +29,7 @@ const (
 	HoldJournalQuarantined = "JOURNAL_QUARANTINED"
 	HoldOutcomeUnknown     = "OUTCOME_UNKNOWN"
 	HoldUnreadable         = "HOLD_UNREADABLE"
+	HoldRestart            = "RESTART_NOT_OBSERVED" // lifted by a new boot or by the local administrator
 )
 
 type Hold struct {
@@ -37,6 +38,7 @@ type Hold struct {
 	Since  int64  `json:"since"`
 	Job    string `json:"job,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	Boot   string `json:"boot,omitempty"` // boot identity before a requested restart
 }
 
 type Diagnostic struct {
@@ -93,13 +95,17 @@ func ReadHold(dir string) (*Hold, error) {
 
 // EnsureHold creates the hold unless one already exists; an existing hold is never replaced.
 func EnsureHold(dir, code, job, detail string, now time.Time) error {
-	if h, _ := ReadHold(dir); h != nil {
+	return ensureHold(dir, Hold{Schema: 1, Code: code, Since: now.UnixMilli(), Job: job, Detail: detail})
+}
+
+func ensureHold(dir string, h Hold) error {
+	if present, _ := ReadHold(dir); present != nil {
 		return nil
 	}
-	if len(detail) > 500 {
-		detail = detail[:500]
+	if len(h.Detail) > 500 {
+		h.Detail = h.Detail[:500]
 	}
-	b, err := json.Marshal(Hold{Schema: 1, Code: code, Since: now.UnixMilli(), Job: job, Detail: detail})
+	b, err := json.Marshal(h)
 	if err != nil {
 		return err
 	}

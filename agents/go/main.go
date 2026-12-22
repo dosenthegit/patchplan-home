@@ -524,7 +524,9 @@ func (a *agent) execute(journalPath string,offered *job) error {
 		if err:=saveJournal(journalPath,entry); err!=nil { return err }
 		cmd:=[]string{"shutdown","-r","+1","Scheduled Patchplan restart"}; if a.cfg.Init=="openrc" { cmd=[]string{"/sbin/reboot"} }
 		if _,err:=runCommand(cmd,30*time.Second); err!=nil {
-			// A restart command that failed has not restarted the host; nothing else changed.
+			// A command that failed has not restarted the host; nothing else changed. After a timeout
+			// the request may have been accepted: the journal stays open and the boot ID decides.
+			if errors.Is(err,context.DeadlineExceeded) { return nil }
 			entry.Phase="executing"
 			entry.Result=result{State:"failed",Code:"RESTART_FAILED",Message:"Could not schedule restart: "+safeError(err)}
 		} else { return nil }
@@ -658,6 +660,11 @@ func (a *agent) recoverState(journalPath string) (localState,error) {
 		}
 	}
 	s.persistent,_=readHold(dir)
+	// The restart that was given up on has happened after all: nothing is left to decide.
+	if h:=s.persistent; h!=nil && h.Code==holdRestart && bootChanged(h.Boot,bootID()) {
+		if err:=os.Remove(statePath(dir,"hold.json")); err!=nil { return s,err }
+		s.persistent=nil
+	}
 	// H-11: while an upgrade marker exists the installed files may belong to either release.
 	// Claim nothing until the local tool finished or rolled back the upgrade; inventory continues.
 	if s.persistent==nil {
@@ -851,7 +858,7 @@ func (a *agent) resume(path string, entry journal) error {
 		entry.Result=result{State:"action",Code:"CLAIM_ABANDONED",Message:"The claim was interrupted before execution; the job was not started."}
 		if err:=saveJournal(path,entry); err!=nil { return err }
 	case "reboot":
-		if bootChanged(entry.Boot, bootID()) { entry.Result=result{State:"verified",Message:"A new boot ID was observed after the scheduled restart."} } else if time.Now().Unix()-entry.Started<600 { return nil } else { entry.Result=result{State:"unknown",Code:"OUTCOME_UNKNOWN",Message:"No new boot ID was observed within ten minutes. Verify the restart before releasing the host."} }
+		if bootChanged(entry.Boot, bootID()) { entry.Result=result{State:"verified",Message:"A new boot ID was observed after the scheduled restart."} } else if time.Now().Unix()-entry.Started<600 { return nil } else { entry.Result=result{State:"unknown",Code:holdRestart,Message:"No new boot ID was observed within ten minutes. The restart may still happen."} }
 		entry.Phase="result"; if err:=saveJournal(path,entry); err!=nil { return err }
 	case "executing":
 		if !entry.mutationPossible() {
@@ -903,7 +910,9 @@ var deliveryBackoff = []time.Duration{time.Second,2*time.Second,4*time.Second,8*
 // Returns errUndelivered when the journal stays pending; inventory continues meanwhile.
 func (a *agent) deliver(path string,e journal) (delivery,error) {
 	dir:=filepath.Dir(path)
-	if e.Result.State=="unknown" {
+	if e.Result.State=="unknown" && e.Result.Code==holdRestart {
+		if err:=saveHold(dir,hold{Schema:1,Code:holdRestart,Since:time.Now().UnixMilli(),Job:e.ID,Detail:e.Result.Message,Boot:e.Boot}); err!=nil { return retryLater,err }
+	} else if e.Result.State=="unknown" {
 		if err:=ensureHold(dir,holdOutcomeUnknown,e.ID,e.Result.Message); err!=nil { return retryLater,err }
 	}
 	p:=map[string]any{"id":e.ID,"state":e.Result.State,"code":e.Result.Code,"message":"Local result: "+e.Result.State+" (see protected host logs for details)","installed":e.Result.Installed,"packageOutput":"","reboot":e.Result.Reboot}
@@ -984,7 +993,7 @@ func authorizedCommand(argv []string)bool{
  case "ip":return eq("-j","address","show","up")
  case "systemd-detect-virt":return eq("--container")
  case "needs-restarting":return eq("-r")
- case "shutdown":return eq("-r","+1","Scheduled Patchplan restart")
+ case "shutdown":return eq("-r","+1","Scheduled Patchplan restart")||eq("-c")
  case "systemctl":return len(a)==5&&a[0]=="show"&&a[1]=="-p"&&a[2]=="ActiveState"&&a[3]=="--value"&&regexp.MustCompile(unitPattern).MatchString(a[4])
  case "systemd-run":
   if len(a)<3||a[len(a)-2]!="--execute"||!uuidPattern.MatchString(a[len(a)-1]){return false}
@@ -1048,7 +1057,7 @@ func runCommandEnv(args []string, timeout time.Duration, extra map[string]string
 	output:=boundedCommandOutput{limit:commandOutputLimit}
 	cmd.Stdout=&output; cmd.Stderr=&output
 	runErr:=cmd.Run(); text:=strings.TrimRight(output.String(),"\r\n")
-	if ctx.Err()!=nil { return text,fmt.Errorf("%s timed out",filepath.Base(args[0])) }
+	if ctx.Err()!=nil { return text,fmt.Errorf("%s timed out: %w",filepath.Base(args[0]),ctx.Err()) }
 	if output.overflow { return text,fmt.Errorf("%s output exceeded the 32 MiB safety limit",filepath.Base(args[0])) }
 	if runErr!=nil { return text,fmt.Errorf("%s failed: %w",filepath.Base(args[0]),runErr) }; return text,nil
 }

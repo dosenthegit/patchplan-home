@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$Config, [switch]$InventoryOnly,
-    [ValidateSet('claim','report','execute','boot','reboot')][string]$GoWorker, [switch]$InventoryJson)
+    [ValidateSet('claim','report','execute','reboot')][string]$GoWorker, [switch]$InventoryJson)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $agentVersion = '3.3.0'
@@ -316,19 +316,6 @@ function Save-LastResult([hashtable]$Detail) {
 
 # N-14: boot identity "bootid=<Windows boot counter>;tick=<uptime ms>". A new boot is observed only
 # when the counter changed or the monotonic uptime went back. Wall-clock times are not compared.
-function Get-BootIdentity {
-    $id = ''
-    try {
-        $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -Name BootId -ErrorAction Stop).BootId
-        if ($value -is [int] -or $value -is [long] -or $value -is [uint32]) { $id = [string]([long]$value -band 0xffffffffL) }
-    } catch { $id = '' }
-    if ([Environment].GetProperty('TickCount64')) { $tick = [long][Environment]::TickCount64 }
-    else {
-        $os = Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime,LocalDateTime
-        $tick = [long]([Math]::Max(0, ($os.LocalDateTime - $os.LastBootUpTime).TotalMilliseconds))
-    }
-    return ('bootid={0};tick={1}' -f $id,$tick)
-}
 # Persistent local mutation hold (same file format as the Linux agent and the Go engine).
 function Get-LocalHold {
     $path = Join-Path $directory 'hold.json'
@@ -604,16 +591,18 @@ function Invoke-GoOperation([string]$Operation, $request) {
                 if ($status -ge 400 -and $status -le 599) { @{ok=$false;httpStatus=$status} } else { throw }
             }
         }
-        'boot' { Get-BootIdentity }
         'reboot' {
             # The engine has journaled the restart before this step and never repeats it. Guard
             # admits the job here, once. null means that Windows accepted the restart request.
-            $executorLock = Lock-Executor
+            # A failure before the request is an explicit refusal: only a request that may have
+            # reached Windows is left open for the engine to observe.
+            try { $executorLock = Lock-Executor }
+            catch { return New-Result 'action' 'Another installation step is still running. No restart was requested.' -Code 'PACKAGE_MANAGER_BUSY' }
             try {
                 if ($request.action -ne 'reboot' -or -not (Test-JobPackages $request)) {
                     return New-Result 'action' 'Invalid restart job.' -Code 'GUARD_JOB_INVALID'
                 }
-                $denial = Get-MaintenanceDenial $request
+                try { $denial = Get-MaintenanceDenial $request } catch { $denial = 'LOCAL_POLICY_DENIED' }
                 if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
                 $code = Request-WindowsRestart
                 if ($code -ne 0) { return New-Result 'failed' ('shutdown.exe returned code ' + $code) -Code 'RESTART_FAILED' }

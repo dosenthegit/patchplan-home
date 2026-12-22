@@ -44,6 +44,7 @@ type hold struct {
 	Since  int64  `json:"since"`
 	Job    string `json:"job,omitempty"`
 	Detail string `json:"detail,omitempty"`
+	Boot   string `json:"boot,omitempty"` // boot ID before a requested restart
 }
 
 type activeJob struct {
@@ -67,6 +68,7 @@ const (
 	holdJournalQuarantined = "JOURNAL_QUARANTINED"
 	holdJournalMissing     = "JOURNAL_MISSING"
 	holdOutcomeUnknown     = "OUTCOME_UNKNOWN"
+	holdRestart            = "RESTART_NOT_OBSERVED" // lifted by a new boot or by the local administrator
 	holdExecutorActive     = "EXECUTOR_ACTIVE"    // dynamic, never persisted
 	holdResultUndelivered  = "RESULT_UNDELIVERED" // dynamic, never persisted
 	holdUpgradeIncomplete  = "UPGRADE_INCOMPLETE"
@@ -164,14 +166,19 @@ func readHold(dir string) (*hold, error) {
 
 // ensureHold creates a persistent hold unless one already exists (the first reason is kept).
 func ensureHold(dir, code, id, detail string) error {
+	return saveHold(dir, hold{Schema: 1, Code: code, Since: time.Now().UnixMilli(), Job: id, Detail: detail})
+}
+
+func saveHold(dir string, h hold) error {
 	if existing, _ := readHold(dir); existing != nil {
 		return nil
 	}
-	b, err := jsonMarshal(hold{Schema: 1, Code: code, Since: time.Now().UnixMilli(), Job: id, Detail: limitReportText(detail, 500)})
+	h.Detail = limitReportText(h.Detail, 500)
+	b, err := jsonMarshal(h)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "PPH_LOCAL_HOLD:", code, id)
+	fmt.Fprintln(os.Stderr, "PPH_LOCAL_HOLD:", h.Code, h.Job)
 	return writeAtomic(statePath(dir, "hold.json"), b)
 }
 

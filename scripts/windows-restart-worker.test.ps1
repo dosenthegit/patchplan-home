@@ -43,12 +43,45 @@ try {
     Assert-Case 'refused by Windows' (Invoke-Case 'reboot' $true 60 '' 5) 'failed' 'RESTART_FAILED' 'guard-admit,shutdown'
     Assert-Case 'patch job sent as restart' (Invoke-Case 'windows-update' $true 60 '' 0) 'action' 'GUARD_JOB_INVALID' ''
     Assert-Case 'WinGet channel' (Invoke-Case 'reboot' $true 60 '' 0 'winget') 'action' 'GUARD_JOB_INVALID' ''
-    # An installation step holds executor.lock: the worker fails before Guard and before any request.
+    # A failure before the request is an explicit refusal, never an open restart: an installation
+    # step that holds executor.lock, and a Guard that cannot answer.
     $held = [IO.File]::Open((Join-Path $directory 'executor.lock'),'OpenOrCreate','ReadWrite','None')
-    try {
-        $failed = $false
-        try { $null = Invoke-Case 'reboot' $true 60 '' 0 } catch { $failed = $_.Exception.Message -match 'still running' }
-        if (-not $failed -or $script:calls.Count) { throw 'Restart requested during an installation.' }
-    } finally { $held.Dispose() }
-    Write-Output 'PASS: Windows restart worker: one Guard admission, one request, denial, expiry, refusal and running installation.'
+    try { Assert-Case 'running installation' (Invoke-Case 'reboot' $true 60 '' 0) 'action' 'PACKAGE_MANAGER_BUSY' '' } finally { $held.Dispose() }
+    function Get-GuardDenial($Offer) { throw 'Guard is missing.' }
+    Assert-Case 'Guard failure' (Invoke-Case 'reboot' $true 60 '' 0) 'action' 'LOCAL_POLICY_DENIED' ''
+
+    # Local release of a restart that was not observed: only that hold passes a waiting restart, and
+    # only after the restart was cancelled. Production functions, simulated host.
+    $maint = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging') 'Maint-Windows.ps1'),[ref]$tokens,[ref]$errors)
+    foreach ($name in 'Assert-NoActiveMutation','Get-HoldField','Invoke-ReleaseHold') {
+        $fn = $maint.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    function Assert-Private { }
+    function Confirm-Local { }
+    function Test-Path { param([Parameter(Position=0)][string]$Path,[string]$LiteralPath) if ($Path -like 'HKLM:*') { return $false } return (Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath) }
+    function New-Object { return [pscustomobject]@{IsBusy=$false} }
+    function Get-MaintenanceState { return $script:state }
+    function Stop-WaitingRestart { $script:calls.Add('cancel'); return $script:cancel }
+    $runtime = $directory; $PackageStateRepaired = $false
+    $waiting = [pscustomobject]@{journal='none';mutationActive=$true;restartPending=$true}
+    foreach ($case in @(
+        @('RESTART_NOT_OBSERVED',3,$waiting,0,'','cancel'),
+        @('RESTART_NOT_OBSERVED',3,$waiting,1116,'','cancel'),
+        @('RESTART_NOT_OBSERVED',3,$waiting,5,'could not be cancelled','cancel'),
+        @('RESTART_NOT_OBSERVED',3,([pscustomobject]@{journal='none';mutationActive=$true}),0,'may still be running',''),
+        @('RESTART_NOT_OBSERVED',3,([pscustomobject]@{journal='reboot';restartPending=$true}),0,'may still happen',''),
+        @('OUTCOME_UNKNOWN',3,$waiting,0,'may still happen',''),
+        @('OUTCOME_UNKNOWN',0,$null,0,'',''))) {
+        $HoldCode = $case[0]; $script:state = @{code=$case[1];info=$case[2]}; $script:cancel = $case[3]; $script:calls.Clear()
+        $hold = Join-Path $directory 'hold.json'
+        [IO.File]::WriteAllText($hold,(@{schema=1;code=$HoldCode;since=1} | ConvertTo-Json -Compress))
+        $message = ''
+        try { Invoke-ReleaseHold 6>$null } catch { $message = $_.Exception.Message }
+        $kept = [IO.File]::Exists($hold)
+        if ($kept -ne [bool]$case[4] -or $message -notmatch $case[4] -or ($script:calls -join ',') -cne $case[5]) {
+            throw ("release {0}: '{1}', hold kept {2}, calls '{3}'" -f ($case[0..1] -join '/'),$message,$kept,($script:calls -join ','))
+        }
+    }
+    Write-Output 'PASS: Windows restart worker: one Guard admission, one request, denial, expiry, refusal, running installation and local release.'
 } finally { Remove-Item -LiteralPath $directory -Recurse -Force }

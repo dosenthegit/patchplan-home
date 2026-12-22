@@ -153,14 +153,15 @@ func TestRestartIsRequestedAtMostOnce(t *testing.T) {
 		wait    time.Duration
 		state   string
 		code    string
+		hold    string
 	}{
 		{name: "allowed", newBoot: true, state: "verified"},
 		{name: "denied by local policy or Guard", refused: denied, state: "action", code: "REBOOT_NOT_ALLOWED"},
 		{name: "refused by Windows", refused: refused, state: "failed", code: "RESTART_FAILED"},
 		{name: "invalid adapter answer", refused: &Result{State: "installed", Message: "x"}, state: "failed", code: "RESTART_FAILED"},
 		{name: "answer lost, host restarted", err: errors.New("worker ended"), newBoot: true, state: "verified"},
-		{name: "answer lost, no restart", err: errors.New("worker ended"), wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
-		{name: "accepted but not performed", wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
+		{name: "answer lost, no restart", hold: HoldRestart, err: errors.New("worker ended"), wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
+		{name: "accepted but not performed", hold: HoldRestart, wait: 11 * time.Minute, state: "unknown", code: "RESTART_NOT_OBSERVED"},
 	} {
 		e, f, offer := fixture(t, "reboot")
 		clock := e.Now()
@@ -187,7 +188,7 @@ func TestRestartIsRequestedAtMostOnce(t *testing.T) {
 			}
 		}
 		last := f.reports[len(f.reports)-1]
-		if f.reboots != 1 || f.claims != 1 || last.State != c.state || last.Code != c.code || holdCode(t, e) != "" {
+		if f.reboots != 1 || f.claims != 1 || last.State != c.state || last.Code != c.code || holdCode(t, e) != c.hold {
 			t.Fatalf("%s: restarts %d, claims %d, result %+v, hold %q", c.name, f.reboots, f.claims, last, holdCode(t, e))
 		}
 		if _, err := os.Stat(e.Journal); !os.IsNotExist(err) {
@@ -200,11 +201,17 @@ func TestRestartIsRequestedAtMostOnce(t *testing.T) {
 	if err := save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: "reboot", Boot: f.boot, Started: e.Now().UnixMilli(), MutationStarted: true}); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, e.Now()); code != 3 || out["reason"] != "restart requested" {
+	if code, out := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, f.boot, e.Now()); code != 3 || out["reason"] != "restart requested" {
 		t.Fatalf("maintenance during a restart: %d %v", code, out)
 	}
-	if code, _ := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, e.Now().Add(3*time.Minute)); code != 0 {
-		t.Fatalf("maintenance after the restart window: %d", code)
+	// Time alone never frees the host: also hours later, or after the clock was set back.
+	for _, wait := range []time.Duration{3 * time.Minute, 5 * time.Hour, -time.Hour} {
+		if code, _ := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, "bootid=7;tick=99999", e.Now().Add(wait)); code != 3 {
+			t.Fatalf("maintenance while the restart may still happen (%v): %d", wait, code)
+		}
+	}
+	if code, _ := MaintenanceCheck(e.Journal, func() (bool, string) { return false, "" }, "bootid=8;tick=5", e.Now()); code != 0 {
+		t.Fatalf("maintenance after the restart: %d", code)
 	}
 	f.boot = "bootid=8;tick=5"
 	if err := e.Run(context.Background(), offer); err != nil || f.reboots != 0 || f.claims != 0 || f.reports[0].State != "verified" {
@@ -216,6 +223,54 @@ func TestRestartIsRequestedAtMostOnce(t *testing.T) {
 	f.active = true
 	if err := e.Run(context.Background(), offer); err != nil || f.reboots != 0 || f.reports[0].Code != "PACKAGE_MANAGER_BUSY" {
 		t.Fatalf("restart during an installation: %v %d %+v", err, f.reboots, f.reports)
+	}
+}
+
+// G5: a restart that was not observed in time may still come. Until then the host takes no job and
+// no local maintenance; a new boot lifts that by itself, and so can the local administrator.
+func TestUnobservedRestartBlocksUntilBootOrRelease(t *testing.T) {
+	idle := func() (bool, string) { return false, "" }
+	unobserved := func() (Engine, *fake, *Offer) {
+		e, f, offer := fixture(t, "reboot")
+		clock := e.Now()
+		e.Now = func() time.Time { return clock }
+		if err := e.Run(context.Background(), offer); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(11 * time.Minute)
+		if err := e.Run(context.Background(), nil); err != nil || holdCode(t, e) != HoldRestart {
+			t.Fatal(err, holdCode(t, e))
+		}
+		f.reports = nil
+		return e, f, offer
+	}
+	e, f, offer := unobserved()
+	if err := e.Run(context.Background(), offer); !errors.Is(err, ErrHeld) || f.reboots != 1 || f.claims != 1 {
+		t.Fatalf("new job while a restart may still happen: %v, restarts %d, claims %d", err, f.reboots, f.claims)
+	}
+	if code, out := MaintenanceCheck(e.Journal, idle, f.boot, e.Now().Add(24*time.Hour)); code != 3 || out["hold"] != HoldRestart {
+		t.Fatalf("maintenance: %d %v", code, out)
+	}
+	if code, _ := MaintenanceCheck(e.Journal, idle, "", e.Now()); code != 3 {
+		t.Fatal("an unknown boot identity was taken for a new boot")
+	}
+	if pending, _ := RestartPending(filepath.Dir(e.Journal), f.boot); !pending {
+		t.Fatal("the other channel does not see the restart")
+	}
+	f.boot = "bootid=8;tick=5"
+	if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 0 {
+		t.Fatal("maintenance after the late restart is refused")
+	}
+	if err := e.Run(context.Background(), nil); err != nil || holdCode(t, e) != "" || f.reboots != 1 {
+		t.Fatalf("late restart: %v, hold %q, restarts %d", err, holdCode(t, e), f.reboots)
+	}
+	// Released by the administrator (Maint-Windows.ps1 removes hold.json).
+	e, f, _ = unobserved()
+	if err := os.Remove(filepath.Join(filepath.Dir(e.Journal), "hold.json")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 0 {
+		t.Fatal("maintenance after a local release is refused")
 	}
 }
 
@@ -416,21 +471,21 @@ func TestSavedResultReplayWithoutSideEffects(t *testing.T) {
 }
 
 func TestMaintenanceCheck(t *testing.T) {
-	e, _, offer := fixture(t, "windows-update")
+	e, f, offer := fixture(t, "windows-update")
 	idle := func() (bool, string) { return false, "" }
 	busy := func() (bool, string) { return true, "msi" }
-	if code, _ := MaintenanceCheck(e.Journal, idle, e.Now()); code != 0 {
+	if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 0 {
 		t.Fatal(code)
 	}
-	if code, _ := MaintenanceCheck(e.Journal, busy, e.Now()); code != 3 {
+	if code, _ := MaintenanceCheck(e.Journal, busy, f.boot, e.Now()); code != 3 {
 		t.Fatal(code)
 	}
 	save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: "claiming"})
-	if code, out := MaintenanceCheck(e.Journal, idle, e.Now()); code != 0 || out["journal"] != "claiming" {
+	if code, out := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 0 || out["journal"] != "claiming" {
 		t.Fatal(code, out)
 	}
 	os.WriteFile(e.Journal, []byte("{"), 0o600)
-	if code, _ := MaintenanceCheck(e.Journal, idle, e.Now()); code != 5 {
+	if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 5 {
 		t.Fatal(code)
 	}
 }

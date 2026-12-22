@@ -66,5 +66,16 @@ var errInvalidJournal = errors.New("invalid Windows job journal")
 // moment it holds executor.lock.
 var executorStartWait = 90 * time.Second
 
-// restartWait is the time in which a requested restart is expected to take the host down.
-var restartWait = 2 * time.Minute
+// RestartPending reports a restart that this agent directory requested and that may still happen:
+// the host has not started again since. Time does not answer that question. Windows can delay a
+// restart for a long time (updates, a program that does not close), so only a new boot or the local
+// administrator, who releases the hold, ends it. boot "" means unknown and never counts as new.
+func RestartPending(dir, boot string) (bool, string) {
+	if current, err := load(statePath(dir, "pending-go.json")); err == nil && current != nil && current.Phase == "reboot" && !NewBootObserved(current.Boot, boot) {
+		return true, "restart requested"
+	}
+	if h, err := ReadHold(dir); err == nil && h != nil && h.Code == HoldRestart && !NewBootObserved(h.Boot, boot) {
+		return true, "a requested restart was not observed and may still happen; restart the host, or release the hold after checking"
+	}
+	return false, ""
+}

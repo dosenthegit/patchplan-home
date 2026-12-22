@@ -46,6 +46,7 @@ const localResultMessages=Object.freeze({
   CLAIM_ABANDONED:'The claim was interrupted before execution. The job was not started.',
   INTERRUPTED_BEFORE_MUTATION:'The agent stopped before the package operation started. Nothing was executed.',
   OUTCOME_UNKNOWN:'The operation may have changed the host but its outcome is unknown. The host keeps a local mutation hold until it is checked and released locally.',
+  RESTART_NOT_OBSERVED:'The requested restart was not observed within ten minutes and may still happen. The host takes no new job until it has restarted or the hold is released locally.',
   PACKAGE_MANAGER_BUSY:'Another package operation was active on the host. The job was not started.',
   EXECUTOR_START_FAILED:'The local package executor could not be started. The job was not started.',
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'

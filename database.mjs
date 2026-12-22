@@ -4,10 +4,11 @@
 // PRAGMA user_version. An empty file becomes a new database. A database with the current schema is
 // opened. A database with an older supported schema is migrated after a verified copy was written.
 // Everything else (created before 3.3.0, by another program or by a newer release) is refused
-// without changing a single byte of it.
+// without changing a single byte of it and without a new file beside it.
 import {DatabaseSync} from 'node:sqlite';
-import {existsSync, mkdirSync, readFileSync, statSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 
 export const applicationId = 0x50504833; // "PPH3"
 export const schemaVersion = 1;
@@ -60,16 +61,35 @@ export function prepareDatabase(db, {steps = migrations, target = schemaVersion,
   return db;
 }
 
+/** Checks identity and schema without touching the file or its folder's -wal and -shm files.
+ *  Even a read-only connection creates a -shm file beside a WAL database, so the file is opened as
+ *  immutable. That ignores a write-ahead log: after an unclean stop, a copy with the log is read. */
+function inspect(file, target) {
+  const filled = name => existsSync(name) && statSync(name).size > 0;
+  const folder = join(dirname(file),'.patchplan-inspect');
+  let check;
+  try {
+    if (filled(file+'-wal') || filled(file+'-journal')) {
+      rmSync(folder,{recursive:true,force:true});
+      mkdirSync(folder,{mode:0o700});
+      const copy = join(folder,'copy.sqlite');
+      for (const part of ['','-wal','-journal']) if (filled(file+part)) copyFileSync(file+part,copy+part);
+      check = new DatabaseSync(copy);
+    } else {
+      const url = pathToFileURL(file);
+      url.searchParams.set('immutable','1');
+      check = new DatabaseSync(url,{readOnly:true});
+    }
+    databaseState(check,target);
+  } catch (error) {
+    if (String(error.message).startsWith('PPH_')) throw error;
+    throw Error('PPH_DATABASE_UNREADABLE: The database cannot be read ('+error.message+'). It was not changed. Restore a verified snapshot.');
+  } finally { check?.close(); rmSync(folder,{recursive:true,force:true}); }
+}
+
 /** Opens the server database. Nothing is written before its identity and schema are accepted. */
 export function openDatabase(file, {steps, target, clock = Date.now} = {}) {
-  if (existsSync(file) && statSync(file).size > 0) {
-    const check = new DatabaseSync(file,{readOnly:true});
-    try { databaseState(check,target); }
-    catch (error) {
-      if (String(error.message).startsWith('PPH_')) throw error;
-      throw Error('PPH_DATABASE_UNREADABLE: The database cannot be read ('+error.message+'). It was not changed. Restore a verified snapshot.');
-    } finally { check.close(); }
-  }
+  if (existsSync(file) && statSync(file).size > 0) inspect(file,target);
   const db = new DatabaseSync(file);
   try {
     db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON;');
