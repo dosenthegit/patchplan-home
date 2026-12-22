@@ -212,12 +212,12 @@ func decided(dir, path string) bool {
 	return archived.Result.State != "unknown" || hold == nil || hold.Job != "" && hold.Job != archived.Offer.ID
 }
 
-// quarantine keeps an unreadable journal unchanged under a new name and sets a hold.
+// quarantine sets a hold and then keeps an unreadable journal unchanged under a new name.
 func quarantine(path string, now time.Time) error {
 	dir := filepath.Dir(path)
 	target := statePath(dir, fmt.Sprintf("quarantine-%d.json", now.UnixNano()))
-	if err := os.Rename(path, target); err != nil {
+	if err := EnsureHold(dir, HoldJournalQuarantined, "", "The job journal was unreadable and was kept as "+filepath.Base(target), now); err != nil {
 		return err
 	}
-	return EnsureHold(dir, HoldJournalQuarantined, "", "The job journal was unreadable and was kept as "+filepath.Base(target), now)
+	return os.Rename(path, target)
 }

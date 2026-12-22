@@ -99,6 +99,14 @@ func (e Engine) dir() string { return filepath.Dir(e.Journal) }
 
 // Run finishes or resumes one journaled job before considering a new offer.
 func (e Engine) Run(ctx context.Context, offer *Offer) error {
+	// The restart that was given up on has happened after all: nothing is left to decide.
+	if h, _ := ReadHold(e.dir()); h != nil && h.Code == HoldRestart {
+		if boot, err := e.Host.BootID(ctx); err == nil && NewBootObserved(h.Boot, boot) {
+			if err := os.Remove(statePath(e.dir(), "hold.json")); err != nil {
+				return err
+			}
+		}
+	}
 	current, err := load(e.Journal)
 	if errors.Is(err, errInvalidJournal) {
 		if qerr := quarantine(e.Journal, e.Now()); qerr != nil {
@@ -111,14 +119,6 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 	}
 	fresh := false
 	if current == nil {
-		// The restart that was given up on has happened after all: nothing is left to decide.
-		if h, _ := ReadHold(e.dir()); h != nil && h.Code == HoldRestart {
-			if boot, err := e.Host.BootID(ctx); err == nil && NewBootObserved(h.Boot, boot) {
-				if err := os.Remove(statePath(e.dir(), "hold.json")); err != nil {
-					return err
-				}
-			}
-		}
 		if offer == nil {
 			return nil
 		}
@@ -303,8 +303,21 @@ func NewBootObserved(recorded, current string) bool {
 	return oldID != "" && newID != "" && oldID != newID || newTick < oldTick
 }
 
+// finish ends a job in the journal. An unknown outcome closes the host first: a stop between the two
+// writes leaves the earlier phase with the hold, and the next run decides again. The other order
+// left a finished job on an open host. Delivery never sets a hold, so one that a local
+// administrator released does not come back while the result still waits for the server.
 func (e Engine) finish(ctx context.Context, current *entry, result Result) error {
 	result.ID = current.Offer.ID
+	if result.State == "unknown" {
+		h := Hold{Schema: 1, Code: HoldOutcomeUnknown, Since: e.Now().UnixMilli(), Job: result.ID, Detail: result.Message}
+		if result.Code == HoldRestart {
+			h.Code, h.Boot = HoldRestart, current.Boot
+		}
+		if err := ensureHold(e.dir(), h); err != nil {
+			return err
+		}
+	}
 	current.Phase, current.Result = "result", result
 	if err := save(e.Journal, current); err != nil {
 		return err
@@ -333,15 +346,6 @@ func classify(err error) (string, int) {
 
 func (e Engine) publish(ctx context.Context, current *entry) error {
 	result := current.Result
-	if result.State == "unknown" && result.Code == HoldRestart {
-		if err := ensureHold(e.dir(), Hold{Schema: 1, Code: HoldRestart, Since: e.Now().UnixMilli(), Job: result.ID, Detail: result.Message, Boot: current.Boot}); err != nil {
-			return err
-		}
-	} else if result.State == "unknown" {
-		if err := EnsureHold(e.dir(), HoldOutcomeUnknown, result.ID, result.Message, e.Now()); err != nil {
-			return err
-		}
-	}
 	backoff := e.Backoff
 	if backoff == nil {
 		backoff = defaultBackoff

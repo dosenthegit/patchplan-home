@@ -274,6 +274,78 @@ func TestUnobservedRestartBlocksUntilBootOrRelease(t *testing.T) {
 	}
 }
 
+// A stop between the hold and the result of an unknown outcome never leaves an open host.
+func TestHoldIsWrittenBeforeUnknownResult(t *testing.T) {
+	idle := func() (bool, string) { return false, "" }
+	for _, c := range []struct{ code, action, phase string }{{HoldRestart, "reboot", "reboot"}, {HoldOutcomeUnknown, "windows-update", "executing"}} {
+		e, f, offer := fixture(t, c.action)
+		if err := save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: c.phase, Boot: f.boot, Started: e.Now().Add(-time.Hour).UnixMilli(), MutationStarted: true}); err != nil {
+			t.Fatal(err)
+		}
+		current, err := load(e.Journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(e.Journal)
+		_ = os.Remove(e.Journal)
+		if err := os.MkdirAll(filepath.Join(e.Journal, "x"), 0o700); err != nil { // the next replacement fails
+			t.Fatal(err)
+		}
+		if err := e.finish(context.Background(), current, Result{State: "unknown", Code: c.code, Message: "x"}); err == nil || len(f.reports) != 0 {
+			t.Fatalf("%s: the result was not written, but the job ended: %v", c.code, f.reports)
+		}
+		_ = os.RemoveAll(e.Journal)
+		if err := os.WriteFile(e.Journal, before, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if holdCode(t, e) != c.code {
+			t.Fatalf("%s: hold after the stop: %q", c.code, holdCode(t, e))
+		}
+		if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); (code == 3) != (c.code == HoldRestart) {
+			t.Fatalf("%s: maintenance after the stop: %d", c.code, code)
+		}
+		if err := e.Run(context.Background(), nil); err != nil || holdCode(t, e) != c.code || len(f.reports) != 1 {
+			t.Fatalf("%s: next run: %v, hold %q", c.code, err, holdCode(t, e))
+		}
+		if c.code != HoldRestart {
+			continue
+		}
+		// The same stop, but the restart comes before the next run: verified, nothing left to decide.
+		if err := os.WriteFile(e.Journal, before, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.boot = "bootid=8;tick=5"
+		if err := e.Run(context.Background(), nil); err != nil || holdCode(t, e) != "" || f.reports[len(f.reports)-1].State != "verified" {
+			t.Fatalf("restart after the stop: %v, hold %q, %+v", err, holdCode(t, e), f.reports)
+		}
+	}
+}
+
+// Delivery never sets a hold: one that the administrator released stays released.
+func TestReleasedHoldStaysReleasedWhileResultWaits(t *testing.T) {
+	e, f, offer := fixture(t, "reboot")
+	if err := save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: "reboot", Boot: f.boot, Started: e.Now().Add(-time.Hour).UnixMilli(), MutationStarted: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		f.reportErrors = append(f.reportErrors, errors.New("offline"))
+	}
+	if err := e.Run(context.Background(), nil); !errors.Is(err, ErrUndelivered) || holdCode(t, e) != HoldRestart {
+		t.Fatalf("%v, hold %q", err, holdCode(t, e))
+	}
+	idle := func() (bool, string) { return false, "" }
+	if code, out := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 3 || out["journal"] != "result" || out["restartPending"] != true {
+		t.Fatalf("before the release: %d %v", code, out)
+	}
+	_ = os.Remove(filepath.Join(filepath.Dir(e.Journal), "hold.json")) // Maint-Windows.ps1 -Operation ReleaseHold
+	if err := e.Run(context.Background(), nil); !errors.Is(err, ErrUndelivered) || holdCode(t, e) != "" {
+		t.Fatalf("the hold came back: %v, hold %q", err, holdCode(t, e))
+	}
+	if code, _ := MaintenanceCheck(e.Journal, idle, f.boot, e.Now()); code != 0 {
+		t.Fatalf("after the release: %d", code)
+	}
+}
+
 func TestInterruptedBeforeMutationIsAction(t *testing.T) {
 	e, f, offer := fixture(t, "windows-update")
 	if err := save(e.Journal, &entry{Schema: journalSchema, Offer: *offer, Phase: "executing"}); err != nil {

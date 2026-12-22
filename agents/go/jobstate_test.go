@@ -276,7 +276,10 @@ func TestDeliveryClassification(t *testing.T) {
 		dir := t.TempDir()
 		e := base
 		e.Result = result{State: "unknown"}
-		path := journalAt(t, dir, e)
+		path := filepath.Join(dir, "pending.json")
+		if err := saveResult(path, &e); err != nil {
+			t.Fatal(err)
+		}
 		if class, _ := testAgent(t, &fakeServer{statuses: []int{400}}).deliver(path, e); class != rejected {
 			t.Fatal(class)
 		}

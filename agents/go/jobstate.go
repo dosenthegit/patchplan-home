@@ -182,6 +182,24 @@ func saveHold(dir string, h hold) error {
 	return writeAtomic(statePath(dir, "hold.json"), b)
 }
 
+// saveResult ends a job in the journal. An unknown outcome closes the host first: a stop between the
+// two writes leaves the earlier phase with the hold, and the next cycle decides again. The other
+// order left a finished job on an open host. Delivery never sets a hold, so one that a local
+// administrator released does not come back while the result still waits for the server.
+func saveResult(path string, entry *journal) error {
+	if entry.Result.State == "unknown" {
+		h := hold{Schema: 1, Code: holdOutcomeUnknown, Since: time.Now().UnixMilli(), Job: entry.ID, Detail: entry.Result.Message}
+		if entry.Result.Code == holdRestart {
+			h.Code, h.Boot = holdRestart, entry.Boot
+		}
+		if err := saveHold(filepath.Dir(path), h); err != nil {
+			return err
+		}
+	}
+	entry.Phase = "result"
+	return saveJournal(path, *entry)
+}
+
 // loadJournal reads pending.json strictly. Missing → (nil,nil). Invalid → error.
 func loadJournal(path string) (*journal, error) {
 	b, err := readPrivate(path, 1<<20)

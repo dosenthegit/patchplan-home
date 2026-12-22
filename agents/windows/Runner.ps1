@@ -762,7 +762,8 @@ try {
     # (offers ignored, nothing claimed) while a journal is pending or a local hold exists.
     # Inventory always continues.
     $jobBlocked = $false
-    if (Test-Path -LiteralPath $goJournal) {
+    # A local hold is shown to the engine too: it lifts the hold of a restart that came after all.
+    if ((Test-Path -LiteralPath $goJournal) -or (Get-LocalHold)) {
         try { $null = Invoke-GoJob $null } catch { Write-RunnerFailure $_ }
         if (Test-Path -LiteralPath $goJournal) { $jobBlocked = $true }
     }

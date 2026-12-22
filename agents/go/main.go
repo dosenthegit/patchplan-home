@@ -555,8 +555,7 @@ func (a *agent) execute(journalPath string,offered *job) error {
 		if entry.Executor!=unit { entry.Executor=unit; if err:=saveJournal(journalPath,entry); err!=nil { return err } }
 		return a.observe(journalPath,entry)
 	}
-	entry.Phase="result"
-	if err:=saveJournal(journalPath,entry); err!=nil { return err }
+	if err:=saveResult(journalPath,&entry); err!=nil { return err }
 	_,err:=a.deliver(journalPath,entry)
 	return err
 }
@@ -593,11 +592,7 @@ func (a *agent) finishExecuting(journalPath string,entry journal) error {
 	default:
 		entry.Result=result{State:"unknown",Code:"OUTCOME_UNKNOWN",Message:"The package operation ended without a recorded result. Verify package status on the host."}
 	}
-	if entry.Result.State=="unknown" {
-		if err:=ensureHold(dir,holdOutcomeUnknown,entry.ID,entry.Result.Message); err!=nil { return err }
-	}
-	entry.Phase="result"
-	if err:=saveJournal(journalPath,entry); err!=nil { return err }
+	if err:=saveResult(journalPath,&entry); err!=nil { return err }
 	_,err:=a.deliver(journalPath,entry)
 	return err
 }
@@ -636,8 +631,8 @@ func (a *agent) recoverState(journalPath string) (localState,error) {
 	entry,err:=loadJournal(journalPath)
 	if err!=nil && !errors.Is(err,os.ErrNotExist) {
 		if _,statErr:=os.Lstat(journalPath); statErr==nil {
-			if qerr:=quarantineJournal(journalPath); qerr!=nil { return s,fmt.Errorf("agent job journal is invalid and could not be preserved: %w",qerr) }
 			if herr:=ensureHold(dir,holdJournalQuarantined,"","The job journal was invalid and has been preserved for review."); herr!=nil { return s,herr }
+			if qerr:=quarantineJournal(journalPath); qerr!=nil { return s,fmt.Errorf("agent job journal is invalid and could not be preserved: %w",qerr) }
 			s.journalInvalid=true
 		} else { return s,fmt.Errorf("read pending job journal: %w",err) }
 	}
@@ -854,17 +849,15 @@ func (a *agent) resume(path string, entry journal) error {
 	case "claiming":
 		// The executing journal is always written (fsync) before admission or execution, so a
 		// claiming journal proves that nothing was started (H-04). Close it locally, offline.
-		entry.Phase="result"
 		entry.Result=result{State:"action",Code:"CLAIM_ABANDONED",Message:"The claim was interrupted before execution; the job was not started."}
-		if err:=saveJournal(path,entry); err!=nil { return err }
+		if err:=saveResult(path,&entry); err!=nil { return err }
 	case "reboot":
 		if bootChanged(entry.Boot, bootID()) { entry.Result=result{State:"verified",Message:"A new boot ID was observed after the scheduled restart."} } else if time.Now().Unix()-entry.Started<600 { return nil } else { entry.Result=result{State:"unknown",Code:holdRestart,Message:"No new boot ID was observed within ten minutes. The restart may still happen."} }
-		entry.Phase="result"; if err:=saveJournal(path,entry); err!=nil { return err }
+		if err:=saveResult(path,&entry); err!=nil { return err }
 	case "executing":
 		if !entry.mutationPossible() {
-			entry.Phase="result"
 			entry.Result=result{State:"action",Code:"INTERRUPTED_BEFORE_MUTATION",Message:"The agent stopped before the package operation started; nothing was executed."}
-			if err:=saveJournal(path,entry); err!=nil { return err }
+			if err:=saveResult(path,&entry); err!=nil { return err }
 			break
 		}
 		if r,ok:=readExecutorResult(dir,entry.ID); ok && r==nil {
@@ -910,11 +903,6 @@ var deliveryBackoff = []time.Duration{time.Second,2*time.Second,4*time.Second,8*
 // Returns errUndelivered when the journal stays pending; inventory continues meanwhile.
 func (a *agent) deliver(path string,e journal) (delivery,error) {
 	dir:=filepath.Dir(path)
-	if e.Result.State=="unknown" && e.Result.Code==holdRestart {
-		if err:=saveHold(dir,hold{Schema:1,Code:holdRestart,Since:time.Now().UnixMilli(),Job:e.ID,Detail:e.Result.Message,Boot:e.Boot}); err!=nil { return retryLater,err }
-	} else if e.Result.State=="unknown" {
-		if err:=ensureHold(dir,holdOutcomeUnknown,e.ID,e.Result.Message); err!=nil { return retryLater,err }
-	}
 	p:=map[string]any{"id":e.ID,"state":e.Result.State,"code":e.Result.Code,"message":"Local result: "+e.Result.State+" (see protected host logs for details)","installed":e.Result.Installed,"packageOutput":"","reboot":e.Result.Reboot}
 	var lastErr error
 	for attempt:=0;;attempt++ {
