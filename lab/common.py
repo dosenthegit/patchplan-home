@@ -77,7 +77,9 @@ class Lab:
         while time.time() < end:
             try:
                 r = subprocess.run([*self.c['ssh'], self.BOOT], capture_output=True, text=True, timeout=30)
-                if r.returncode == 0 and r.stdout.strip() != old_boot: return r.stdout.strip()
+                if r.returncode == 0 and r.stdout.strip() != old_boot:
+                    self.marked = False  # whoever answers after a start must identify itself again
+                    return r.stdout.strip()
             except subprocess.TimeoutExpired: pass
             time.sleep(3)
         raise SystemExit('Guest did not come up')

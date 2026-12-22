@@ -121,6 +121,13 @@
      "virsh",
      "domuuid",
      "pph-lab-windows-server-2025"
+    ],
+    "disks": [
+     "sh",
+     "-c",
+     "virsh domblklist \"$1\" --details | awk '$2 == \"disk\" {print $4}'",
+     "disks",
+     "pph-lab-windows-server-2025"
     ]
    },
    "next_package": "/lab/releases/next/patchplan-home-3.3.1-windows-amd64.zip",
