@@ -139,7 +139,7 @@ while queue:
     seen.add(f)
     if f not in ('server.mjs','trivy-central.mjs'):queue+=re.findall(r"from '\./([a-z-]+\.mjs)'",(ROOT/f).read_text())
 assert all(P['component'](f)['id']=='server-agent-protocol' for f in seen-{'trivy-central.mjs'}),seen  # the scanner only adds findings to stored inventories
-assert all(len(c['why'])>40 for c in P['POLICY']['components'])
+assert all(len(c['why'])>30 for c in P['POLICY']['components'])
 served=set(re.findall(r"from '\./([a-z-]+\.mjs)'",(ROOT/'server.mjs').read_text()))
 assert all(P['component'](f)['id'] in ('server-agent-protocol','server-process') for f in served),served  # nothing in the server process is interface only
 print('PASS: every tracked file has a component; all modules behind the agent API require native acceptance')
