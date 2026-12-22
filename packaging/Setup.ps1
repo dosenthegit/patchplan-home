@@ -14,7 +14,7 @@ $trust='C:\Program Files\PatchplanHomeTrust'
 . "$PSScriptRoot\ReleaseVerify.ps1"
 $installedVersion=''
 if (Test-Path -LiteralPath "$guard\approval.json") {$installedVersion=[string](Get-Content -LiteralPath "$guard\approval.json" -Raw | ConvertFrom-Json).Version}
-# K38: after an interrupted upgrade the approval may belong to either release. The signature and all
+# After an interrupted upgrade the approval may belong to either release. The signature and all
 # files are verified now; the version order is checked again after the recorded backup is restored.
 $interrupted=Test-Path -LiteralPath "$guard\upgrade-transaction.json"
 if ($interrupted -and !$Upgrade -and !$Resume) {throw 'An interrupted upgrade needs local recovery first: choose Upgrade or Repair.'}

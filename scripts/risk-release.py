@@ -1,5 +1,10 @@
-"""K38 conservative acceptance planning for Home. Git and verified artifact identity are authoritative.
-Plans do not approve releases. Only the full gate accepts existing signed evidence.
+"""Which acceptance evidence a change invalidates. Git objects and artifact hashes are authoritative.
+
+release/risk-policy.json maps every path to a component and the platform families it can affect;
+an unknown path affects all of them. The digest of everything that can affect a family decides:
+equal digest at the evidence commit and at the release commit - the original signed document may be
+reused; anything else - run the platform again. A plan never approves a release. Only the full gate
+accepts existing signed evidence, and only if the signed packages are byte-identical as well.
 """
 import argparse
 import datetime as dt
@@ -11,13 +16,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r'[a-f0-9]{40}')
-SERVER_ONLY = frozenset(('public/styles.css', 'trivy-central.mjs', 'scripts/build-scanner.sh',
-                         'licenses/trivy/NOTICE', 'licenses/trivy/LICENSE'))
-# Explicitly reviewed platform-local inputs. Changes to shared code, local
-# permission boundaries, build/test policy and unknown paths always require full acceptance.
-LINUX_ONLY = frozenset(('agents/go/patchplan-agent-go.timer',))
-WINDOWS_ONLY = frozenset(('agents/windows/Inventory.ps1',))
-MAX_AGE = dt.timedelta(days=365)
+POLICY = json.loads((ROOT / 'release/risk-policy.json').read_text())
+FAMILIES = ('linux', 'windows', 'server')
+MAX_AGE = dt.timedelta(days=POLICY['maxAgeDays'])
 
 
 def git(repo, *args):
@@ -44,68 +45,66 @@ def ancestor(repo, old, new):
         return False
 
 
-def version_only(repo, old, new, path):
-    a,b = (json.loads(blob(repo, c, path)) for c in (old,new))
-    before, after = a.pop('version'), b.pop('version')
-    if not all(isinstance(v,str) and re.fullmatch(r'\d+\.\d+\.\d+',v) for v in (before,after)):
-        return False
-    if tuple(map(int, after.split('.'))) < tuple(map(int,before.split('.'))):
-        return False
-    if path == 'package-lock.json':
-        if a['packages'][''].pop('version') != before or b['packages'][''].pop('version') != after:
-            return False
-    return a == b
+def component(path):
+    for c in POLICY['components']:
+        if any(re.fullmatch(p, path) for p in c['paths']):
+            return c
+    return {'id': 'unknown', 'families': list(FAMILIES)}
 
 
-def server_base_only(repo, old, new):
-    # Only digest-pinned, same-family Node and scanner stages may change here.
-    # No new commands, stage names, COPY paths or other build inputs are allowed.
-    patterns = (
-        (r'^FROM node:26\.\d+\.\d+-alpine3\.\d+@sha256:[a-f0-9]{64}( AS build)?$', r'FROM node:26-alpine@DIGEST\1'),
-        (r'^FROM ghcr.io/aquasecurity/trivy:\d+\.\d+\.\d+@sha256:[a-f0-9]{64} AS trivy$', 'FROM scanner-source@DIGEST AS trivy'),
-        (r'^FROM golang:\d+\.\d+\.\d+-bookworm@sha256:[a-f0-9]{64} AS patched-scanner$', 'FROM scanner-builder@DIGEST AS patched-scanner'),
-    )
-    def normalize(commit):
-        raw=blob(repo,commit,'Dockerfile').decode('utf-8')
-        for pattern,replacement in patterns:
-            raw=re.sub(pattern,replacement,raw,flags=re.M)
+def content(repo, commit, path, blob_id):
+    """The bytes that count. Two files change in every release without changing what was tested."""
+    if path == 'package.json':
+        doc = json.loads(blob(repo, commit, path))
+        for key in ('version', 'dependencies', 'devDependencies'):  # server only; the lockfile is a component of its own
+            doc.pop(key, None)
+        return json.dumps(doc, sort_keys=True)
+    if path == 'Dockerfile':
+        # Only digest-pinned images of the same family may move. Commands, stages, COPY paths and
+        # every other build input remain part of the digest.
+        raw = blob(repo, commit, path).decode()
+        for pattern, name in ((r'node:26\.\d+\.\d+-alpine3\.\d+', 'node'), (r'ghcr\.io/aquasecurity/trivy:\d+\.\d+\.\d+', 'trivy')):
+            raw = re.sub(r'^FROM ' + pattern + r'@sha256:[a-f0-9]{64}(?= |$)', 'FROM ' + name, raw, flags=re.M)
         return raw
-    return normalize(old)==normalize(new)
+    return blob_id
+
+
+def tree(repo, commit):
+    """{path: (component, families, identity, blob)} for every tracked file of a commit."""
+    result = {}
+    for row in git(repo, 'ls-tree', '-r', '-z', '--full-tree', commit).split(b'\0')[:-1]:
+        header, raw = row.split(b'\t', 1)
+        mode, _, blob_id = header.decode('ascii').split()
+        path = raw.decode('utf-8', 'surrogateescape')
+        c = component(path) if mode in ('100644', '100755') else {'id': 'unknown', 'families': list(FAMILIES)}
+        result[path] = (c['id'], tuple(c['families']), mode + ' ' + content(repo, commit, path, blob_id), blob_id)
+    return result
+
+
+def digest(files, family):
+    rows = sorted((path, identity) for path, (_, families, identity, _) in files.items() if family in families)
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def classify(repo, old, new):
-    """Fixed labels only. No raw changed path or file contents in diagnostics."""
-    if not ancestor(repo,old,new):
-        return {'risk':'full','groups':['unknown-history'],'changed':None}
-    groups=set()
+    """Component names and counts only; no path or file content in diagnostics."""
+    full = {'risk': 'full', 'components': ['unknown-history'], 'families': list(FAMILIES), 'changed': None}
+    if not ancestor(repo, old, new):
+        return full
     try:
-        # Raw diff disables rename pairing and exposes mode changes, including symlinks.
-        fields=git(repo,'diff','--raw','-z','--no-renames','--no-abbrev',old,new,'--').split(b'\0')
-        if fields[-1]!=b'' or (len(fields)-1)%2:
-            raise ValueError('Malformed diff')
-        for header, raw in zip(fields[0:-1:2],fields[1:-1:2]):
-            mode0,mode1,_,_,status=header.decode('ascii').lstrip(':').split()
-            path=raw.decode('utf-8','strict')
-            # Only ordinary file edits/additions/deletions can be scoped.
-            if not {mode0,mode1} <= {'000000','100644','100755'} or (mode0!=mode1 and '000000' not in (mode0,mode1)):
-                groups.add('unknown');continue
-            if re.fullmatch(r'(?:docs/)?[A-Za-z0-9._/-]+\.md',path) and (path.startswith('docs/') or '/' not in path):
-                groups.add('documentation')
-            elif status=='M' and path in ('package.json','package-lock.json') and version_only(repo,old,new,path):
-                groups.add('server')
-            elif status=='M' and path=='Dockerfile' and server_base_only(repo,old,new):groups.add('server')
-            elif status=='M' and path in SERVER_ONLY:groups.add('server')
-            elif status=='M' and path in LINUX_ONLY:groups.add('linux')
-            elif status=='M' and path in WINDOWS_ONLY:groups.add('windows')
-            else:groups.add('unknown')
-    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError, KeyError, TypeError):
-        return {'risk':'full','groups':['unknown-history'],'changed':None}
-    risk='full' if 'unknown' in groups else 'targeted' if groups-{'documentation'} else 'documentation'
-    return {'risk':risk,'groups':sorted(groups),'changed':(len(fields)-1)//2}
+        a, b = tree(repo, old), tree(repo, new)
+        changed = [path for path in {*a, *b} if a.get(path) != b.get(path)]
+        # The server image is built and verified for every release; it is never reused.
+        families = [f for f in FAMILIES if f == 'server' or digest(a, f) != digest(b, f)]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return full
+    names = sorted({(b.get(path) or a[path])[0] for path in changed})
+    risk = 'full' if set(families) == set(FAMILIES) else 'documentation' if set(names) <= {'documentation'} else 'targeted'
+    return {'risk': risk, 'components': names, 'families': families, 'changed': len(changed)}
 
 
-def eligible(plan, family):
-    return family in ('linux','windows') and plan['risk']!='full' and family not in plan['groups']
+def eligible(change, family):
+    return family in ('linux', 'windows') and family not in change['families']
 
 
 def reused_release(doc, platform, expected, index_sha, now, repo=ROOT):
@@ -142,7 +141,8 @@ def plan(repo, base, current, requirements):
     for p in requirements['platforms']:
         reuse=eligible(change,p['family'])
         rows.append(dict(platform=p['id'],tests=len(p['tests']),action='verify-prior-evidence-or-run' if reuse else 'run-current',
-                         reason='unchanged-scope-needs-identical-signed-artifacts' if reuse else 'current-candidate-or-affected-scope'))
+                         reason='nothing that can affect it changed; the gate still requires identical signed packages' if reuse
+                         else 'server image is never reused' if p['family']=='server' else 'affected by the change'))
     return dict(schema='patchplan-home-risk-plan-v1',base=base,current=current,change=change,
                 freshTests=sum(p['tests'] for p in rows if p['action']=='run-current'),
                 reusableIfVerified=sum(p['tests'] for p in rows if p['action']!='run-current'),

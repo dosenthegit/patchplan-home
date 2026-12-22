@@ -1,5 +1,5 @@
 package main
-import("testing";"time";"crypto/ed25519";"encoding/base64";"os";"path/filepath")
+import("encoding/json";"fmt";"testing";"time";"crypto/ed25519";"encoding/base64";"os";"path/filepath")
 func TestAdmission(t *testing.T){
  start,end:=0,1440
  now:=time.Unix(1800000000,0)
@@ -70,5 +70,15 @@ func TestHomeLocalGuardPermissionMatrix(t *testing.T) {
    p.Profile="inventory";j.Action=channel;j.Packages=[]string{pkg}
    if decision(p,j,now,d)!=policyInvalid{t.Fatal(channel,"inventory profile")}
   }
+ }
+}
+
+// The status call only describes the local policy. It must never grow a field by accident and
+// must not write replay state.
+func TestStatusIsTheLocalPolicy(t *testing.T) {
+ for _,p:=range []policy{{Channel:"linux",Profile:"managed",AllowPatch:true},{Channel:"windows-update",Profile:"restricted",AllowPatch:true,AllowPatchAll:true,AllowReboot:true},{Channel:"winget",Profile:"managed"}} {
+  raw,err:=json.Marshal(statusOf(p));if err!=nil{t.Fatal(err)}
+  want:=fmt.Sprintf(`{"schema":1,"guard":%q,"channel":%q,"profile":%q,"patch":%t,"bulk":%t,"restart":%t}`,guardVersion,p.Channel,p.Profile,p.AllowPatch,p.AllowPatchAll,p.AllowReboot)
+  if string(raw)!=want{t.Fatalf("%s",raw)}
  }
 }

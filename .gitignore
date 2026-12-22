@@ -78,7 +78,7 @@ agents/go/patchplan-agent
 # Signed release output of the release builder (never committed)
 release-packages/
 
-# K37: private acceptance material and release workspaces (never commit).
+# Private acceptance material and release workspaces (never commit).
 /evidence/
 /production-evidence/
 /production-output/

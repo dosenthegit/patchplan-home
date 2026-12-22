@@ -1,4 +1,4 @@
-name: K37 production release (full gate required)
+name: production release (full gate required)
 on:
   workflow_dispatch:
     inputs:
@@ -40,7 +40,7 @@ jobs:
       - name: Set runner-local Docker configuration path
         run: |
           set -euo pipefail
-          printf 'DOCKER_CONFIG=%s/patchplan-k37-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'DOCKER_CONFIG=%s/patchplan-release-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ github.sha }}
@@ -54,8 +54,8 @@ jobs:
           python3 -I scripts/production-pipeline.py preflight
           python3 -I scripts/production-pipeline.py private-candidate
           umask 077
-          mkdir "$RUNNER_TEMP/patchplan-k37-publish" "$RUNNER_TEMP/patchplan-k37-publish-docker"
-          python3 -I scripts/production-pipeline.py verify-ci "$CI_RUN_ID" "$RUNNER_TEMP/patchplan-k37-publish/ci"
+          mkdir "$RUNNER_TEMP/patchplan-release-publish" "$RUNNER_TEMP/patchplan-release-publish-docker"
+          python3 -I scripts/production-pipeline.py verify-ci "$CI_RUN_ID" "$RUNNER_TEMP/patchplan-release-publish/ci"
       - name: Download signed acceptance evidence from a separate private repository
         env:
           GH_TOKEN: ${{ secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN }}
@@ -64,7 +64,7 @@ jobs:
           set -euo pipefail
           umask 077
           test -n "$GH_TOKEN"
-          work="$RUNNER_TEMP/patchplan-k37-publish"
+          work="$RUNNER_TEMP/patchplan-release-publish"
           python3 -I scripts/production-pipeline.py private-evidence "$EVIDENCE_REPO" "$EVIDENCE_ARTIFACT_ID" "$work/evidence.zip" "$work/evidence"
       - name: Install digest-preserving registry copy tool
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
@@ -80,4 +80,4 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          rm -rf -- "$RUNNER_TEMP/patchplan-k37-publish" "$RUNNER_TEMP/patchplan-k37-publish-docker"
+          rm -rf -- "$RUNNER_TEMP/patchplan-release-publish" "$RUNNER_TEMP/patchplan-release-publish-docker"

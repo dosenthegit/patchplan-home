@@ -17,12 +17,14 @@
               --build-metadata build/<f>.json (buildx --metadata-file, with --provenance=mode=min)
               --image-manifest image/<f>.json and --image-index image/<f>.json (raw bytes from
                   docker buildx imagetools inspect --raw <ref>@<digest>; no index if none was pushed)
-              --image-config-verification image/config-verification.json (K37.3 candidate receipt)
+              --image-config-verification image/config-verification.json (candidate receipt)
               --scan-report scan/<f>.json (trivy image --format json <ref>@<manifest digest>)
             and --image-ref <repo>@sha256:<digest>, --scan-version, --build-arg NAME=VALUE (each
             effective build argument), --base-image <ref>@sha256:<digest> (each resolved base
             image) and, for accepted CRITICAL findings only, --scan-exceptions <file>.json: a list of
-            {id, package, installedVersion, reason, approver, approvedAt, expiresAt} (at most 30 days).
+            {id, package, installedVersion, location, imageDigest, scanReportSha256, reason, approver,
+            approvedAt, expiresAt} (at most 30 days; copy the finding from scanDecision.unresolved of the
+            candidate diagnostics, the imageDigest and scanReportSha256 from scanDecision itself).
 
 A command's exit status decides PASS or FAIL; a manual result is the tester's observation and is
 reviewed by the release owner before signing. Nothing here signs: the owner signs the assembled
@@ -138,7 +140,7 @@ def assemble(args):
                  'manifestDigest': 'sha256:' + hashlib.sha256(manifest_raw).hexdigest(), 'manifestFile': args.image_manifest,
                  'imageId': json.loads(manifest_raw)['config']['digest'], 'platform': policy['platform']}
         receipt = args.image_config_verification
-        # Auto-detect the fixed K37.3 candidate receipt for existing assembly commands.
+        # Auto-detect the fixed candidate receipt for existing assembly commands.
         if receipt is None and (d / 'image/config-verification.json').is_file():
             receipt = 'image/config-verification.json'
         if receipt is not None:

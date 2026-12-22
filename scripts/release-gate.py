@@ -618,20 +618,25 @@ def _report_time(value):
     return datetime.datetime.fromisoformat(m.group(1) + frac + ('+00:00' if m.group(3) == 'Z' else m.group(3)))
 
 
-def verify_scan_exceptions(exceptions, policy, check, now):
-    """K38: signed waivers name their scope, approver and validity period; expired ones never count.
+def verify_scan_exceptions(exceptions, policy, check, now, basis):
+    """Signed waivers name their exact finding, scan, approver and validity period; expired ones never count.
 
-    Returns the covered (CVE, package, installed version) findings, or None if any waiver is invalid."""
-    fields = {'id', 'package', 'installedVersion', 'reason', 'approver', 'approvedAt', 'expiresAt'}
+    basis is (image manifest digest, SHA-256 of the scan report). A waiver for another image or
+    another scan is refused: a rebuilt image or a new scan needs a new written decision.
+    Returns the covered (CVE, package, installed version, location) findings, or None if any waiver is invalid."""
+    fields = {'id', 'package', 'installedVersion', 'location', 'imageDigest', 'scanReportSha256', 'reason', 'approver', 'approvedAt', 'expiresAt'}
     if not check(isinstance(exceptions, list) and all(isinstance(e, dict) and set(e) == fields and all(isinstance(v, str) for v in e.values())
                                                       for e in exceptions),
-                 'scan exceptions need id, package, installedVersion, reason, approver, approvedAt and expiresAt'):
+                 'scan exceptions need id, package, installedVersion, location, imageDigest, scanReportSha256, reason, approver, approvedAt and expiresAt'):
         return None
     ok = True
     for e in exceptions:
         name = 'scan exception ' + e['id'][:40]
         ok = check(re.fullmatch(r'CVE-\d{4}-\d{4,12}', e['id']) and e['package'].strip() and e['installedVersion'].strip()
-                   and '*' not in e['package'] + e['installedVersion'], name + ': exact CVE, package and installed version required (no general exception)') and ok
+                   and e['location'].strip() and '*' not in e['package'] + e['installedVersion'] + e['location'],
+                   name + ': exact CVE, package, installed version and location required (no general exception)') and ok
+        ok = check(all(basis) and (e['imageDigest'], e['scanReportSha256']) == tuple(basis),
+                   name + ': approved for another image or another scan report') and ok
         ok = check(len(e['reason'].strip()) >= 20 and len(e['approver'].strip()) >= 3, name + ': written reason and named approver required') and ok
         try:
             approved, expires = _parse_time(e['approvedAt']), _parse_time(e['expiresAt'])
@@ -642,7 +647,7 @@ def verify_scan_exceptions(exceptions, policy, check, now):
                    and expires - approved <= datetime.timedelta(days=policy['exceptionMaxDays']),
                    name + ': validity period must start now or earlier and last at most ' + str(policy['exceptionMaxDays']) + ' days') and ok
         ok = check(now < expires, name + ': expired ' + e['expiresAt']) and ok
-    listed = [(e['id'], e['package'], e['installedVersion']) for e in exceptions]
+    listed = [(e['id'], e['package'], e['installedVersion'], e['location']) for e in exceptions]
     ok = check(len(listed) == len(set(listed)), 'duplicate scan exception') and ok
     return listed if ok else None
 
@@ -650,14 +655,19 @@ def verify_scan_exceptions(exceptions, policy, check, now):
 UNRESOLVED = 'unresolved CRITICAL findings without a written exception: '
 
 
-def scan_decision(report, exceptions, policy, now=None):
-    """The only CVE decision rule of this repository (K38).
+def finding_location(result, vulnerability):
+    """Where the scanner found the package: its own path, else the scanned target (OS packages)."""
+    return str(vulnerability.get('PkgPath') or result.get('Target') or '')
+
+
+def scan_decision(report, exceptions, policy, now=None, basis=(None, None)):
+    """The only CVE decision rule of this repository.
 
     The candidate workflow, the release gate and the publication preflight all call this function
     with the same policy (serverImage in release/acceptance-requirements.json). No CVE, package or
     base image has a rule of its own. Returns
       errors      - the report or an exception is invalid; never overridable
-      unresolved  - blocking (CVE, package, installed version) findings without a valid exception
+      unresolved  - blocking (CVE, package, installed version, location) findings without a valid exception
       covered     - blocking findings covered by a valid, unexpired exception
       counts      - all findings by severity (information, nothing is filtered)"""
     errors, wanted = [], policy['scan']
@@ -694,8 +704,8 @@ def scan_decision(report, exceptions, policy, now=None):
         [number(p.get('Version')) >= number(minimum) for p in scanners[0].get('Packages') or [] if p.get('Name') == name] == [True]
         for name, minimum in wanted['scannerModules'].items()),
           'bundled scanner binary missing or below the reviewed module versions')
-    # A waiver covers one CVE in one installed package version. The same CVE in another package,
-    # or in another version, is a new finding and stays blocking.
+    # A waiver covers one CVE in one installed package version at one location. The same CVE in
+    # another package, version or location is a finding of its own and stays blocking.
     blocking, refused = set(), set()
     for r in results:
         for v in r.get('Vulnerabilities') or []:
@@ -703,9 +713,9 @@ def scan_decision(report, exceptions, policy, now=None):
             if v['VulnerabilityID'] in wanted['refusedFindings']:
                 refused.add(v['VulnerabilityID'])
             if v['Severity'] in policy['blockingSeverities']:
-                blocking.add(tuple(str(v.get(k) or '') for k in ('VulnerabilityID', 'PkgName', 'InstalledVersion')))
+                blocking.add(tuple(str(v.get(k) or '') for k in ('VulnerabilityID', 'PkgName', 'InstalledVersion')) + (finding_location(r, v),))
     check(not refused, 'previously fixed findings are back: ' + ', '.join(sorted(refused)))
-    listed = verify_scan_exceptions(exceptions, policy, check, now or datetime.datetime.now(datetime.timezone.utc))
+    listed = verify_scan_exceptions(exceptions, policy, check, now or datetime.datetime.now(datetime.timezone.utc), basis)
     if listed is not None:
         stale = sorted({x[0] for x in listed if x not in blocking})
         check(not stale, 'scan exceptions for findings not in the report: ' + ', '.join(stale))
@@ -830,8 +840,8 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
             check(_parse_time(doc['startedAt']) <= created <= _parse_time(doc['finishedAt']), where + ': scan report is outside the evidence period (stale scan)')
         except ValueError as exc:
             check(False, where + ': ' + str(exc))
-        # K38: the same decision as the candidate workflow and the publication preflight.
-        decision = scan_decision(report, scan['exceptions'], policy, now)
+        # The same decision as the candidate workflow and the publication preflight.
+        decision = scan_decision(report, scan['exceptions'], policy, now, (manifest_digest, hashlib.sha256(report_raw).hexdigest()))
         for error in decision['errors']:
             check(False, where + ': ' + error)
         missing = sorted({f[0] for f in decision['unresolved']})

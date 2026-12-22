@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""K37: build/evidence orchestration. Acceptance authority stays in release-gate.py."""
+"""Build/evidence orchestration. Acceptance authority stays in release-gate.py."""
 import argparse
 import datetime as dt
 import hashlib
@@ -152,7 +152,7 @@ def select_manifest(raw):
     return choices[0]['digest']
 
 
-# K37.2 diagnostics are deliberately a fixed-schema projection. Raw metadata,
+# Diagnostics are deliberately a fixed-schema projection. Raw metadata,
 # annotations, image config, registry errors and environment variables may contain
 # sensitive data and must never be copied into a public Actions artifact.
 _DIAGNOSTIC_MEDIA_TYPES = G['MANIFEST_TYPES'] | G['INDEX_TYPES'] | {
@@ -278,7 +278,7 @@ def provenance_diagnostic(meta, commit):
 def print_frontend_diagnostic(projection):
     # All fields are fixed labels, counts, or public option names from the
     # diagnostic vocabulary. Never print an untrusted key/value directly.
-    print('K37 diagnostic: provenance frontend parameters: '
+    print('Candidate diagnostic: provenance frontend parameters: '
           + json.dumps(projection['frontendParameters'], sort_keys=True), file=sys.stderr)
 
 
@@ -289,7 +289,8 @@ def scan_diagnostics(directory):
     image config, registry credentials, nor full scanner output is exported. Unresolved CRITICAL
     findings keep the candidate for review; the gate refuses them without a signed exception."""
     info, image, _ = candidate_image(directory)
-    report = G['strict_json']((directory / 'scan/server-image.trivy.json').read_bytes())
+    report_raw = (directory / 'scan/server-image.trivy.json').read_bytes()
+    report = G['strict_json'](report_raw)
     md = report.get('Metadata') or {}
     identity = (report.get('ArtifactName') == image['ref'] and md.get('ImageID') == image['imageId']
                 and image['ref'] in (md.get('RepoDigests') or []))
@@ -297,15 +298,17 @@ def scan_diagnostics(directory):
 
     def field(value, pattern):
         return value if re.fullmatch(pattern, value) else None
-    # Exactly the three fields a signed exception must name. Other report text is not copied.
+    # Exactly the fields a signed exception must name. Other report text is not copied.
     unresolved = [{'id': field(cve, r'CVE-[0-9]{4}-[0-9]{4,12}'),
                    'package': field(package, r'[A-Za-z0-9@][A-Za-z0-9@/_.+-]{0,99}'),
-                   'installedVersion': field(version, r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')}
-                  for cve, package, version in decision['unresolved']]
+                   'installedVersion': field(version, r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}'),
+                   'location': field(location, r'[A-Za-z0-9@/._+:() -]{1,300}')}
+                  for cve, package, version, location in decision['unresolved']]
     path = directory.parent / 'candidate-digest-diagnostics.json'
     diag = G['strict_json'](path.read_bytes())
     diag['scanDecision'] = {'identityMatches': identity, 'passed': not decision['errors'],
                             'errors': [e.split(':')[0] for e in decision['errors']],
+                            'imageDigest': image['manifestDigest'], 'scanReportSha256': sha(report_raw),
                             'counts': decision['counts'], 'reviewRequired': bool(unresolved),
                             'unresolved': unresolved[:64], 'truncated': len(unresolved) > 64}
     write_candidate_diagnostics(directory, diag)
@@ -327,7 +330,7 @@ def candidate_manifest(directory):
     write_candidate_diagnostics(directory, report)
     print_frontend_diagnostic(report['provenance'])
     expected = report['metadata']['configDigest']
-    print('K37 diagnostic: Buildx metadata config digest:', expected['state'],
+    print('Candidate diagnostic: Buildx metadata config digest:', expected['state'],
           expected['digest'] or '(not available)', file=sys.stderr)
     index = meta.get('containerimage.digest', '')
     require(G['full_digest'](index), 'Buildx did not record an output digest')
@@ -344,9 +347,9 @@ def candidate_manifest(directory):
                   configDigestMatches=expected['state'] == 'valid' and actual['state'] == 'valid'
                   and expected['digest'] == actual['digest'])
     write_candidate_diagnostics(directory, report)
-    print('K37 diagnostic: Registry index digest:', index, file=sys.stderr)
-    print('K37 diagnostic: Registry selected manifest digest:', sub, file=sys.stderr)
-    print('K37 diagnostic: Registry manifest config digest:', actual['state'],
+    print('Candidate diagnostic: Registry index digest:', index, file=sys.stderr)
+    print('Candidate diagnostic: Registry selected manifest digest:', sub, file=sys.stderr)
+    print('Candidate diagnostic: Registry manifest config digest:', actual['state'],
           actual['digest'] or '(not available)', file=sys.stderr)
     config = actual['digest']
     image = dict(ref=ref + '@' + sub, indexDigest=index, manifestDigest=sub,
@@ -581,12 +584,13 @@ def promotion_preflight(evidence, packages, candidate_index):
     staging = 'ghcr.io/' + repo.lower() + '-candidate'
     require(img['indexDigest'] == candidate_index and img['ref'] == staging + '@' + img['manifestDigest'] and
             doc['scan']['target'] == img['ref'], 'Evidence does not approve the selected private candidate')
-    report = json.loads((evidence / doc['scan']['report']['file']).read_text())
+    report_raw = (evidence / doc['scan']['report']['file']).read_bytes()
+    report = json.loads(report_raw)
     age = dt.datetime.now(dt.timezone.utc) - G['_report_time'](report['CreatedAt'])
     require(dt.timedelta(minutes=-5) <= age <= dt.timedelta(days=7), 'Scan older than seven days or future-dated; rescan and re-sign')
     # The gate already decided this; repeat the same rule now, so an exception that expired between
     # signing and publication stops the publication.
-    decision = G['scan_decision'](report, doc['scan']['exceptions'], REQ['serverImage'])
+    decision = G['scan_decision'](report, doc['scan']['exceptions'], REQ['serverImage'], basis=(img['manifestDigest'], sha(report_raw)))
     require(not decision['errors'] and not decision['unresolved'], 'CVE decision rule refused the scan at promotion')
     # Bind packages extracted from the private candidate AND its frozen index.
     top = raw_manifest(staging + '@' + candidate_index, candidate_index)
@@ -691,5 +695,5 @@ if __name__ == '__main__':
         main()
     except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         # Never dump full API responses, credentials or evidence logs on a public runner.
-        print('K37 BLOCKED:', str(exc) if isinstance(exc, ValueError) else type(exc).__name__, file=sys.stderr)
+        print('RELEASE BLOCKED:', str(exc) if isinstance(exc, ValueError) else type(exc).__name__, file=sys.stderr)
         sys.exit(1)

@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Build the actual signed prebuilt image for CI or a manually dispatched release-candidate lab.
+# Build the actual signed prebuilt image for CI, or for the private lab with a persistent lab key.
 # Never use a production signing key here. The CI key is new for every run.
 set -euo pipefail
 umask 077
 case "${1:-}" in
   ci) image=patchplan-home:ci-signed; metadata=signed-test-image-metadata.json ;;
-  rc3) image=patchplan-home:3.3.0-rc3; metadata=rc3-image-metadata.json ;;
-  rc4) image=patchplan-home:3.3.0-rc4; metadata=rc4-image-metadata.json ;;
-  rc5) image=patchplan-home:3.3.0-rc5; metadata=rc5-image-metadata.json ;;
-  *) echo 'Usage: build-lab-image.sh ci|rc3|rc4|rc5' >&2; exit 2 ;;
+  lab) image=patchplan-home:lab-signed; metadata=lab-image-metadata.json ;;
+  *) echo 'Usage: build-lab-image.sh ci|lab' >&2; exit 2 ;;
 esac
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
 test ! -e release-packages
@@ -50,7 +48,7 @@ PATCHPLAN_RELEASE_KEY="$key" PATCHPLAN_RELEASE_PUBKEY="$pub" \
   python3 -B packaging/build.py . "$work/bin-home" "$work/release-packages"
 python3 -I scripts/release-gate.py "$work/release-packages" --pubkey "$pub" --scope signing
 rm -f "$key"
-# Reproduce RC1's restrictive public artifact permissions. They must be
+# Reproduce the restrictive public artifact permissions. They must be
 # normalized inside the image, never by relaxing the private key's permissions.
 python3 - "$work/release-packages" <<'PY'
 from pathlib import Path

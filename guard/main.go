@@ -2,7 +2,7 @@
 // server-selected paths or keys. All times are UTC milliseconds.
 package main
 
-import (
+import ("encoding/json";
  "crypto/ed25519"
  "encoding/base64"
  "fmt"
@@ -125,9 +125,11 @@ func run() int {
  switch os.Args[2]{
  case "integrity":return admitted
  case "managed","restricted":if p.Profile==os.Args[2]{return admitted};return profileMismatch
- case "patch":if p.AllowPatch{return admitted};return patchDenied
- case "bulk":if p.AllowPatchAll{return admitted};return bulkDenied
- case "restart":if p.AllowReboot{return admitted};return rebootDenied
+ case "status":
+  // Read-only: the policy and integrity checks above have passed. One call replaces separate
+  // questions about version, profile and each right; it admits nothing and consumes no authorization.
+  out,err:=json.Marshal(statusOf(p));if err!=nil{return denied}
+  fmt.Println(string(out));return admitted
  case "admit":
   var j job
   raw,err:=io.ReadAll(io.LimitReader(os.Stdin,524289))
@@ -137,5 +139,17 @@ func run() int {
   return consumeDecision(p,j,time.Now(),filepath.Join(base,channel))
  }
  return denied
+}
+type localStatus struct {
+ Schema int `json:"schema"`
+ Guard string `json:"guard"`
+ Channel string `json:"channel"`
+ Profile string `json:"profile"`
+ Patch bool `json:"patch"`
+ Bulk bool `json:"bulk"`
+ Restart bool `json:"restart"`
+}
+func statusOf(p policy) localStatus {
+ return localStatus{Schema:1,Guard:guardVersion,Channel:p.Channel,Profile:p.Profile,Patch:p.AllowPatch,Bulk:p.AllowPatchAll,Restart:p.AllowReboot}
 }
 func main(){os.Exit(run())}

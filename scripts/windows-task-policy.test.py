@@ -59,7 +59,7 @@ def main():
     # The agent: WinGet upgrades and the executor wait without a timeout; only read-only helpers have one.
     runner = ps['agents/windows/Runner.ps1']
     # Restart: one engine, one Guard admission per job, no second journal in PowerShell.
-    assert runner.count("Get-MaintenanceDenial $request") == 2 and "Get-GuardDenial 'admit'" in body(runner, 'Get-MaintenanceDenial') and runner.count("'admit'") == 3
+    assert runner.count("Get-MaintenanceDenial $request") == 2 and 'Get-GuardDenial $Offer' in body(runner, 'Get-MaintenanceDenial') and runner.count("' admit'") == 1 and runner.count("'status'") == 1
     for gone in ('Save-Journal', 'Publish-Result', "'pending.json'", 'Test-NewBoot'):
         assert gone not in runner, gone
     assert runner.count('shutdown.exe') == 2 and 'shutdown.exe' in body(runner, 'Request-WindowsRestart') and runner.count('Request-WindowsRestart') == 2

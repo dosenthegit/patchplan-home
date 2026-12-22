@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# K38: the PowerShell half of a restart job. Runs the production worker with simulated Guard, clock
+# the PowerShell half of a restart job. Runs the production worker with simulated Guard, clock
 # and shutdown; nothing restarts. The state machine itself is tested in agents/windows/go/job.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -15,7 +15,7 @@ foreach ($name in 'New-Result','Test-LocalAction','Test-LocalJob','Test-JobPacka
 function Write-RunnerLog { }
 $script:calls = [Collections.Generic.List[string]]::new()
 $script:guard = ''; $script:shutdown = 0
-function Get-GuardDenial($Mode,$Offer) { $script:calls.Add('guard-' + $Mode); return $script:guard }
+function Get-GuardDenial($Offer) { $script:calls.Add('guard-admit'); return $script:guard }
 function Request-WindowsRestart { $script:calls.Add('shutdown'); return $script:shutdown }
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('patchplan-restart-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $directory

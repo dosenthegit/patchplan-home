@@ -34,13 +34,15 @@ jobs:
           (cd guard && GOOS=windows go vet ./...)
       - name: Node suite
         run: npm ci --ignore-scripts --no-audit --no-fund && PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs
+      - name: Known vulnerabilities in the server dependencies
+        run: npm audit --omit=dev --audit-level=high
       - name: Bash release script syntax
         run: |
           set -euo pipefail
           for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh; do
             bash -n "$script"
           done
-      - name: K37.7 security regressions
+      - name: Release security, risk classification and upgrade recovery
         run: |
           bash -n scripts/trivy-review.sh
           bash -n scripts/build-scanner.sh

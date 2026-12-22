@@ -26,7 +26,42 @@ def runs(name):
     return [line[4:].strip() for line in stage(name).splitlines() if line.startswith('RUN ')]
 
 
+def context_files():
+    """The build context as .dockerignore defines it (last matching pattern decides)."""
+    rules = [l.strip() for l in (ROOT / '.dockerignore').read_text().splitlines() if l.strip() and not l.startswith('#')]
+
+    def pattern(rule):
+        body = re.escape(rule.lstrip('!').strip('/')).replace(r'\*\*/', '(?:.*/)?').replace(r'\*\*', '.*').replace(r'\*', '[^/]*')
+        return not rule.startswith('!'), re.compile(body + '(?:/.*)?')
+    compiled = [pattern(r) for r in rules]
+    names = subprocess.run(['git', '-C', str(ROOT), 'ls-files', '-co', '--exclude-standard'], capture_output=True, text=True, check=True).stdout.splitlines()
+    result = set()
+    for name in names:
+        ignored = False
+        for exclude, regex in compiled:
+            if regex.fullmatch(name):
+                ignored = exclude
+        if not ignored and (ROOT / name).is_file():
+            result.add(name)
+    return result
+
+
+def context_test():
+    files = context_files()
+    for line in text.replace('\\\n', ' ').splitlines():
+        if not line.startswith('COPY ') or '--from=' in line:
+            continue
+        for source in [p for p in line.split()[1:] if not p.startswith('--')][:-1]:
+            if source in ('.', 'release-packages/'):  # everything; the signed packages arrive as a named context
+                continue
+            regex = re.compile(re.escape(source.rstrip('/')).replace(r'\*', '[^/]*') + ('/.*' if source.endswith('/') else ''))
+            assert any(regex.fullmatch(f) for f in files), 'COPY source is missing from the build context: ' + source
+    assert not [f for f in files if f.startswith(('docs/', '.git', 'lab/')) and f != '.github/workflows/ci.yml'], 'unneeded files in the build context'
+    print('PASS: every COPY source is in the build context that .dockerignore admits')
+
+
 def main():
+    context_test()
     normalize = [r for r in runs('packages') if 'chmod' in r]
     index = [r for r in runs('packages-prebuilt') if 'PATCHPLAN_RELEASE_INDEX_SHA256' in r]
     assert len(normalize) == len(index) == 1 and '/packages' in normalize[0]

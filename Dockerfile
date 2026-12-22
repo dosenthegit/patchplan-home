@@ -106,7 +106,7 @@ COPY agents/ agents/
 COPY guard/main.go guard/main.go
 RUN python3 packaging/build.py /work /bin-home /packages
 
-# The local fallback is for non-production prebuilt tests only. K37.4 production
+# The local fallback is for non-production prebuilt tests only. Production
 # overrides this single stage with a named local context containing signed packages.
 FROM scratch AS release-input
 COPY release-packages/ /
@@ -127,7 +127,7 @@ RUN test -n "$PATCHPLAN_RELEASE_PUBKEY" && python3 -I scripts/release-gate.py /p
 RUN python3 -I -c 'import hashlib,os,re,sys; from pathlib import Path; h=os.environ.get("PATCHPLAN_RELEASE_INDEX_SHA256",""); sys.exit("Signed release index hash differs") if h and (not re.fullmatch("[a-f0-9]{64}",h) or hashlib.sha256(Path("/packages/RELEASE-INDEX.json").read_bytes()).hexdigest()!=h) else None'
 
 FROM packages-${PATCHPLAN_PACKAGES} AS packages
-# K-27: this directory contains only public distribution artifacts, never signing keys.
+# This directory contains only public distribution artifacts, never signing keys.
 # A release builder may use umask 077. Removing write bits alone would leave root-owned
 # 0400 files that UID 1000 cannot read. Normalize both modes after building/verifying.
 # Refuse non-regular entries instead of following links or changing permissions elsewhere.
@@ -146,7 +146,7 @@ COPY --from=patched-scanner /out/trivy /trivy
 FROM node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 WORKDIR /app
 ENV NODE_ENV=production
-# K38: Node.js 26 before 26.15.1 has a remotely reachable JSON.parse memory corruption
+# Node.js 26 before 26.15.1 has a remotely reachable JSON.parse memory corruption
 # (CVE-2026-143945). A later base image update must never fall below the fixed release.
 RUN node -e "const [a,b,c]=process.versions.node.split('.').map(Number); if (a!==26 || b<15 || (b===15 && c<1)) throw new Error('Node.js 26.15.1 or later 26.x required')"
 COPY --from=patched-scanner /out/trivy /usr/local/bin/trivy
@@ -156,7 +156,7 @@ COPY --from=trivy /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/patchplan-tr
 ENV SSL_CERT_FILE=/etc/ssl/certs/patchplan-trivy-ca.pem
 COPY package*.json ./
 COPY --from=build /app/dist/server/index.js dist/server/index.js
-# K37.7: discard the installer and its private dependency tree after use.
+# Discard the installer and its private dependency tree after use.
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm \
     && hash -r \

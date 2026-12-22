@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# K38: recovery of an interrupted Windows upgrade or rollback. Runs the production code of
+# recovery of an interrupted Windows upgrade or rollback. Runs the production code of
 # Maint-Windows.ps1 -Operation RecoverUpgrade on a disposable directory tree, in child processes.
 # No installation, scheduled task, network or change outside the temporary directory.
 param([string]$Child='',[string]$Case='',[int]$Stop=0)

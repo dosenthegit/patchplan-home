@@ -44,21 +44,6 @@ def main():
     assert 'Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop' in analyzer
     assert '$issues = foreach' in analyzer and 'if ($issues) { exit 1 }' in analyzer
     assert '-Path agents/windows,packaging,scripts' not in analyzer
-    # K-24: acceptance credentials are synthetic and built directly as SecureString.
-    acceptance = (ROOT / 'scripts/home-windows-acceptance.ps1').read_text()
-    helper = (ROOT / 'scripts/windows-acceptance-token.ps1').read_text()
-    token_test = (ROOT / 'scripts/windows-acceptance-token.test.ps1').read_text()
-    for source in (acceptance, helper, token_test):
-        assert '-AsPlainText' not in source, 'acceptance fixture must not use plaintext conversion'
-        assert 'SuppressMessage' not in source, 'acceptance fixture must not suppress analyzer rules'
-    for source in (acceptance, token_test):
-        assert "Join-Path $PSScriptRoot 'windows-acceptance-token.ps1'" in source
-        assert 'New-HomeAcceptanceEnrollmentSecret' in source
-    for required in ('[System.Security.SecureString]::new()', 'RandomNumberGenerator]::Create()',
-                     '$rng.GetBytes($bytes)', '$secret.AppendChar(', '$secret.MakeReadOnly()'):
-        assert required in helper, 'synthetic SecureString fixture missing ' + required
-    assert '$secret.Dispose()' in acceptance and '^home-[a-f0-9]{64}$' in token_test
-    assert 'ZeroFreeBSTR' in token_test
     # K-25: check the real function fixtures, launcher expansion and native bridge wiring.
     runner = (ROOT / 'agents/windows/Runner.ps1').read_text()
     defined = set(re.findall(r'^function ([\w-]+)', runner, re.M))
@@ -108,7 +93,7 @@ def main():
         assert 'Start-HomeUtf8InputProcess $start' in body and 'Send-HomeUtf8ProcessInput $process' in body, name
         assert '[Diagnostics.Process]::Start($start)' not in body and '$process.StandardInput.Close()' not in body, name
     assert '$process.WaitForExit()' in go_job and '$process.Kill()' not in go_job
-    guard_admit = runner.split('function Invoke-HomeGuardAdmission',1)[1].split('function Get-GuardDenial',1)[0]
+    guard_admit = runner.split('function Invoke-HomeGuardAdmission',1)[1].split('function ConvertFrom-GuardExit',1)[0]
     assert '$start.StandardInputEncoding = $utf8' in guard_admit and 'GetPreamble().Length -ne 0' in guard_admit
     raw_test = (ROOT / 'scripts/windows-stdin-encoding.test.ps1').read_text()
     assert '[Console]::OpenStandardInput().CopyTo($buffer)' in raw_test

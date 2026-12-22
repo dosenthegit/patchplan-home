@@ -1,4 +1,4 @@
-name: K38 risk-based acceptance plan
+name: Risk-based acceptance plan
 on:
   workflow_dispatch:
     inputs:
@@ -30,6 +30,6 @@ jobs:
           cat "$RUNNER_TEMP/risk-plan.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: k38-risk-plan
+          name: risk-plan
           path: ${{ runner.temp }}/risk-plan.json
           if-no-files-found: error

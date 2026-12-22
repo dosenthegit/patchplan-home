@@ -6,7 +6,7 @@ umask 077
 python3 -I scripts/production-pipeline.py preflight
 test -n "${PRODUCTION_KEY:-}"
 test ! -e release-packages
-work=${RUNNER_TEMP:?}/patchplan-k37
+work=${RUNNER_TEMP:?}/patchplan-release
 test ! -e "$work/release-input"
 case "$(realpath "$work")/" in "$(pwd -P)/"*) exit 1 ;; esac
 test -x "$work/release-sign"

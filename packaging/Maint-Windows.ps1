@@ -83,7 +83,7 @@ function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]
 # END HOME RECOVERY
 $upgradeMarker=Join-Path $guard 'upgrade-transaction.json'
 if ($Operation -eq 'RecoverUpgrade') {
- # K38: the marker also exists while an upgrade or rollback is still running. The deployment mutex
+ # The marker also exists while an upgrade or rollback is still running. The deployment mutex
  # (same name as Enter-HomeDeployment, which cannot be loaded here) proves that none is.
  $mutex=[Threading.Mutex]::new($false,'Global\PatchplanHomeDeployment')
  $owned=$false

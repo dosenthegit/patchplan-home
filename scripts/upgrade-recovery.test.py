@@ -1,4 +1,4 @@
-"""K38: power loss at every single step of an upgrade, a rollback and their recovery (Linux).
+"""power loss at every single step of an upgrade, a rollback and their recovery (Linux).
 
 The production functions run in a child process on a disposable directory tree. The child is ended
 with os._exit (no exception handler, no cleanup: a power loss as seen by the file system) before

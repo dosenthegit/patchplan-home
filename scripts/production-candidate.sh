@@ -5,7 +5,7 @@ umask 077
 test -z "${PRODUCTION_KEY:-}" # signing secret must never enter Docker
 python3 -I scripts/production-pipeline.py preflight
 python3 -I scripts/production-pipeline.py private-candidate
-work=${RUNNER_TEMP:?}/patchplan-k37
+work=${RUNNER_TEMP:?}/patchplan-release
 evidence="$work/candidate-metadata"
 mkdir -p "$evidence/build" "$evidence/scan"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -46,6 +46,9 @@ test "$actual" = "$expected"
 printf "Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, SHA256 %s\n" "$expected" >> "$evidence/scan/version.txt"
 "$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
   --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
+# Software bill of materials of the same digest, from the same reviewed scanner and database.
+"$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
+  --skip-db-update --format cyclonedx --output "$evidence/scan/server-image.cdx.json" "$ref"
 python3 -I scripts/production-pipeline.py export-scan "$work/server-image.trivy.raw.json" "$evidence/scan/server-image.trivy.json"
 python3 -I scripts/production-pipeline.py scan-diagnostics "$evidence"
 # Recheck the index actually delivered by the exact pulled image.

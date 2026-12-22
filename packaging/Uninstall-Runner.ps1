@@ -61,7 +61,7 @@ function Assert-NoReparseTree([string]$Path) {
   if ($item.PSIsContainer) {Assert-NoReparseTree $item.FullName}
  }
 }
-# K36: the shared Guard may only be retired after BOTH dedicated channels are absent.
+# The shared Guard may only be retired after BOTH dedicated channels are absent.
 # Refuse a known archive conflict before removing the last channel; recheck under the
 # same deployment mutex after channel removal. No uninstall script or manifest is deleted
 # separately: the verified directory is moved intact, including replay history and pins.

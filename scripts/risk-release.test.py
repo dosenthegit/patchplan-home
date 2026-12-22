@@ -1,4 +1,4 @@
-"""K38 planner and candidate observation negative tests. No real release approval."""
+"""Planner and candidate observation negative tests. No real release approval."""
 import datetime as dt
 import hashlib,json,runpy,subprocess,tempfile
 from pathlib import Path
@@ -16,38 +16,44 @@ def commit(repo):
 
 with tempfile.TemporaryDirectory() as work:
     r=Path(work)/'repo';r.mkdir();git(r,'init','-q')
-    (r/'package.json').write_text('{"version":"3.3.0","agentVersion":"3.2.3"}')
-    (r/'public').mkdir();(r/'public/styles.css').write_text('a{}')
-    (r/'agents/go').mkdir(parents=True);(r/'agents/go/patchplan-agent-go.timer').write_text('fixture')
-    (r/'agents/windows').mkdir();(r/'agents/windows/Inventory.ps1').write_text('fixture')
+    def put(name,text,mode=0o644):
+        (r/name).parent.mkdir(parents=True,exist_ok=True);(r/name).write_text(text);(r/name).chmod(mode)
+    def dockerfile(node='1',command='true'):
+        put('Dockerfile',f'FROM node:26.15.{node}-alpine3.25@sha256:{node*64} AS build\nRUN {command}\n')
+    put('package.json','{"version":"3.3.0","agentVersion":"3.3.0","dependencies":{"a":"1"}}');dockerfile()
+    for name in ('README.md','public/styles.css','schedule.mjs','agents/go/main.go','agents/windows/Runner.ps1','guard/main.go',
+                 'release/trust-roots.json','scripts/release-gate.py','lab/linux/cases.py','lab/windows/Cases.ps1','lab/driver.py'):put(name,'fixture')
     old=commit(r)
-    (r/'README.md').write_text('docs')
-    docs=commit(r)
-    p=P['classify'](r,old,docs)
-    assert p['risk']=='documentation' and all(P['eligible'](p,f) for f in ('linux','windows'))
-    assert not P['eligible'](p,'server')
-    (r/'package.json').write_text('{"version":"3.3.1","agentVersion":"3.2.3"}')
-    (r/'public/styles.css').write_text('b{}')
-    server=commit(r)
-    assert P['classify'](r,old,server)['risk']=='targeted'
-    (r/'agents/go/patchplan-agent-go.timer').write_text('linux timer')
-    linux=commit(r)
-    p=P['classify'](r,old,linux)
-    assert not P['eligible'](p,'linux') and P['eligible'](p,'windows')
-    (r/'agents/windows/Inventory.ps1').write_text('inventory')
-    both=commit(r)
-    assert not any(P['eligible'](P['classify'](r,old,both),f) for f in ('linux','windows'))
-    (r/'release-lock').write_text('unknown policy')
-    unknown=commit(r)
-    assert P['classify'](r,old,unknown)['risk']=='full'
-    assert P['classify'](r,unknown,old)['risk']=='full'
-    git(r,'checkout','-q',old)
-    (r/'README.md').symlink_to('package.json')
-    assert P['classify'](r,old,commit(r))['risk']=='full'
+    ALL=['linux','windows','server']
+    def change(edit,risk,families,components=None):
+        git(r,'checkout','-q','-f',old);edit();new=commit(r)
+        p=P['classify'](r,old,new)
+        assert (p['risk'],p['families'])==(risk,families),p
+        assert components is None or p['components']==components,p
+        assert not P['eligible'](p,'server') and all(P['eligible'](p,f)==(f not in families) for f in ('linux','windows'))
+        return new
+    change(lambda:put('README.md','x'),'documentation',['server'],['documentation'])
+    change(lambda:put('public/styles.css','x'),'targeted',['server'],['interface'])
+    change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.0","dependencies":{"a":"2"}}'),'targeted',['server'],['release-identity'])
+    change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.1","dependencies":{"a":"1"}}'),'full',ALL)
+    change(lambda:dockerfile('2'),'targeted',['server'])
+    change(lambda:dockerfile(command='false'),'full',ALL)
+    change(lambda:put('agents/go/main.go','x'),'targeted',['linux','server'],['agent-linux'])
+    change(lambda:put('agents/windows/Runner.ps1','x'),'targeted',['windows','server'],['agent-windows'])
+    change(lambda:put('agents/go/main.go','fixture',0o755),'targeted',['linux','server'])
+    change(lambda:put('lab/linux/cases.py','x'),'targeted',['linux','server'],['native-tests-linux'])
+    change(lambda:(put('agents/go/new.go','x'),(r/'README.md').rename(r/'NOTES.md')),'targeted',['linux','server'],['agent-linux','documentation'])
+    for name in ('guard/main.go','schedule.mjs','release/trust-roots.json','scripts/release-gate.py','lab/driver.py','release-lock','docs/run.sh'):
+        change(lambda:put(name,'changed'),'full',ALL)
+    change(lambda:(r/'guard/main.go').unlink(),'full',ALL)
+    change(lambda:((r/'README.md').unlink(),(r/'README.md').symlink_to('package.json')),'full',ALL)
+    new=change(lambda:put('README.md','x'),'documentation',['server'])
+    assert P['classify'](r,new,old)['components']==['unknown-history'] and P['classify'](r,'0'*40,new)['risk']=='full'
     # Candidate observation fixture: the real emitter needs passed checks, exact CI,
     # and a signed review is still required if the scan has an unresolved finding.
     w=Path(work);e=w/'candidate';(e/'scan').mkdir(parents=True)
     (e/'scan/server-image.trivy.json').write_text('{}')
+    (e/'scan/server-image.cdx.json').write_text(json.dumps({'bomFormat':'CycloneDX','components':[{'name':'fixture'}],'metadata':{'component':{'name':'x@sha256:'+'2'*64}}}))
     c=dict(commit='a'*40,indexDigest='sha256:'+'1'*64,manifestDigest='sha256:'+'2'*64,
            releaseApproved=False,configVerified=True,criticalReviewRequired=True)
     (e/'candidate.json').write_text(json.dumps(c))
@@ -69,7 +75,7 @@ with tempfile.TemporaryDirectory() as work:
     try:O['validate'](out,e/'candidate.json')
     except ValueError:pass
     else:raise AssertionError('tampered log accepted')
-print('PASS: K38 risk classifier, platform scope, unsafe history, no automatic CVE exception, verified import and tamper refusal')
+print('PASS: risk classifier, platform scope, unsafe history, no automatic CVE exception, verified import and tamper refusal')
 
 N=runpy.run_path(str(ROOT/'scripts/native-acceptance.py'))
 p='ubuntu-24.04'
@@ -80,3 +86,18 @@ for bad in ({'platform':p,'commands':{}},{'platform':'wrong','commands':config['
     except SystemExit:pass
     else:raise AssertionError('bad native harness accepted')
 print('PASS: no synthetic native commands or automatic PASS for absent cases')
+
+# The real component map: every tracked file is classified on purpose, and no module that serves
+# agents is treated as interface only.
+import re
+files=[f for f in subprocess.check_output(['git','-C',str(ROOT),'ls-files','-co','--exclude-standard']).decode().splitlines() if (ROOT/f).is_file()]
+unknown=[f for f in files if P['component'](f)['id']=='unknown']
+assert not unknown,unknown
+seen,queue=set(),['schedule.mjs','server.mjs']
+while queue:
+    f=queue.pop()
+    if f in seen:continue
+    seen.add(f)
+    if f not in ('server.mjs','trivy-central.mjs'):queue+=re.findall(r"from '\./([a-z-]+\.mjs)'",(ROOT/f).read_text())
+assert all(P['component'](f)['id']=='server-agent-protocol' for f in seen-{'trivy-central.mjs'}),seen  # the scanner only adds findings to stored inventories
+print('PASS: every tracked file has a component; all modules behind the agent API require native acceptance')

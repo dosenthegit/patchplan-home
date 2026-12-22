@@ -1,4 +1,4 @@
-"""K38: generate/import unsigned, attested observations for real candidate checks.
+"""Generate/import unsigned, attested observations for real candidate checks.
 No native agent PASS is inferred. Never sign here.
 """
 import argparse
@@ -57,6 +57,9 @@ def emit(evidence, ci_dir, out, started, run_id, ci_id):
         (out/(test+'.result.json')).write_text(json.dumps(meta,sort_keys=True)+'\n')
         for n in (name,test+'.result.json'):files[n]=sha(out/n)
     doc={k:c[k] for k in ('commit','indexDigest','manifestDigest')}
+    bom=read(evidence/'scan/server-image.cdx.json')
+    need(bom.get('bomFormat')=='CycloneDX' and bom.get('components') and c['manifestDigest'] in json.dumps(bom.get('metadata')))
+    doc['sbomSha256']=sha(evidence/'scan/server-image.cdx.json')
     doc.update(schema='patchplan-home-candidate-observations-v1',run=run_id,ciRun=ci_id,scanSha256=scan_hash,
                imageScanReviewRequired=c['criticalReviewRequired'],files=files,releaseApproved=False)
     (out/'observations.json').write_text(json.dumps(doc,sort_keys=True)+'\n')
@@ -66,7 +69,7 @@ def validate(bundle, candidate):
     d=read(bundle/'observations.json')
     c=read(candidate)
     need(d['schema']=='patchplan-home-candidate-observations-v1' and d['releaseApproved'] is False
-         and all(d[k]==c[k] for k in ('commit','indexDigest','manifestDigest'))
+         and HEX.fullmatch(d['sbomSha256']) and all(d[k]==c[k] for k in ('commit','indexDigest','manifestDigest'))
          and NUMBER.fullmatch(d['run']) and NUMBER.fullmatch(d['ciRun']))
     need(d['imageScanReviewRequired'] is c['criticalReviewRequired'])
     tests=TESTS-({'image-scan'} if d['imageScanReviewRequired'] else set())

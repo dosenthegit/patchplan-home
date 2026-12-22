@@ -469,7 +469,7 @@ U['RUNTIME'].write_bytes(b'half-written')
     assert (guard/'linux.json').exists() and (root/'etc/patchplan-home-release-trust/release-keys.json').exists()
     print('PASS: offline uninstall refuses during a possible mutation, retains idle job evidence, keeps Guard and trust store')
 
-    # K36: the local tool deletes itself before retiring the exact installed pins.
+    # the local tool deletes itself before retiring the exact installed pins.
     # Reinstall the same signed package from a verified protected fixture directory.
     stage=root/'root/next-package';stage.mkdir(mode=0o700)
     with zipfile.ZipFile(root/'root/next.zip') as archive:
@@ -524,7 +524,7 @@ U['RUNTIME'].write_bytes(b'half-written')
     out=maint('--confirm','FULL','uninstall','--full')
     assert 'Active Home pins retired' in out and 'Home agent removed locally' in out
     verify_retirement()
-    print('PASS: K36 local full removal via CLI retires exact pins and preserves protected history')
+    print('PASS: local full removal via CLI retires exact pins and preserves protected history')
     # Serialise with the same setup lock before any removal. Refusal must be non-destructive.
     enroll('--recover','full')
     assert (guard/'linux/used-k36').is_dir()
@@ -569,7 +569,7 @@ U['RUNTIME'].write_bytes(b'half-written')
     assert settings['profile']=='inventory' and not any(settings[k] for k in ('allowPatch','allowPatchAll','allowReboot'))
     assert (guard.with_name(guard.name+'.retired')/'linux/used-k36').is_dir()
     assert trust.read_bytes()==original[trust]
-    print('PASS: K36 actual menu full removal, setup lock, recover and clean inventory re-enrollment')
+    print('PASS: actual menu full removal, setup lock, recover and clean inventory re-enrollment')
 
 if __name__=='__main__':
     if os.geteuid()!=0:

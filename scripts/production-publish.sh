@@ -6,7 +6,7 @@ umask 077
 test -z "${PRODUCTION_KEY:-}"
 python3 -I scripts/production-pipeline.py preflight
 python3 -I scripts/production-pipeline.py private-candidate
-work=${RUNNER_TEMP:?}/patchplan-k37-publish
+work=${RUNNER_TEMP:?}/patchplan-release-publish
 test -d "$work/evidence"
 index=${CANDIDATE_INDEX:?}
 ref=$(python3 -I scripts/production-pipeline.py resolve-index "$index")

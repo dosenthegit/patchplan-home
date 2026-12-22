@@ -1,4 +1,4 @@
-"""K35: interactive adapter dispatches existing commands; no shell or confirmation bypass."""
+"""interactive adapter dispatches existing commands; no shell or confirmation bypass."""
 import runpy
 from pathlib import Path
 from unittest.mock import patch

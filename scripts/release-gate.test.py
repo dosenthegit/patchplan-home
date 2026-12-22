@@ -215,8 +215,8 @@ def dockerfile_tests():
         bad(f'{directive}\nFROM {node}\n', 'parser directives')
     bad(f'RUN true\nFROM {node}\n', 'before the first FROM')
     bad('# nothing\n', 'no FROM')
-    # K37: all four external image references are now pinned to the digests
-    # actually resolved by the green RC5 build. Unpin the real Dockerfile in a
+    # all four external image references are now pinned to the digests
+    # actually resolved by the reference build. Unpin the real Dockerfile in a
     # negative fixture to retain the previous fail-closed regression coverage.
     real = (ROOT / 'Dockerfile').read_text()
     f, ext = check(real)
@@ -430,7 +430,7 @@ def evidence_tests(rel, good):
             mutate_dir=lambda d: (d / 'build/server-image.metadata.json').write_bytes(b'{}'))
     refused('metadata other image', 'build metadata names another image', docs=meta(lambda m: m.__setitem__('containerimage.digest', 'sha256:' + '5' * 64)))
     refused('metadata other image id', 'build metadata names another image ID', docs=meta(lambda m: m.__setitem__('containerimage.config.digest', 'sha256:' + '5' * 64)))
-    # K37.3: the observed OCI index export omits the config metadata field.
+    # the observed OCI index export omits the config metadata field.
     # The checked raw chain and the signed config/pull receipt are both required.
     missing_config = meta(lambda m: m.pop('containerimage.config.digest'))
     refused('missing config with no actual verification receipt', 'verified registry config and local pull receipt required', docs=missing_config)
@@ -482,7 +482,7 @@ def evidence_tests(rel, good):
     r = json.loads(bad[S][2]['scan/server-image.trivy.json']); r['Metadata']['ImageID'] = vdoc['image']['manifestDigest']
     bad[S][2]['scan/server-image.trivy.json'] = canon(r); AF['rehash'](bad)
     refused('missing metadata config, scan covers wrong config', 'the scan report covers another image', docs=bad)
-    print('PASS: K37.3 narrow missing-config binding, signed receipt, containerd identity, and fail-closed invalid/mismatched values')
+    print('PASS: narrow missing-config binding, signed receipt, containerd identity, and fail-closed invalid/mismatched values')
     refused('missing image digest', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('manifestDigest', None)))
     refused('missing image ID', 'image digests must be full sha256 digests', docs=server(lambda s, d: s['image'].__setitem__('imageId', '')))
     refused('image ID equals manifest', 'must be distinct values', docs=server(lambda s, d: s['image'].__setitem__('imageId', s['image']['manifestDigest'])))
@@ -520,15 +520,18 @@ def evidence_tests(rel, good):
     refused('older scanner module', 'below the reviewed module versions', docs=report(lambda r: r['Results'][2]['Packages'][0].__setitem__('Version', 'v1.27.4')))
     refused('fixed finding is back', 'previously fixed findings are back: CVE-2026-97044',
             docs=report(lambda r: r['Results'][2].__setitem__('Vulnerabilities', [{'VulnerabilityID': 'CVE-2026-97044', 'Severity': 'LOW'}])))
-    critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0'}))
+    critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}))
     refused('critical finding', 'findings without a written exception: CVE-0000-0002', docs=critical)
-    # K38: a waiver is scoped, approved and time-limited; anything else blocks the release.
+    # a waiver is scoped, approved and time-limited; anything else blocks the release.
     stamp = lambda days: (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    waiver = {'id': 'CVE-0000-0002', 'package': 'fixture', 'installedVersion': '1.0', 'approver': 'SYNTHETIC FIXTURE',
+    waiver = {'id': 'CVE-0000-0002', 'package': 'fixture', 'installedVersion': '1.0', 'location': 'usr/lib/fixture', 'approver': 'SYNTHETIC FIXTURE',
               'reason': 'SYNTHETIC: not reachable, the package is not used at runtime', 'approvedAt': stamp(-1), 'expiresAt': stamp(20)}
 
     def waived(*waivers, docs=critical):
-        d = copy.deepcopy(docs); d[S][0]['scan']['exceptions'] = list(waivers); return d
+        d = copy.deepcopy(docs)
+        # A real waiver is written after the scan: bind it to this document's image and report unless the case overrides it.
+        basis = {'imageDigest': d[S][0]['image']['manifestDigest'], 'scanReportSha256': d[S][0]['scan']['report']['sha256']}
+        d[S][0]['scan']['exceptions'] = [{**(basis if 'location' in w else {}), **w} for w in waivers]; return d
     assert run(waived(waiver)) == [], run(waived(waiver))
     refused('expired waiver', 'CVE-0000-0002: expired', docs=waived(dict(waiver, approvedAt=stamp(-20), expiresAt=stamp(-1))))
     refused('waiver without expiry', 'scan exceptions need id, package', docs=waived({'id': 'CVE-0000-0002', 'reason': waiver['reason']}))
@@ -541,10 +544,17 @@ def evidence_tests(rel, good):
     refused('waiver for another version', 'findings without a written exception: CVE-0000-0002', docs=waived(dict(waiver, installedVersion='0.9')))
     refused('duplicate waiver', 'duplicate scan exception', docs=waived(waiver, waiver))
     other_package = report(lambda r: r['Results'][0]['Vulnerabilities'].extend(
-        {'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': n, 'InstalledVersion': '1.0'} for n in ('fixture', 'second')))
+        {'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': n, 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'} for n in ('fixture', 'second')))
     refused('waiver hides the same CVE in a second package', 'findings without a written exception: CVE-0000-0002', docs=waived(waiver, docs=other_package))
+    elsewhere = report(lambda r: r['Results'][0]['Vulnerabilities'].extend(
+        {'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': n} for n in ('usr/lib/fixture', 'opt/second')))
+    refused('waiver hides the same package at a second location', 'findings without a written exception: CVE-0000-0002', docs=waived(waiver, docs=elsewhere))
+    assert run(waived(waiver, dict(waiver, location='opt/second'), docs=elsewhere)) == []
+    refused('waiver for another image', 'approved for another image or another scan report', docs=waived(dict(waiver, imageDigest='sha256:' + '7' * 64)))
+    refused('waiver for another scan', 'approved for another image or another scan report', docs=waived(dict(waiver, scanReportSha256='7' * 64)))
+    refused('general location waiver', 'no general exception', docs=waived(dict(waiver, location='*')))
     refused('stale exception', 'scan exceptions for findings not in the report: CVE-0000-0009', docs=waived(dict(waiver, id='CVE-0000-0009'), docs=base_docs))
-    print('PASS: K38 scan waivers: exact scope, named approver, at most 30 days; expired, general, unapproved and second-package waivers refused')
+    print('PASS: scan waivers: one finding at one location, bound to image digest and scan report, named approver, at most 30 days; expired, general, unapproved, second-package, second-location, other-image and other-scan waivers refused')
     refused('no scanner version', 'scanner and version required', docs=server(lambda s, d: s['scan'].__setitem__('version', '')))
 
     def earlier_build(s, d):  # every log names the image of another (earlier) build
@@ -713,7 +723,7 @@ def reuse_tests(rel, good):
     repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c'*64 + '\n')
     for name in ('scripts/risk-release.py', 'release/risk-policy.json', 'release/trust-roots.json'):
         shutil.copy2(ROOT/name, repo/name)
-    git(repo,'add','-A');git(repo,'commit','-qm','K38 fixture policy')
+    git(repo,'add','-A');git(repo,'commit','-qm','fixture policy')
     old, old_sha, old_tree = repo_state(repo)
     (repo/'README.md').write_text('Synthetic documentation change\n')
     git(repo,'add','-A');git(repo,'commit','-qm','documentation only')
@@ -726,7 +736,7 @@ def reuse_tests(rel, good):
     fresh = AF['documents'](good, new, refs, synthetic=False, dockerfile_sha256=new_sha, source_tree=new_tree, pubkey=owner)
     mixed = copy.deepcopy(prior)
     mixed['server-image'] = fresh['server-image']
-    evidence = rel.work/'k38-mixed'
+    evidence = rel.work/'mixed'
     AF['write'](evidence,mixed,seed)
     def cli(commit=new):
         return subprocess.run([sys.executable,'-I',str(repo/'scripts/release-gate.py'),str(good),'--pubkey',owner,
@@ -751,7 +761,7 @@ def reuse_tests(rel, good):
     (repo/'server.mjs').write_text('// synthetic changed boundary\n')
     git(repo,'add','-A');git(repo,'commit','-qm','unknown source change')
     assert 'prior evidence requires fresh' in cli(git(repo,'rev-parse','HEAD')).stdout
-    print('PASS: K38 full gate with signed ancestor evidence, package mismatches, synthetic/stale evidence, server and unknown-change refusal')
+    print('PASS: full gate with signed ancestor evidence, package mismatches, synthetic/stale evidence, server and unknown-change refusal')
 
 
 def main():

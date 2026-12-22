@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# K36: exercise production retirement decisions and real directory moves on disposable
+# exercise production retirement decisions and real directory moves on disposable
 # fixture paths. No real Patchplan directory, scheduler task, credential or registry is modified.
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot

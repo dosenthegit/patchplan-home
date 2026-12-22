@@ -15,7 +15,7 @@ def verify_probe(meta):
         prov = G['_provenance'](meta)
         args = prov['args']
         projection = G['frontend_parameter_diagnostic'](args, POLICY)
-        print('K37.6 BuildKit named-context probe: ' + json.dumps(projection, sort_keys=True))
+        print('BuildKit named-context probe: ' + json.dumps(projection, sort_keys=True))
         locals_list = prov['locals']
         names = {x['name'] for x in locals_list}
         contexts = {k for k in args if k.startswith(('context:', 'input:', 'input-metadata:'))}
@@ -35,5 +35,5 @@ if __name__ == '__main__':
     except (OSError, ValueError, IndexError):
         ok = False
     if not ok:
-        sys.exit('BLOCKED: runner named-context provenance did not match the reviewed K37.6 constraints')
+        sys.exit('BLOCKED: runner named-context provenance did not match the reviewed constraints')
     print('PASS: real BuildKit named-context option values and context inventory')

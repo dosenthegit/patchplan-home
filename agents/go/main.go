@@ -270,42 +270,66 @@ func validateConfigFile(path string) error {
 }
 
 // Only the separately provisioned guard can admit a mutating job.
-func guard(op string,j *job,profile ...string)bool{return guardCode(op,j,profile...)==""}
-func guardCode(op string,j *job,profile ...string)string{
+func guardCode(op string,j *job,profile ...string)string{_,code:=guardCall(op,j,profile...);return code}
+func guardCall(op string,j *job,profile ...string)([]byte,string){
  const path="/usr/local/libexec/patchplan-home-guard"
  for p:=path;;p=filepath.Dir(p){
-  st,e:=os.Lstat(p);if e!=nil{if p==path&&errors.Is(e,os.ErrNotExist){return "GUARD_NOT_INSTALLED"};return "GUARD_POLICY_INVALID"}
+  st,e:=os.Lstat(p);if e!=nil{if p==path&&errors.Is(e,os.ErrNotExist){return nil,"GUARD_NOT_INSTALLED"};return nil,"GUARD_POLICY_INVALID"}
   sys,ok:=st.Sys().(*syscall.Stat_t)
-  if !ok||sys.Uid!=0||st.Mode().Perm()&0022!=0||st.Mode()&os.ModeSymlink!=0||p==path&&!st.Mode().IsRegular()||p!=path&&!st.IsDir(){return "GUARD_POLICY_INVALID"}
+  if !ok||sys.Uid!=0||st.Mode().Perm()&0022!=0||st.Mode()&os.ModeSymlink!=0||p==path&&!st.Mode().IsRegular()||p!=path&&!st.IsDir(){return nil,"GUARD_POLICY_INVALID"}
   if filepath.Dir(p)==p{break}
  }
  ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
  cmd:=exec.CommandContext(ctx,path,"linux",op)
  cmd.Dir="/";cmd.Env=[]string{"LC_ALL=C"}
  if j!=nil{
-  if len(profile)!=1{return "LOCAL_POLICY_DENIED"}
+  if len(profile)!=1{return nil,"LOCAL_POLICY_DENIED"}
   raw,e:=json.Marshal(map[string]any{"profile":profile[0],"id":j.ID,"action":j.Action,"deadline":j.Deadline,"packages":j.Packages,"excluded":j.Excluded})
-  if e!=nil{return "LOCAL_POLICY_DENIED"};cmd.Stdin=bytes.NewReader(raw)
+  if e!=nil{return nil,"LOCAL_POLICY_DENIED"};cmd.Stdin=bytes.NewReader(raw)
  }
- err:=cmd.Run();if err==nil{return ""}
+ out:=&bytes.Buffer{};cmd.Stdout=out
+ err:=cmd.Run();if err==nil{return out.Bytes(),""}
  var exit *exec.ExitError
  if errors.As(err,&exit){switch exit.ExitCode(){
- case 10:return "GUARD_POLICY_INVALID"
- case 11:return "INTEGRITY_CHECK_FAILED"
- case 12:return "OUTSIDE_MAINTENANCE_WINDOW"
- case 13:return "START_WINDOW_EXPIRED"
- case 14:return "PATCH_NOT_ALLOWED"
- case 15:return "BULK_PATCH_NOT_ALLOWED"
- case 16:return "REBOOT_NOT_ALLOWED"
- case 17:return "APPROVAL_REQUIRED"
- case 18:return "GUARD_REPLAY_OR_RATE_LIMIT"
- case 19:return "GUARD_PROFILE_MISMATCH"
- case 20:return "GUARD_JSON_INVALID"
- case 21:return "GUARD_JOB_INVALID"
- case 22:return "GUARD_PACKAGE_INVALID"
- case 23:return "GUARD_TRANSPORT_FAILED"
+ case 10:return nil,"GUARD_POLICY_INVALID"
+ case 11:return nil,"INTEGRITY_CHECK_FAILED"
+ case 12:return nil,"OUTSIDE_MAINTENANCE_WINDOW"
+ case 13:return nil,"START_WINDOW_EXPIRED"
+ case 14:return nil,"PATCH_NOT_ALLOWED"
+ case 15:return nil,"BULK_PATCH_NOT_ALLOWED"
+ case 16:return nil,"REBOOT_NOT_ALLOWED"
+ case 17:return nil,"APPROVAL_REQUIRED"
+ case 18:return nil,"GUARD_REPLAY_OR_RATE_LIMIT"
+ case 19:return nil,"GUARD_PROFILE_MISMATCH"
+ case 20:return nil,"GUARD_JSON_INVALID"
+ case 21:return nil,"GUARD_JOB_INVALID"
+ case 22:return nil,"GUARD_PACKAGE_INVALID"
+ case 23:return nil,"GUARD_TRANSPORT_FAILED"
  }}
- return "GUARD_DENIED"
+ return nil,"GUARD_DENIED"
+}
+
+type guardStatus struct {
+ Schema int `json:"schema"`
+ Guard string `json:"guard"`
+ Channel string `json:"channel"`
+ Profile string `json:"profile"`
+ Patch bool `json:"patch"`
+ Bulk bool `json:"bulk"`
+ Restart bool `json:"restart"`
+}
+var guardVersionPattern=regexp.MustCompile(`^\d{1,5}\.\d{1,5}\.\d{1,5}$`)
+// localGuardStatus is what the server is told about this host's rights. It is information only:
+// every job still needs its own admission.
+func localGuardStatus(profile string)(guardStatus,string){
+ raw,code:=guardCall("status",nil);if code!=""{return guardStatus{},code}
+ return parseGuardStatus(raw,profile)
+}
+func parseGuardStatus(raw []byte,profile string)(guardStatus,string){
+ var s guardStatus
+ if strictDecode(raw,&s,4096)!=nil||s.Schema!=1||s.Channel!="linux"||!guardVersionPattern.MatchString(s.Guard){return guardStatus{},"GUARD_POLICY_INVALID"}
+ if s.Profile!=profile{return guardStatus{},"GUARD_PROFILE_MISMATCH"}
+ return s,""
 }
 func (c config) localDenial(o job,now int64)string{
  if !validOffer(o){return "LOCAL_POLICY_DENIED"}
@@ -348,9 +372,13 @@ func (a *agent) request(ctx context.Context, endpoint string, payload any, out a
 	if m,ok:=payload.(map[string]any); ok && endpoint=="poll" && m["agentVersion"]!=nil {
         m["agentApi"]=1
   m["guardProfile"]="inventory";m["agentProfile"]="inventory"
-  matched:=false
-  if a.cfg.Profile=="managed"||a.cfg.Profile=="restricted"{m["agentProfile"]=a.cfg.Profile;code:=guardCode(a.cfg.Profile,nil);matched=code=="";if matched{m["guardProfile"]=a.cfg.Profile;if v,ok:=installedGuardVersion();ok{m["guardVersion"]=v}else{m["guardStatus"]="GUARD_VERSION_UNKNOWN"}}else{m["guardStatus"]=code}}
-  m["permissions"]=map[string]any{"account":"root","patch":matched&&a.cfg.permits("linux")&&guard("patch",nil),"bulk":matched&&guard("bulk",nil)&&a.cfg.permitsJob(job{Action:"linux",Packages:[]string{}}),"reboot":matched&&a.cfg.permits("reboot")&&guard("restart",nil)}
+  var local guardStatus
+  if a.cfg.Profile=="managed"||a.cfg.Profile=="restricted"{
+   m["agentProfile"]=a.cfg.Profile
+   var code string
+   if local,code=localGuardStatus(a.cfg.Profile);code!=""{m["guardStatus"]=code}else{m["guardProfile"]=local.Profile;m["guardVersion"]=local.Guard}
+  }
+  m["permissions"]=map[string]any{"account":"root","patch":local.Patch&&a.cfg.permits("linux"),"bulk":local.Bulk&&a.cfg.permitsJob(job{Action:"linux",Packages:[]string{}}),"reboot":local.Restart&&a.cfg.permits("reboot")}
  }
  body, err := json.Marshal(payload); if err != nil { return err }
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(a.cfg.URL,"/")+"/api/runner/"+endpoint, bytes.NewReader(body)); if err != nil { return err }
@@ -953,7 +981,6 @@ func authorizedCommand(argv []string)bool{
   if len(a)<3||a[len(a)-2]!="--execute"||!uuidPattern.MatchString(a[len(a)-1]){return false}
   id:=a[len(a)-1];return slices.Equal(argv,executorRunArgs(executorUnit(id),id))
  case "dpkg":return eq("--audit")
- case "/usr/local/libexec/patchplan-home-guard":return eq("version")
  case "/sbin/reboot":return eq()
  case "dpkg-query":return eq("-W","-f=${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${Architecture}\t${Maintainer}\n")||eq("-W","-f=${db:Status-Status}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n")
  case "rpm":return eq("-qa","--quiet")||eq("-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{VENDOR}\n")||eq("-qa","--qf","%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n")
@@ -965,7 +992,7 @@ func authorizedCommand(argv []string)bool{
   if !prefix("-y","-o","Dpkg::Options::=--force-confold","--no-remove"){return false};a=a[4:]
   return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&packageArgs(a[3:],50,true)
  case "apk":
-  if eq("update")||eq("--no-network","version","-v")||eq("info","-W","/boot")||eq("info","-e","apk-tools"){return true}
+  if eq("update")||eq("--no-network","version","-v")||eq("info","-e","apk-tools"){return true}
   return eq("upgrade")||prefix("upgrade","--")&&len(a)>2&&packageArgs(a[2:],50,true)||prefix("upgrade","--no-self-upgrade","--ignore","--")&&len(a)>4&&packageArgs(a[4:],20000,true)
  case "zypper":
   return eq("--non-interactive","refresh")||eq("--non-interactive","--no-refresh","--xmlout","list-updates")||eq("--non-interactive","--no-refresh","--xmlout","repos","--uri")||
@@ -1207,14 +1234,6 @@ func sameVersions(a,b map[string]string) bool {
 	return true
 }
 
-// installedGuardVersion asks the installed Guard for its version (H-09). Guard before 3.2.0 has no
-// version command; the caller then reports GUARD_VERSION_UNKNOWN instead of a guessed version.
-func installedGuardVersion() (string,bool) {
-	out,err:=runCommand([]string{"/usr/local/libexec/patchplan-home-guard","version"},5*time.Second)
-	v:=strings.TrimSpace(out)
-	return v,err==nil&&regexp.MustCompile(`^\d{1,5}\.\d{1,5}\.\d{1,5}$`).MatchString(v)
-}
-
 func detectManager() string {
 	b,err:=os.ReadFile("/etc/os-release"); if err!=nil { return "" }
 	distro:=""; for _,line:=range strings.Split(string(b),"\n") { key,value,ok:=strings.Cut(line,"="); if ok&&key=="ID" { distro=strings.Trim(strings.Trim(value,"\""),"'"); break } }
@@ -1296,7 +1315,6 @@ func parseInstalled(manager,out string,details map[string]installedPackage) map[
 
 func rebootRequired(manager string) bool {
 	for _,path:=range []string{"/run/reboot-required","/run/reboot-needed"} { if _,err:=os.Stat(path); err==nil { return true } }
-	if manager=="apk" { out,err:=runCommand([]string{"apk","info","-W","/boot"},10*time.Second); return err==nil&&strings.Contains(out,"linux-") }
 	if manager=="dnf"||manager=="dnf5"||manager=="zypper" {
 		if _,err:=trustedCommand("needs-restarting"); err==nil {
    _,err=runCommand([]string{"needs-restarting","-r"},15*time.Second)
@@ -1305,7 +1323,26 @@ func rebootRequired(manager string) bool {
 			return errors.As(err,&exit)&&exit.ExitCode()==1
 		}
 	}
+	return kernelReplacedSinceBoot("/boot",bootMillis())
+}
+
+// Minimal Debian, Ubuntu and Alpine installations have no hook that writes reboot-required. A kernel
+// image that the package manager placed after the last boot is then the evidence: the running system
+// cannot be using it. Inode change time is used because packages preserve the file's own date.
+func kernelReplacedSinceBoot(dir string, boot int64) bool {
+	entries,err:=os.ReadDir(dir); if err!=nil||boot==0 { return false }
+	for _,e:=range entries {
+		if !strings.HasPrefix(e.Name(),"vmlinuz")&&!strings.HasPrefix(e.Name(),"vmlinux")&&!strings.HasPrefix(e.Name(),"Image") { continue }
+		info,err:=e.Info(); if err!=nil||!info.Mode().IsRegular() { continue }
+		if st,ok:=info.Sys().(*syscall.Stat_t); ok&&int64(st.Ctim.Sec)*1000>boot { return true }
+	}
 	return false
+}
+
+func bootMillis() int64 {
+	b,err:=os.ReadFile("/proc/stat"); if err!=nil { return 0 }
+	for _,l:=range strings.Split(string(b),"\n") { if strings.HasPrefix(l,"btime ") { n,_:=strconv.ParseInt(strings.TrimPrefix(l,"btime "),10,64); return n*1000 } }
+	return 0
 }
 
 func collectInventory() (inventory,error) {
@@ -1532,7 +1569,7 @@ func debianRevisionCompare(left,right string) int {
 func collectSystem() (systemInfo,error) {
 	host,_:=os.Hostname(); release,err:=os.ReadFile("/etc/os-release"); if err!=nil { return systemInfo{},err }; fields:=map[string]string{}; for _,l:=range strings.Split(string(release),"\n") { k,v,ok:=strings.Cut(l,"="); if ok { fields[k]=strings.Trim(strings.Trim(v,"\""),"'") } }
 	kernel,_:=runCommand([]string{"uname","-r"},5*time.Second); arch,_:=runCommand([]string{"uname","-m"},5*time.Second); cores:=effectiveCPUCount(runtime.NumCPU()); ram:=uint64(0); if b,e:=os.ReadFile("/proc/meminfo"); e==nil { for _,l:=range strings.Split(string(b),"\n") { if strings.HasPrefix(l,"MemTotal:") { f:=strings.Fields(l); if len(f)>1 { n,_:=strconv.ParseUint(f[1],10,64); ram=n*1024 } } } }; ram=effectiveMemorySize(ram)
-	boot:=time.Now().UnixMilli(); if b,e:=os.ReadFile("/proc/stat"); e==nil { for _,l:=range strings.Split(string(b),"\n") { if strings.HasPrefix(l,"btime ") { n,_:=strconv.ParseInt(strings.TrimPrefix(l,"btime "),10,64); boot=n*1000 } } }
+	boot:=bootMillis(); if boot==0 { boot=time.Now().UnixMilli() }
 	cpu:=""; if b,e:=os.ReadFile("/proc/cpuinfo"); e==nil { for _,l:=range strings.Split(string(b),"\n") { k,v,ok:=strings.Cut(l,":"); if ok&&(strings.TrimSpace(k)=="model name"||strings.TrimSpace(k)=="Hardware") { cpu=strings.TrimSpace(v); break } } }
 	var stat syscall.Statfs_t; diskTotal,diskFree:=uint64(0),uint64(0); if syscall.Statfs("/",&stat)==nil { diskTotal=stat.Blocks*uint64(stat.Bsize); diskFree=stat.Bavail*uint64(stat.Bsize) }
 	ips:=[]string{}; if out,e:=runCommand([]string{"ip","-j","address","show","up"},8*time.Second); e==nil { var rows []struct{AddrInfo []struct{Local string `json:"local"`} `json:"addr_info"`}; if json.Unmarshal([]byte(out),&rows)==nil { for _,r:=range rows { for _,a:=range r.AddrInfo { ip:=net.ParseIP(a.Local); if ip!=nil&&!ip.IsLoopback()&&!ip.IsLinkLocalUnicast() { ips=append(ips,a.Local) } } } } }

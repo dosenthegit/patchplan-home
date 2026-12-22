@@ -13,8 +13,8 @@
 !public/**
 !worker/
 !worker/**
-!drizzle/
-!drizzle/*.sql
+!database/
+!database/*.sql
 !scripts/
 !scripts/**
 !integrations/

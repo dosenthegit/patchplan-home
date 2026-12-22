@@ -1,4 +1,4 @@
-name: K37.10 Node and Trivy upgrade review
+name: Node and Trivy upgrade review
 on:
   workflow_dispatch:
 permissions:

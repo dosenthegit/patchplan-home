@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -263,4 +264,48 @@ func TestTargetedPolicy(t *testing.T) {
  if c.permitsJob(job{Action:"linux",Packages:[]string{}}) || !c.permitsJob(job{Action:"linux",Packages:[]string{"curl"}}){t.Fatal("targeted policy failed")}
  c.AllowPatch=&disabled
  if c.permitsJob(job{Action:"linux",Packages:[]string{"curl"}}){t.Fatal("patch permission bypassed")}
+}
+
+// Minimal installations have no reboot-required hook: a kernel image newer than the boot decides.
+func TestKernelReplacedSinceBoot(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixMilli()
+	write := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("initrd.img-6.1.0-28-amd64")
+	write("config-6.1.0-28-amd64")
+	if kernelReplacedSinceBoot(dir, now-60000) {
+		t.Fatal("an initramfs or config alone is not a new kernel")
+	}
+	write("vmlinuz-6.1.0-28-amd64")
+	old := time.Unix(1, 0)
+	if err := os.Chtimes(filepath.Join(dir, "vmlinuz-6.1.0-28-amd64"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if !kernelReplacedSinceBoot(dir, now-60000) {
+		t.Fatal("a kernel placed after the boot needs a restart although the package keeps its date")
+	}
+	if kernelReplacedSinceBoot(dir, now+60000) || kernelReplacedSinceBoot(dir, 0) || kernelReplacedSinceBoot(filepath.Join(dir, "missing"), now-60000) {
+		t.Fatal("no restart after a boot with the current kernel, or without evidence")
+	}
+}
+
+func TestGuardStatusIsParsedStrictly(t *testing.T) {
+	good := `{"schema":1,"guard":"3.3.0","channel":"linux","profile":"managed","patch":true,"bulk":false,"restart":false}`
+	s, code := parseGuardStatus([]byte(good), "managed")
+	if code != "" || !s.Patch || s.Bulk || s.Restart || s.Guard != "3.3.0" {
+		t.Fatal(s, code)
+	}
+	if s, code = parseGuardStatus([]byte(good), "restricted"); code != "GUARD_PROFILE_MISMATCH" || s.Patch {
+		t.Fatal(s, code)
+	}
+	for _, bad := range []string{"", "{}", "3.3.0", good + good, strings.Replace(good, `"schema":1`, `"schema":2`, 1), strings.Replace(good, "linux", "winget", 1),
+		strings.Replace(good, "3.3.0", "3.3", 1), strings.Replace(good, `"bulk":false`, `"bulk":false,"bulk":true`, 1), strings.Replace(good, `"bulk"`, `"Bulk"`, 1), strings.Replace(good, `"bulk":false`, `"bulk":"yes"`, 1), strings.Replace(good, `}`, `,"extra":1}`, 1)} {
+		if s, code := parseGuardStatus([]byte(bad), "managed"); code != "GUARD_POLICY_INVALID" || s.Patch {
+			t.Fatal(bad, s, code)
+		}
+	}
 }

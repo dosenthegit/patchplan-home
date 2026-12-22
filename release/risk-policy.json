@@ -1,8 +1,191 @@
 {
-  "schema": "patchplan-home-risk-policy-v1",
-  "baseline": "Complete signed native evidence per platform",
-  "reuse": "Original signed platform document and logs, unchanged required artifacts, ancestral commit, maximum age 365 days",
-  "server": "Fresh evidence for every candidate",
-  "unknown": "Full acceptance",
-  "decision": "No automatic approval or CVE exception"
+ "schema": "patchplan-home-risk-policy-v2",
+ "maxAgeDays": 180,
+ "rule": "A platform family may reuse its original signed document only while the digest of every file that can affect it is unchanged. The first match decides; a path without a match affects every family.",
+ "components": [
+  {
+   "id": "documentation",
+   "paths": [
+    "[A-Za-z0-9._-]+\\.md",
+    "docs/.+\\.md",
+    "LICENSE",
+    "licenses/.+"
+   ],
+   "families": []
+  },
+  {
+   "id": "release-identity",
+   "paths": [
+    "package\\.json"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "server-image",
+   "paths": [
+    "Dockerfile"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "interface",
+   "paths": [
+    "public/.+",
+    "(reports|report-pdf|demo|integration-export|trivy-central|home-login)\\.mjs",
+    "integrations/.+"
+   ],
+   "families": [
+    "server"
+   ]
+  },
+  {
+   "id": "server-operation",
+   "paths": [
+    "(backup|server-lock|healthcheck|home-https)\\.mjs",
+    "compose(\\.[a-z-]+)?\\.yaml",
+    "\\.env\\.example",
+    "package-lock\\.json"
+   ],
+   "families": [
+    "server"
+   ]
+  },
+  {
+   "id": "server-agent-protocol",
+   "paths": [
+    "(server|schedule|database|operations|vulnerabilities|package-inventory|home-packages|home-access|network-boundary|inventory|patch-management|windows-central|timezone)\\.mjs",
+    "database/.+",
+    "worker/.+"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "agent-linux",
+   "paths": [
+    "agents/(go|linux)/.+",
+    "packaging/([a-z-]+-linux\\.py|setup\\.sh|patchplan-home-maint)"
+   ],
+   "families": [
+    "linux",
+    "server"
+   ]
+  },
+  {
+   "id": "agent-windows",
+   "paths": [
+    "agents/windows/.+",
+    "packaging/[A-Za-z-]+\\.ps1"
+   ],
+   "families": [
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "guard",
+   "paths": [
+    "guard/.+"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "packages-and-signing",
+   "paths": [
+    "packaging/.+",
+    "tools/.+"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "native-tests-linux",
+   "paths": [
+    "lab/linux/.+"
+   ],
+   "families": [
+    "linux"
+   ]
+  },
+  {
+   "id": "native-tests-windows",
+   "paths": [
+    "lab/windows/.+",
+    "scripts/[a-z-]+\\.test\\.ps1"
+   ],
+   "families": [
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "native-tests-shared",
+   "paths": [
+    "lab/.+",
+    "scripts/(native-acceptance|acceptance-evidence)\\.py"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "release-policy",
+   "paths": [
+    "release/.+",
+    "scripts/(release-gate|risk-release)\\.py"
+   ],
+   "families": [
+    "linux",
+    "windows",
+    "server"
+   ]
+  },
+  {
+   "id": "delivery-chain",
+   "paths": [
+    "\\.github/.+",
+    "scripts/(production-pipeline|candidate-observations|check-[a-z-]+)\\.py",
+    "scripts/[a-z-]+\\.sh",
+    "scripts/benchmark\\.mjs",
+    "scripts/(build|image-integrity)\\.mjs",
+    "\\.dockerignore",
+    "\\.gitignore"
+   ],
+   "families": [
+    "server"
+   ]
+  },
+  {
+   "id": "regression-tests",
+   "paths": [
+    "scripts/.+\\.test\\.(mjs|py)",
+    "scripts/[a-z_]+fixture\\.py",
+    "scripts/test-release-(key|signer)\\.mjs",
+    "scripts/windows-release-fixture\\.go"
+   ],
+   "families": [
+    "server"
+   ]
+  }
+ ]
 }

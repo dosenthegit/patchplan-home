@@ -77,19 +77,18 @@ function Invoke-JobApi([string]$Operation, [hashtable]$Payload) {
         $account = if ([Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { 'SYSTEM' } else { 'user' }
         $Payload.agentProfile = if ($settings.PSObject.Properties['profile'] -and $settings.profile -cin 'managed','restricted') { $settings.profile } else { 'inventory' }
         $Payload.guardProfile = 'inventory'
+        $local = $null
         if ($Payload.agentProfile -ne 'inventory') {
-            $denial = Get-GuardDenial 'integrity' $null
-            if ($denial -eq '') {
-                $Payload.guardProfile = $Payload.agentProfile
-                $installedGuard = Get-InstalledGuardVersion
-                if ($installedGuard) { $Payload.guardVersion = $installedGuard } else { $Payload.guardStatus = 'GUARD_VERSION_UNKNOWN' }
-            } else { $Payload.guardStatus = $denial }
+            $local = Get-GuardStatus
+            if ($local -is [string]) { $Payload.guardStatus = $local; $local = $null }
+            else { $Payload.guardProfile = $local.profile; $Payload.guardVersion = $local.guard }
         }
+        # What the server is told about local rights. Every job still needs its own admission.
         $Payload.permissions = @{
             account=$account
-            patch=((Test-LocalAction $settings.channel) -and (Test-Guard 'patch'))
-            bulk=((Test-Guard 'bulk') -and (Test-LocalJob ([pscustomobject]@{action=$settings.channel;packages=@()})))
-            reboot=($settings.channel -eq 'windows-update' -and (Test-LocalAction 'reboot') -and (Test-Guard 'restart'))
+            patch=[bool]($local -and $local.patch -and (Test-LocalAction $settings.channel))
+            bulk=[bool]($local -and $local.bulk -and (Test-LocalJob ([pscustomobject]@{action=$settings.channel;packages=@()})))
+            reboot=[bool]($local -and $local.restart -and $settings.channel -eq 'windows-update' -and (Test-LocalAction 'reboot'))
         }
     }
     $script:runnerStage = 'api-' + $Operation
@@ -222,60 +221,74 @@ function Invoke-HomeGuardAdmission([string]$Executable,[ValidateSet('windows-upd
     }
 }
 
-function Get-GuardDenial([string]$Mode,$Offer) {
+function ConvertFrom-GuardExit([int]$Status) {
+    switch ($Status) {
+        0 { return '' }
+        10 { return 'GUARD_POLICY_INVALID' }
+        11 { return 'INTEGRITY_CHECK_FAILED' }
+        12 { return 'OUTSIDE_MAINTENANCE_WINDOW' }
+        13 { return 'START_WINDOW_EXPIRED' }
+        14 { return 'PATCH_NOT_ALLOWED' }
+        15 { return 'BULK_PATCH_NOT_ALLOWED' }
+        16 { return 'REBOOT_NOT_ALLOWED' }
+        17 { return 'APPROVAL_REQUIRED' }
+        18 { return 'GUARD_REPLAY_OR_RATE_LIMIT' }
+        19 { return 'GUARD_PROFILE_MISMATCH' }
+        20 { return 'GUARD_JSON_INVALID' }
+        21 { return 'GUARD_JOB_INVALID' }
+        22 { return 'GUARD_PACKAGE_INVALID' }
+        23 { return 'GUARD_TRANSPORT_FAILED' }
+        default { return 'GUARD_DENIED' }
+    }
+}
+# '' when the installed Guard may be asked for a decision; otherwise the reason it may not.
+function Get-GuardBarrier([string]$Base='C:\Program Files\Patchplan Home Guard') {
     if ($settings.channel -cnotin 'windows-update','winget') { return 'LOCAL_POLICY_DENIED' }
+    $path = Join-Path $Base 'patchplan-guard.exe'
+    if (-not [IO.File]::Exists($path)) { return 'GUARD_NOT_INSTALLED' }
+    if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return 'LOCAL_POLICY_DENIED' }
+    if (-not $settings.PSObject.Properties['profile'] -or $settings.profile -isnot [string] -or $settings.profile -cnotin 'managed','restricted') { return 'LOCAL_POLICY_DENIED' }
+    foreach ($item in @($path,(Join-Path $Base ($settings.channel+'.json')),(Join-Path $Base ($settings.channel+'.manifest.json')),(Join-Path $Base $settings.channel))) {
+        Assert-AdminWriteOnly $item
+    }
+    return ''
+}
+# One read-only call for version, profile and rights. Returns the status object or a reason code.
+function Get-GuardStatus {
     try {
-        $base = 'C:\Program Files\Patchplan Home Guard'
-        $path = Join-Path $base 'patchplan-guard.exe'
-        if (-not [IO.File]::Exists($path)) { return 'GUARD_NOT_INSTALLED' }
-        if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) { return 'LOCAL_POLICY_DENIED' }
-        if (-not $settings.PSObject.Properties['profile'] -or $settings.profile -isnot [string] -or $settings.profile -cnotin 'managed','restricted') { return 'LOCAL_POLICY_DENIED' }
-        foreach ($item in @($path,(Join-Path $base ($settings.channel+'.json')),(Join-Path $base ($settings.channel+'.manifest.json')),(Join-Path $base $settings.channel))) {
-            Assert-AdminWriteOnly $item
-        }
-        & $path $settings.channel $settings.profile | Out-Null
-        $status = $LASTEXITCODE
-        $phase='profile'
-        if ($status -eq 0) {
-            $phase=$Mode
-            if ($Mode -eq 'admit') {
-                try { $bytes=ConvertTo-HomeGuardBytes $Offer } catch {
-                    Write-RunnerLog 'guard-input-invalid' @{channel=$settings.channel}
-                    return 'GUARD_JOB_INVALID'
-                }
-                try { $status=Invoke-HomeGuardAdmission $path $settings.channel $bytes } catch {
-                    Write-RunnerLog 'guard-transport-failed' @{channel=$settings.channel;type=$_.Exception.GetType().Name}
-                    return 'GUARD_TRANSPORT_FAILED'
-                }
-            } else {
-                & $path $settings.channel $Mode | Out-Null
-                $status=$LASTEXITCODE
-            }
-        }
-        if ($Mode -eq 'admit' -or $status -ne 0) {
-            Write-RunnerLog 'guard-decision' @{channel=$settings.channel;operation=$phase;exitCode=$status}
-        }
-        switch ($status) {
-            0 { return '' }
-            10 { return 'GUARD_POLICY_INVALID' }
-            11 { return 'INTEGRITY_CHECK_FAILED' }
-            12 { return 'OUTSIDE_MAINTENANCE_WINDOW' }
-            13 { return 'START_WINDOW_EXPIRED' }
-            14 { return 'PATCH_NOT_ALLOWED' }
-            15 { return 'BULK_PATCH_NOT_ALLOWED' }
-            16 { return 'REBOOT_NOT_ALLOWED' }
-            17 { return 'APPROVAL_REQUIRED' }
-            18 { return 'GUARD_REPLAY_OR_RATE_LIMIT' }
-            19 { return 'GUARD_PROFILE_MISMATCH' }
-            20 { return 'GUARD_JSON_INVALID' }
-            21 { return 'GUARD_JOB_INVALID' }
-            22 { return 'GUARD_PACKAGE_INVALID' }
-            23 { return 'GUARD_TRANSPORT_FAILED' }
-            default { return 'GUARD_DENIED' }
-        }
+        $barrier = Get-GuardBarrier
+        if ($barrier) { return $barrier }
+        $probe = Invoke-HiddenProcess 'C:\Program Files\Patchplan Home Guard\patchplan-guard.exe' @($settings.channel,'status') 15000
+        if ($probe.code -ne 0) { return (ConvertFrom-GuardExit $probe.code) }
+        return (ConvertFrom-GuardStatus $probe.out $settings.channel $settings.profile)
     } catch { return 'GUARD_POLICY_INVALID' }
 }
-function Test-Guard([string]$Mode,$Offer) { return ((Get-GuardDenial $Mode $Offer) -eq '') }
+function ConvertFrom-GuardStatus([string]$Text,[string]$Channel,[string]$ExpectedProfile) {
+    $value = $Text | ConvertFrom-Json
+    $names = @($value.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object) -join ','
+    if ($names -cne 'bulk,channel,guard,patch,profile,restart,schema' -or $value.schema -ne 1 -or $value.channel -cne $Channel -or
+        $value.guard -isnot [string] -or $value.guard -cnotmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z' -or
+        $value.patch -isnot [bool] -or $value.bulk -isnot [bool] -or $value.restart -isnot [bool]) { return 'GUARD_POLICY_INVALID' }
+    if ($value.profile -cne $ExpectedProfile) { return 'GUARD_PROFILE_MISMATCH' }
+    return $value
+}
+function Get-GuardDenial($Offer) {
+    try {
+        $barrier = Get-GuardBarrier
+        if ($barrier) { return $barrier }
+        try { $bytes = ConvertTo-HomeGuardBytes $Offer } catch {
+            Write-RunnerLog 'guard-input-invalid' @{channel=$settings.channel}
+            return 'GUARD_JOB_INVALID'
+        }
+        # Guard compares the profile inside the request with its own policy (exit 19).
+        try { $status = Invoke-HomeGuardAdmission 'C:\Program Files\Patchplan Home Guard\patchplan-guard.exe' $settings.channel $bytes } catch {
+            Write-RunnerLog 'guard-transport-failed' @{channel=$settings.channel;type=$_.Exception.GetType().Name}
+            return 'GUARD_TRANSPORT_FAILED'
+        }
+        Write-RunnerLog 'guard-decision' @{channel=$settings.channel;operation='admit';exitCode=$status}
+        return (ConvertFrom-GuardExit $status)
+    } catch { return 'GUARD_POLICY_INVALID' }
+}
 function Get-MaintenanceDenial($Offer) {
     if (-not (Test-JobPackages $Offer)) { return 'LOCAL_POLICY_DENIED' }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$Offer.deadline) { return 'START_WINDOW_EXPIRED' }
@@ -285,7 +298,7 @@ function Get-MaintenanceDenial($Offer) {
         return 'PATCH_NOT_ALLOWED'
     }
     if (-not (Test-LocalJob $Offer)) { return 'BULK_PATCH_NOT_ALLOWED' }
-    return (Get-GuardDenial 'admit' $Offer)
+    return (Get-GuardDenial $Offer)
 }
 
 function Save-LastResult([hashtable]$Detail) {
@@ -316,16 +329,6 @@ function Get-BootIdentity {
     }
     return ('bootid={0};tick={1}' -f $id,$tick)
 }
-function Get-InstalledGuardVersion {
-    try {
-        $path = Join-Path 'C:\Program Files\Patchplan Home Guard' 'patchplan-guard.exe'
-        $probe = Invoke-HiddenProcess $path @('version') 10000
-        $value = $probe.out.Trim()
-        if ($probe.code -eq 0 -and $value -cmatch '^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z') { return $value }
-    } catch { }
-    return ''
-}
-
 # Persistent local mutation hold (same file format as the Linux agent and the Go engine).
 function Get-LocalHold {
     $path = Join-Path $directory 'hold.json'

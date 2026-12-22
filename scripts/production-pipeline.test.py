@@ -1,4 +1,4 @@
-"""K37 regression fixtures. No registry, release credentials, native evidence or publication."""
+"""regression fixtures. No registry, release credentials, native evidence or publication."""
 import base64
 import contextlib
 import io
@@ -123,7 +123,7 @@ def core(work):
 
 
 def oci_fixture():
-    # Recreate the actual K37.2 shape using synthetic bytes and calculated hashes.
+    # Recreate the actual shape using synthetic bytes and calculated hashes.
     # The marker is intentionally private-looking fixture data, never a secret.
     secret_marker = 'SYNTHETIC-PRIVATE-VALUE-MUST-NOT-BE-EXPORTED'
     manifest_type = 'application/vnd.oci.image.manifest.v1+json'
@@ -218,8 +218,8 @@ def frontend_diagnostics(work):
         assert not check_probe(bad)
     assert not check_probe({'context:release-input':'local:release-input'})
     assert not check_probe(dict(pair, **{'sharedkey:localdir:unknown':'unknown:'+'a1'*8}))
-    print('PASS: K37.6 constrained paired named-context parameters and BuildKit probe fixtures')
-    print('PASS: K37.5 frontend diagnostic projection, both SLSA forms, redaction, bounded output and shared strict classification')
+    print('PASS: constrained paired named-context parameters and BuildKit probe fixtures')
+    print('PASS: frontend diagnostic projection, both SLSA forms, redaction, bounded output and shared strict classification')
 
 
 def digest_diagnostics(work):
@@ -431,7 +431,9 @@ def digest_diagnostics(work):
         diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
         diag=json.loads(diag_raw)['scanDecision']
         assert marker not in diag_raw and diag['identityMatches'] and diag['passed'] and diag['reviewRequired']
-        assert diag['unresolved']==[{'id':'CVE-2023-45853','package':'zlib','installedVersion':'1.3.2-r0'}] and diag['counts']['CRITICAL']==1
+        assert diag['unresolved']==[{'id':'CVE-2023-45853','package':'zlib','installedVersion':'1.3.2-r0','location':critical['Results'][0]['Vulnerabilities'][0].get('PkgPath') or critical['Results'][0]['Target']}]
+        assert diag['scanReportSha256']==hashlib.sha256(dst.read_bytes()).hexdigest() and json.loads((absent/'candidate.json').read_text())['manifestDigest']==diag['imageDigest']
+        assert diag['counts']['CRITICAL']==1
         dst.write_text(json.dumps(dict(exported,Results=covered()[:2])))
         reject(lambda:P['scan_diagnostics'](absent),'refused by the CVE decision rule')
 
@@ -439,7 +441,7 @@ def digest_diagnostics(work):
         dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
         reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'config verification receipt does not bind')
     print('PASS: actual candidate inspector, exact scan identity and all findings retained; raw image config excluded from public scan evidence')
-    print('PASS: K37.2 OCI index regression; missing-only path, exact registry bytes, raw config, local pull, safe diagnostics, malformed/mismatch refusal')
+    print('PASS: OCI index regression; missing-only path, exact registry bytes, raw config, local pull, safe diagnostics, malformed/mismatch refusal')
 
 
 def covered():
@@ -479,13 +481,15 @@ def promotion(work):
             report.write_text(json.dumps({'CreatedAt':(now-dt.timedelta(days=8)).isoformat()}))
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'older than seven')
             report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
-            # K38: publication repeats the gate's rule, including the expiry of signed exceptions.
+            # publication repeats the gate's rule, including the expiry of signed exceptions.
             found=covered();found[0]['Vulnerabilities']=[{'VulnerabilityID':'CVE-0000-0002','Severity':'CRITICAL','PkgName':'fixture','InstalledVersion':'1.0'}]
             report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':found}))
             z=lambda t:t.strftime('%Y-%m-%dT%H:%M:%SZ')
-            waiver=dict(id='CVE-0000-0002',package='fixture',installedVersion='1.0',reason='Synthetic waiver, fixture only',approver='Fixture Owner',
+            waiver=dict(id='CVE-0000-0002',package='fixture',installedVersion='1.0',location=found[0]['Target'],imageDigest=img['manifestDigest'],
+                        scanReportSha256=hashlib.sha256(report.read_bytes()).hexdigest(),reason='Synthetic waiver, fixture only',approver='Fixture Owner',
                         approvedAt=z(now-dt.timedelta(days=5)),expiresAt=z(now+dt.timedelta(days=5)))
-            for exceptions,accepted in (([],False),([waiver],True),([dict(waiver,expiresAt=z(now-dt.timedelta(minutes=1)))],False)):
+            for exceptions,accepted in (([],False),([waiver],True),([dict(waiver,expiresAt=z(now-dt.timedelta(minutes=1)))],False),
+                                         ([dict(waiver,imageDigest=D1)],False),([dict(waiver,scanReportSha256='0'*64)],False)):
                 doc['scan']['exceptions']=exceptions
                 (evidence/'server-image.json').write_text(json.dumps(doc))
                 run=lambda:P['promotion_preflight'](evidence,packages,img['indexDigest'])
@@ -500,7 +504,7 @@ def promotion(work):
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'requires signed config verification receipt')
         with patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,b'private gate diagnostic',b'')):
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'Full release gate refused')
-    assert len(calls)==8 and checks==[img['ref']]*2
+    assert len(calls)==10 and checks==[img['ref']]*2
     print('PASS: full gate and independent config verification required before candidate approval; wrong digest, stale scan and gate failure refused')
 
 
@@ -529,7 +533,7 @@ fi
 '''
     for n in ('python3','docker','skopeo','gh'):
         p=fake/n;p.write_text(stub);p.chmod(0o700)
-    temp=work/'temporary';pub=temp/'patchplan-k37-publish';pub.mkdir(parents=True)
+    temp=work/'temporary';pub=temp/'patchplan-release-publish';pub.mkdir(parents=True)
     (pub/'evidence').mkdir()
     env=dict(os.environ,PATH=str(fake)+':'+os.environ['PATH'],CALLS=str(log),RUNNER_TEMP=str(temp),
              GITHUB_REPOSITORY=REPO,GITHUB_SHA=COMMIT,CANDIDATE_INDEX=D1,DOCKER_CONFIG=str(temp))
@@ -556,13 +560,13 @@ def static():
     assert 'environment: production-signing' in wf and 'environment: production-publish' in pub
     assert wf.count('secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY')==1 and 'PATCHPLAN_PRODUCTION_RELEASE_KEY' not in pub
     export = wf.split('- name: Export non-secret candidate evidence inputs only',1)[1].split('      - name:',1)[0]
-    expected_paths = {'candidate.json','build/server-image.metadata.json','image/index.json','image/manifest.json','image/config-verification.json','scan/version.txt','scan/server-image.trivy.json'}
+    expected_paths = {'candidate.json','build/server-image.metadata.json','image/index.json','image/manifest.json','image/config-verification.json','scan/version.txt','scan/server-image.trivy.json','scan/server-image.cdx.json'}
     assert {line.split('candidate-metadata/',1)[1].strip() for line in export.splitlines() if 'candidate-metadata/' in line} == expected_paths
     assert 'server-image.trivy.raw.json' not in export
     for workflow, suffix in ((wf, 'docker'), (pub, 'publish-docker')):
         job_env = workflow.split('    env:\n', 1)[1].split('    steps:\n', 1)[0]
         assert 'runner.' not in job_env and 'DOCKER_CONFIG:' not in job_env
-        assert f'patchplan-k37-{suffix}' in workflow
+        assert f'patchplan-release-{suffix}' in workflow
         assert '"$RUNNER_TEMP" >> "$GITHUB_ENV"' in workflow
         assert workflow.index('Set runner-local Docker configuration path') < workflow.index('uses: actions/checkout')
     ci = (ROOT/'.github/workflows/ci.yml').read_text()
@@ -577,7 +581,7 @@ def static():
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
     diagnostics = wf.split('- name: Keep safe digest diagnostics even when the candidate fails', 1)[1].split('      - name:', 1)[0]
     assert 'always()' in diagnostics and "steps.candidate.outcome == 'failure'" in diagnostics
-    assert 'path: ${{ runner.temp }}/patchplan-k37/candidate-digest-diagnostics.json' in diagnostics
+    assert 'path: ${{ runner.temp }}/patchplan-release/candidate-digest-diagnostics.json' in diagnostics
     assert 'candidate-metadata/' not in diagnostics and 'release-packages' not in diagnostics
     assert wf.index('Keep safe digest diagnostics') < wf.index('Attest the privately staged candidate digest') < wf.index('Remove local private material')
     assert 'private-evidence' in pub and 'secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN' in pub

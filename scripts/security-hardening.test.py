@@ -1,11 +1,11 @@
-"""K37.7 security regression tests using synthetic data only."""
+"""security regression tests using synthetic data only."""
 import runpy
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 pipeline = runpy.run_path(str(root/'scripts/production-pipeline.py'))
 docker = (root/'Dockerfile').read_text().split('ENV NODE_ENV=production')[-1]
 assert docker.index('npm ci --omit=dev') < docker.index('rm -rf /usr/local/lib/node_modules/npm') < docker.index('USER 1000')
-print('PASS: K37.7 runtime packaging')
+print('PASS: runtime packaging')
 
 # Execute the actual post-removal check with a primed shell command cache.
 import subprocess
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp)/name).unlink(missing_ok=True)
 print('PASS: cached tool paths cleared and residual npm or npx rejected')
 
-# K38: one CVE decision rule. No second rule, CVE or package name may appear in any other script.
+# one CVE decision rule. No second rule, CVE or package name may appear in any other script.
 import json
 gate=pipeline['G']
 rule=json.loads((root/'release/acceptance-requirements.json').read_text())['serverImage']
@@ -67,21 +67,21 @@ for finding in rule['scan']['refusedFindings']:
     assert decide(rows([dict(Severity='LOW',VulnerabilityID=finding)]))['errors']
 for package in ('zlib','zlib1g','openssl'):  # the former Debian zlib special case is an ordinary finding
     found=decide(rows([dict(Severity='CRITICAL',VulnerabilityID='CVE-2023-45853',PkgName=package,InstalledVersion='1')]))
-    assert not found['errors'] and found['unresolved']==[('CVE-2023-45853',package,'1')]
+    assert not found['errors'] and [f[:3] for f in found['unresolved']]==[('CVE-2023-45853',package,'1')]
 for bad in (None,{},{'Results':[]},{'Results':{}}):
     assert decide(bad)['errors']
-print('PASS: K38 single CVE decision rule: coverage, scanner modules, regressed findings, no special cases')
+print('PASS: single CVE decision rule: coverage, scanner modules, regressed findings, no special cases')
 
-# K38: the Node.js floor really runs in the image build and refuses the vulnerable releases.
+# the Node.js floor really runs in the image build and refuses the vulnerable releases.
 floor=docker.split('RUN node -e "',1)[1].split('"\n',1)[0]
 for version,accepted in (('26.15.1',True),('26.16.0',True),('26.15.0',False),('26.2.9',False),('27.0.0',False),('24.19.0',False)):
     code=floor.replace('process.versions.node',repr(version))
     assert (subprocess.run(['node','-e',code],capture_output=True).returncode==0) is accepted, version
-print('PASS: K38 Node.js security floor in the server image')
+print('PASS: Node.js security floor in the server image')
 
 
 def upgrade_commit_order():
-    """K38: power loss at any step after a verified upgrade must leave a state that repair can handle."""
+    """power loss at any step after a verified upgrade must leave a state that repair can handle."""
     import contextlib, io, os, runpy, shutil, tempfile
     ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
     from pathlib import Path
@@ -133,7 +133,7 @@ def upgrade_commit_order():
     ps = (ROOT / 'packaging/Upgrade-Windows.ps1').read_text()
     commit = ps.split('$complete=$true', 1)[1]
     assert commit.index('Remove-Item -LiteralPath $marker -Force') < commit.index('[IO.Directory]::Move($txDir,$previous)'), 'Windows commit order'
-    print('PASS: K38 upgrade commit order survives power loss after verification (Linux functional, Windows static)')
+    print('PASS: upgrade commit order survives power loss after verification (Linux functional, Windows static)')
 
 
 upgrade_commit_order()
