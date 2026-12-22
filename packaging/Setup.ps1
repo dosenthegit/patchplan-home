@@ -36,7 +36,15 @@ if ($interrupted) {
  $roots=@((Join-Path $env:ProgramFiles 'PatchplanHomeAgent - Windows Update'),(Join-Path $env:ProgramFiles 'PatchplanHomeAgent - WinGet System'))
  foreach ($n in 'Windows Update','WinGet System') {$t=Get-HomeTask "Patchplan Home Agent - $n";if ($t -and $t.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until both channels are idle, then run the same command again.'}}
  Assert-HomeProtected $guard
- $null=Restore-HomeUpgrade $guard $roots $null
+ $open=@()
+ try {
+  # The locks first; the recovery itself asks the engine of this verified package.
+  foreach ($r in $roots) {foreach ($leaf in 'runner.lock','go-job.lock') {
+   if (!(Test-Path -LiteralPath (Join-Path $r $leaf))) {continue}
+   try {$open+=[IO.File]::Open((Join-Path $r $leaf),'Open','ReadWrite','None')} catch [IO.IOException] {throw 'PPH_TASK_BUSY: Wait until both channels are idle, then run the same command again.'}
+  }}
+  $null=Restore-HomeUpgrade $guard $roots $null "$PSScriptRoot\patchplan-windows-inventory.exe"
+ } finally {Close-HomeLocks $open}
  if ($Upgrade) {
   $installedVersion=[string](Get-Content -LiteralPath "$guard\approval.json" -Raw | ConvertFrom-Json).Version
   $null=Assert-PatchplanPackage $PSScriptRoot 'upgrade' $installedVersion $TrustKey
@@ -160,14 +168,18 @@ if (!$Resume) {
 } else {
  # A missing task after a successful enrollment can be recreated without a new code.
  $current=Get-HomeTask $task
+ $wasEnabled=$current -and $current.Settings.Enabled
  if (!$current) {New-HomeDisabledTask $task $runtime $Channel}
  else {
   Assert-HomeTask $current $runtime $Channel
   if ($current.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle.'}
   Disable-ScheduledTask -InputObject $current | Out-Null
   if ((Get-HomeTask $task -Required).State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle, then Repair again.'}
-  Set-HomeTaskSettings $task  # K-04
  }
+ # The task is paused, so nothing starts after the locks are closed again.
+ try {$held=Lock-HomeChannel $runtime}
+ catch {if ($wasEnabled) {Enable-ScheduledTask -TaskName $task -TaskPath '\' | Out-Null};throw}
+ try {if ($current) {Set-HomeTaskSettings $task}} finally {Close-HomeLocks $held.locks}  # K-04
 }
 Assert-HomeProtected $runtime
 Assert-HomeProtected "$runtime\runner.json"

@@ -194,6 +194,31 @@ def main():
             assert marker.exists() is not accepted
     print('PASS: a marker without its backup is closed only for a completely verified new release')
 
+    # Recovery is local maintenance too: an open restart or operation stops it before the first change.
+    for answer, allowed in ((0, True), (5, True), (3, False), (2, False)):
+        for interrupted in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                host = Host(tmp)
+                host.upgrade('v1', 'v2')
+                if interrupted:
+                    assert not powered(40, lambda: host.upgrade('v2', 'v3'))
+                u = host.code()
+                (host.root / 'etc/runner.json').write_text('{"init":"openrc"}')
+                engine = host.root / 'engine'
+                engine.write_text('#!/bin/sh\n[ "$*" = "--maintenance-check --lock-held" ] || exit 9\nexit %d\n' % answer)
+                engine.chmod(0o755)
+                u['recover'].__globals__.update(C=host.root / 'etc', RUNTIME=engine, installed_state=lambda: ({}, b'', {}, host.version()))
+                tree = lambda: {str(f): f.read_bytes() for f in host.root.rglob('*') if f.is_file() and f.name != 'lock'}
+                before = tree()
+                assert host.root.joinpath('state/upgrade.json').exists() is interrupted
+                try:
+                    u['recover']()
+                    assert allowed, answer
+                    host.clean()
+                except ValueError as exc:
+                    assert not allowed and 'may still be open' in str(exc) and tree() == before, (answer, exc)
+    print('PASS: recovery and repair refuse while an operation or a requested restart is open')
+
     # Repair waits for a running cycle instead of stopping halfway, but not for ever.
     for script in ('upgrade-linux.py', 'configure-guard-linux.py'):
         code = runpy.run_path(str(ROOT / 'packaging' / script), run_name='fixture')

@@ -108,62 +108,90 @@ function Write-HomePolicy([string]$Path,$Policy) {
     } finally {Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
 }
 
-# Called with both worker locks held and the scheduled task paused.
-function Get-HomeRecoveryPlan([string]$Directory,[string]$Channel) {
-    $path=Join-Path $Directory 'pending-go.json'
-    if (!(Test-Path -LiteralPath $path)) {return}
-    Assert-HomeProtected $path
-    $item=Get-Item -LiteralPath $path -Force
-    if ($item.PSIsContainer -or $item.Length -gt 2097152) {throw "PPH_JOURNAL_INVALID ($Channel)"}
-    try {$entry=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}
-    catch {throw "PPH_JOURNAL_INVALID ($Channel): unreadable journal."}
-    $id=$entry.offer.id
-    if ($entry -is [array] -or $entry.schema -ne 2 -or $id -isnot [string] -or $id -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {throw "PPH_JOURNAL_INVALID ($Channel): invalid job ID."}
-    if ($entry.offer.action -cne $Channel -and !($Channel -eq 'windows-update' -and $entry.offer.action -ceq 'reboot')) {throw "PPH_JOURNAL_INVALID ($Channel): channel mismatch."}
-    # 3.3.0 (H-04): a stale reservation, an interrupted job or a saved result never blocks local
-    # repair or upgrade; the agent abandons or reports it itself. Only an installation step that
-    # may still run stops the operation, and nothing is killed. The journal is preserved.
-    if ($entry.phase -cnotin 'claiming','result','executing','reboot') {throw "PPH_JOURNAL_BLOCKED ($Channel, $id): unknown phase. Preserve the journal."}
-    $executorLock=Join-Path $Directory 'executor.lock'
-    if (Test-Path -LiteralPath $executorLock) {
-        try {[IO.File]::Open($executorLock,'Open','Read','None').Dispose()}
-        catch [IO.IOException] {throw "PPH_JOURNAL_ACTIVE ($Channel, $id): an installation step may still be running. Wait until it finishes; never kill it."}
+# --- one rule for every local operation ---------------------------------------------------------
+# The Go engine alone reads the job journal, the hold and running work, and decides whether local
+# maintenance may start (exit 0 idle, 3 an operation or requested restart is open, 4 a cycle runs,
+# 5 unreadable). PowerShell never interprets, sends or changes a job result. The engine comes from
+# the directory of this file: the verified package, or for the installed tools the agent directory;
+# either way it must be the file that the manifest beside this script names.
+function Get-HomeMaintenanceState([string]$Directory,[switch]$LockHeld) {
+    $engine=Join-Path $PSScriptRoot 'patchplan-windows-inventory.exe'
+    if (!(Test-Path -LiteralPath $engine)) {
+        $engine=Join-Path $Directory 'patchplan-windows-inventory.exe'
+        if (!(Test-Path -LiteralPath $engine)) {
+            if (Test-Path -LiteralPath (Join-Path $Directory 'pending-go.json')) {return @{code=5;info=$null}}
+            return @{code=0;info=$null}
+        }
+        Assert-HomeProtected $engine
     }
-    if ($entry.phase -ceq 'reboot' -and (!$entry.boot -or [long]$entry.started -le 0 -or $Channel -ne 'windows-update')) {throw "PPH_JOURNAL_INVALID ($Channel): missing restart evidence."}
-    if ($entry.phase -ceq 'result') {
-        $r=$entry.result
-        if ($r.id -cne $id -or $r.state -cnotin 'action','failed','installed','unknown','noop','verified' -or $r.message -isnot [string] -or !$r.message) {throw "PPH_JOURNAL_INVALID ($Channel): inconsistent result."}
-    }
-    Write-Host "PPH_RECOVERY: $Channel job $id phase $($entry.phase). No job execution during upgrade."
-    return @{path=$path;id=$id;phase=$entry.phase;hash=(Get-FileHash -LiteralPath $path).Hash;result=$entry.result}
+    $approved=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'manifest.json')) | ConvertFrom-Json
+    if ((Get-FileHash -LiteralPath $engine).Hash -ne $approved.files.'patchplan-windows-inventory.exe') {throw 'PPH_ENGINE: The job engine differs from the approved release. Use the tools of a verified package.'}
+    $arguments=@('--maintenance-check',$Directory)
+    if ($LockHeld) {$arguments+='--lock-held'}
+    $global:LASTEXITCODE=-1
+    $out=& $engine @arguments
+    $code=$LASTEXITCODE
+    $info=$null
+    try {$info=($out | Select-Object -Last 1) | ConvertFrom-Json} catch {$info=$null}
+    if ($code -eq 0 -and !$info) {$code=-1}
+    return @{code=$code;info=$info}
 }
-
-function Send-HomeSavedResult($Plan,$Settings,[uri]$Server) {
-    if (!$Plan -or $Plan.phase -cne 'result') {return}
-    $r=$Plan.result
-    $payload=@{id=$Plan.id;state=$r.state;message=('Local result: '+$r.state+' (see protected host logs for details)');packageOutput=''}
-    if ($r.code -is [string] -and $r.code -cmatch '^[A-Z_]{1,80}\z') {$payload.code=$r.code}
-    if ($r.state -ceq 'failed' -and !$payload.code) {$payload.code='LOCAL_OPERATION_FAILED'}
-    if ($r.installed -is [string]) {$payload.installed=$r.installed}
-    if ($r.reboot -is [bool]) {$payload.reboot=$r.reboot}
-    $tls=if ($Settings.tlsPolicy) {$Settings.tlsPolicy} else {'SystemDefault'}
+function Assert-HomeIdle([string]$Directory,[switch]$LockHeld) {
+    $state=Get-HomeMaintenanceState $Directory -LockHeld:$LockHeld
+    $has={param($n) $state.info -and $state.info.PSObject.Properties[$n]}
+    if ($state.code -eq 3 -and (& $has 'restartPending')) {throw 'PPH_RESTART_PENDING: A requested restart may still happen. Restart the host, or run -Operation ReleaseHold when it was not carried out. No changes made.'}
+    if ($state.code -eq 3) {throw ("PPH_JOURNAL_ACTIVE: An installation may still be running ({0}). Wait until it finishes; never kill it. No changes made." -f $(if (& $has 'reason') {$state.info.reason} else {'no reason reported'}))}
+    if ($state.code -eq 4) {throw 'PPH_TASK_BUSY: The agent is running a cycle. Retry in a minute.'}
+    if ($state.code -eq 5) {throw 'PPH_JOURNAL_INVALID: The local job journal or hold is unreadable; local administrator review required. Nothing was changed.'}
+    if ($state.code -ne 0) {throw "PPH_ENGINE: Maintenance check failed (exit $($state.code)). No changes made."}
+    return $state.info
+}
+# Takes both locks of one channel, so that no agent cycle or job can start, and only then asks the
+# engine. The caller has paused the scheduled task, and closes the locks after its last change.
+function Lock-HomeChannel([string]$Directory) {
+    $locks=@()
     try {
-        $reply=Invoke-PatchplanRequest -Server $Server -Operation report -Payload $payload -Token $Settings.token -TlsPolicy $tls -CertPath $Settings.certPath -UseDotNet
-        if ($reply.ok -isnot [bool] -or !$reply.ok) {throw 'No acknowledgement'}
-        if ((Get-FileHash -LiteralPath $Plan.path).Hash -ne $Plan.hash) {throw 'Journal changed'}
-        $archive=Join-Path (Split-Path -Parent $Plan.path) ('reported-'+$Plan.id+'.json')
-        [IO.File]::Move($Plan.path,$archive)
-        if ($reply.stale) {Write-Warning "PPH_RESULT_STALE: Server already closed $($Plan.id). Local result archived."}
-        else {Write-Host "PPH_RESULT_CONFIRMED: $($Plan.id) archived."}
-    } catch {Write-Warning "PPH_REPORT_DEFERRED: $($Plan.id) retained for the scheduled agent. No installation retry."}
+        foreach ($leaf in 'runner.lock','go-job.lock') {
+            $path=Join-Path $Directory $leaf
+            if (!(Test-Path -LiteralPath $path)) {
+                [IO.File]::Open($path,'CreateNew','Write','None').Dispose()
+                $acl=Get-Acl -LiteralPath $path;$acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'));Set-Acl -LiteralPath $path -AclObject $acl
+            }
+            Assert-HomeProtected $path
+            try {$locks+=[IO.File]::Open($path,'Open','ReadWrite','None')}
+            catch [IO.IOException] {throw 'PPH_TASK_BUSY: The agent is running a cycle or a package operation. Never kill it; retry when it is idle. No changes made.'}
+        }
+        $info=Assert-HomeIdle $Directory -LockHeld
+        if ($info -and $info.PSObject.Properties['journal'] -and $info.journal -cne 'none') {Write-Host "PPH_RECOVERY: job $($info.job), phase $($info.journal), is preserved for the next agent run."}
+        return @{locks=$locks;info=$info}
+    } catch {Close-HomeLocks $locks;throw}
 }
+function Close-HomeLocks($Locks) {foreach ($lock in @($Locks)) {if ($lock) {$lock.Dispose()}}}
 
 # BEGIN HOME RECOVERY
 # Restores the backup that an interrupted upgrade or rollback recorded. The same text is part of
 # Windows-Deployment.ps1 (verified package, Setup.ps1 -Upgrade/-Resume) and Maint-Windows.ps1
 # (installed tool), because after a crash the installed files may belong to either release and
 # a first migration may not have installed the tool yet. The caller holds the deployment mutex.
-function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve) {
+# It also holds both locks of every installed channel. $Engine is the engine of a verified package.
+function Assert-HomeRecoveryIdle($Doc,[string[]]$RuntimeRoots,[string]$Engine) {
+ foreach ($dir in $RuntimeRoots) {
+  if (!(Test-Path -LiteralPath $dir)) {continue}
+  $use=$Engine
+  if (!$use) {
+   # Either release may be installed: the backup names the digest of both engines.
+   $use=Join-Path $dir 'patchplan-windows-inventory.exe'
+   $record=@($Doc.files | Where-Object {[string]$_.path -eq $use})
+   $known=@($record | ForEach-Object {[string]$_.sha256;if ($_.PSObject.Properties['next']) {[string]$_.next}} | Where-Object {$_})
+   if (!(Test-Path -LiteralPath $use) -or (Get-FileHash -LiteralPath $use -Algorithm SHA256).Hash -notin $known) {throw 'PPH_UPGRADE: the installed job engine cannot be verified. Recover with Setup.ps1 -Resume from a verified package. Nothing was changed.'}
+  }
+  $global:LASTEXITCODE=-1
+  $null=& $use --maintenance-check $dir --lock-held
+  # 5: a damaged journal or hold is kept as it is; restoring the files does not depend on it.
+  if ($LASTEXITCODE -notin 0,5) {throw "PPH_UPGRADE: an operation or a requested restart is still open in $dir (exit $LASTEXITCODE). Never kill it; run the same command again when it has finished. Nothing was changed."}
+ }
+}
+function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve,[string]$Engine='') {
  $marker=Join-Path $Root 'upgrade-transaction.json'
  if (!(Test-Path -LiteralPath $marker)) {return $false}
  $data=[IO.File]::ReadAllText($marker) | ConvertFrom-Json
@@ -183,6 +211,7 @@ function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]
    $plan+=@{path=$path;bytes=[IO.File]::ReadAllBytes($blob);hash=[string]$r.sha256}
   } else {$plan+=@{path=$path;bytes=$null;hash=$null}}
  }
+ Assert-HomeRecoveryIdle $doc $RuntimeRoots $Engine
  if ($Approve) {& $Approve $doc}
  foreach ($item in $plan) {
   $leaf=Split-Path -Leaf $item.path

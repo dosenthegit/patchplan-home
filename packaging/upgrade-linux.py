@@ -359,10 +359,25 @@ def rollback():
     with_paused_agent(cfg,lambda systemd:apply_changes(restore,meta,verify,systemd))
     print('Rolled back to the locally verified release',old['version']+'. Credentials, policy, identity and replay state retained.')
 
+def recovery_idle():
+    """The agent's own rules, as before every other local change. The runtime is complete at any moment
+    of an interrupted upgrade (it is replaced by rename). A damaged journal or hold is kept as it is
+    and does not stop the restoration of the program files."""
+    if not os.path.lexists(RUNTIME):return
+    protected(RUNTIME)
+    try:code=subprocess.run([str(RUNTIME),'--maintenance-check','--lock-held'],capture_output=True,timeout=60,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},cwd='/').returncode
+    except OSError:
+        # Damaged by the crash. The upgrade began only after this check had passed, and a program that
+        # cannot start has started no job and requested no restart since.
+        require(os.path.lexists(MARKER),'The installed agent cannot be started; local review required')
+        return
+    require(code in (0,5),'A package operation or a requested restart may still be open. Never kill it; run the same command again when it has finished. No changes made.')
+
 def recover():
     cfg=json.loads(read(C/'runner.json',65536))
     with os.fdopen(os.open(S/'lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as lock:
         protected(S/'lock',private=True);lock_state(lock)
+        recovery_idle()
         if os.path.lexists(MARKER):recover_interrupted(cfg['init']=='systemd')
         keep_rollback(installed_state()[3])
 

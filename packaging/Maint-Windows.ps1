@@ -39,7 +39,25 @@ if ($PSScriptRoot -ne $guard) {throw 'Run the installed maintenance tool from th
 # Windows-Deployment.ps1 (verified package, Setup.ps1 -Upgrade/-Resume) and Maint-Windows.ps1
 # (installed tool), because after a crash the installed files may belong to either release and
 # a first migration may not have installed the tool yet. The caller holds the deployment mutex.
-function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve) {
+# It also holds both locks of every installed channel. $Engine is the engine of a verified package.
+function Assert-HomeRecoveryIdle($Doc,[string[]]$RuntimeRoots,[string]$Engine) {
+ foreach ($dir in $RuntimeRoots) {
+  if (!(Test-Path -LiteralPath $dir)) {continue}
+  $use=$Engine
+  if (!$use) {
+   # Either release may be installed: the backup names the digest of both engines.
+   $use=Join-Path $dir 'patchplan-windows-inventory.exe'
+   $record=@($Doc.files | Where-Object {[string]$_.path -eq $use})
+   $known=@($record | ForEach-Object {[string]$_.sha256;if ($_.PSObject.Properties['next']) {[string]$_.next}} | Where-Object {$_})
+   if (!(Test-Path -LiteralPath $use) -or (Get-FileHash -LiteralPath $use -Algorithm SHA256).Hash -notin $known) {throw 'PPH_UPGRADE: the installed job engine cannot be verified. Recover with Setup.ps1 -Resume from a verified package. Nothing was changed.'}
+  }
+  $global:LASTEXITCODE=-1
+  $null=& $use --maintenance-check $dir --lock-held
+  # 5: a damaged journal or hold is kept as it is; restoring the files does not depend on it.
+  if ($LASTEXITCODE -notin 0,5) {throw "PPH_UPGRADE: an operation or a requested restart is still open in $dir (exit $LASTEXITCODE). Never kill it; run the same command again when it has finished. Nothing was changed."}
+ }
+}
+function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]$Approve,[string]$Engine='') {
  $marker=Join-Path $Root 'upgrade-transaction.json'
  if (!(Test-Path -LiteralPath $marker)) {return $false}
  $data=[IO.File]::ReadAllText($marker) | ConvertFrom-Json
@@ -59,6 +77,7 @@ function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]
    $plan+=@{path=$path;bytes=[IO.File]::ReadAllBytes($blob);hash=[string]$r.sha256}
   } else {$plan+=@{path=$path;bytes=$null;hash=$null}}
  }
+ Assert-HomeRecoveryIdle $doc $RuntimeRoots $Engine
  if ($Approve) {& $Approve $doc}
  foreach ($item in $plan) {
   $leaf=Split-Path -Leaf $item.path
@@ -177,27 +196,6 @@ $name=if ($Channel -eq 'winget') {'WinGet System'} else {'Windows Update'}
 $runtime=Join-Path $env:ProgramFiles ('PatchplanHomeAgent - '+$name)
 $task='Patchplan Home Agent - '+$name
 
-function Get-MaintenanceState {
- # The installed Go engine applies its own journal and activity rules (0 safe, 3 active, 4 busy, 5 unreadable).
- $exe=Join-Path $runtime 'patchplan-windows-inventory.exe'
- if (!(Test-Path -LiteralPath $exe)) {return @{code=0;info=$null}}
- Assert-Private $exe
- if ((Get-FileHash -LiteralPath $exe).Hash -ne $manifest.files.'patchplan-windows-inventory.exe') {throw 'Installed agent helper differs from the approved release.'}
- $out=& $exe --maintenance-check $runtime
- $code=$LASTEXITCODE
- $info=$null
- try {$info=($out | Select-Object -Last 1) | ConvertFrom-Json} catch {}
- return @{code=$code;info=$info}
-}
-function Assert-NoActiveMutation {
- $state=Get-MaintenanceState
- if ($state.code -eq 3 -and $state.info -and $state.info.PSObject.Properties['restartPending']) {throw "A requested restart may still happen. Restart the host, or run -Operation ReleaseHold when it was not carried out. No changes made."}
- if ($state.code -eq 3) {throw ("An installation may still be running ({0}). Wait until it finishes; never kill it. No changes made." -f $(if ($state.info -and $state.info.PSObject.Properties['reason']) {$state.info.reason} else {'no reason reported'}))}
- if ($state.code -eq 4) {throw 'The agent is running a cycle. Retry in a minute.'}
- if ($state.code -eq 5) {throw 'The local job journal or hold is unreadable; local administrator review required. Nothing was removed.'}
- if ($state.code -ne 0) {throw "Maintenance check failed (exit $($state.code))."}
-}
-
 function Invoke-Status {
  Write-Host "Installed Home package release $($manifest.version); maintenance tool verified."
  foreach ($k in @(Get-PatchplanTrustKeys)) {Write-Host "Trusted release key $($k.id) ($($k.source))"}
@@ -211,7 +209,7 @@ function Invoke-Status {
  elseif ($waiting) {Write-Host 'Rollback: PPH_ROLLBACK_UNAVAILABLE - the copy of the previous release is not in place. Run -Operation Repair.'}
  else {Write-Host 'Rollback: no previous release is kept on this host'}
  if (Test-Path -LiteralPath $runtime) {
-  $state=Get-MaintenanceState
+  $state=Get-HomeMaintenanceState $runtime
   Write-Host ("Channel {0}: maintenance check exit {1} {2}" -f $Channel,$state.code,($state.info | ConvertTo-Json -Compress))
   Invoke-HoldStatus
   $t=Get-HomeTask $task
@@ -238,18 +236,24 @@ function Invoke-Repair {
   Assert-HomeProtected (Join-Path $runtime $file)
   if ((Get-FileHash -LiteralPath (Join-Path $runtime $file)).Hash -ne $manifest.files.$file) {throw "Installed runtime differs from the approved release: $file"}
  }
- Assert-NoActiveMutation
+ $null=Assert-HomeIdle $runtime
  $deployment=Enter-HomeDeployment
  try {
-  [void](Complete-HomeRollbackCopy $guard (Get-FileHash -LiteralPath $manifestFile).Hash {param($p) Assert-Private $p})
   $current=Get-HomeTask $task
+  $wasEnabled=$current -and $current.Settings.Enabled
   if (!$current) {New-HomeDisabledTask $task $runtime $Channel}
   else {
    Assert-HomeTask $current $runtime $Channel
    if ($current.State -eq 'Running') {throw 'PPH_TASK_BUSY: Wait until the current run is idle.'}
    Disable-ScheduledTask -InputObject $current | Out-Null
-   Set-HomeTaskSettings $task  # K-04: no execution time limit
   }
+  # Asked again with the task paused and the locks held: no job can have started since.
+  try {$held=Lock-HomeChannel $runtime}
+  catch {if ($wasEnabled) {Enable-ScheduledTask -TaskName $task -TaskPath '\' | Out-Null};throw}
+  try {
+   [void](Complete-HomeRollbackCopy $guard (Get-FileHash -LiteralPath $manifestFile).Hash {param($p) Assert-Private $p})
+   if ($current) {Set-HomeTaskSettings $task}  # K-04: no execution time limit
+  } finally {Close-HomeLocks $held.locks}
   if ($settings.profile -ne 'inventory') {
    $policyPath="$guard\$Channel.json"
    if (Test-Path -LiteralPath $policyPath) {
@@ -273,7 +277,7 @@ function Invoke-Repair {
 function Invoke-Uninstall {
  if ($Full) {Confirm-Local 'Type FULL to remove this channel and retire Guard if no channel remains' 'FULL'}
  else {Confirm-Local 'Type REMOVE to remove this channel and its credentials' 'REMOVE'}
- Assert-NoActiveMutation
+ $null=Assert-HomeIdle $runtime
  & (Join-Path $guard 'Uninstall-Runner.ps1') -Channel $Channel -WinGetSystem:($Channel -eq 'winget') -FullRemoval:$Full -Confirm:$false
 }
 
@@ -305,8 +309,8 @@ function Invoke-ReleaseHold {
  # A restart that was not observed keeps the host busy until it is decided here: cancel what may
  # still be waiting. Every other activity is refused as usual.
  $restart=$code -ceq 'RESTART_NOT_OBSERVED'
- $state=Get-MaintenanceState
- if (!($restart -and $state.code -eq 3 -and $state.info -and $state.info.PSObject.Properties['restartPending'] -and $state.info.journal -ceq 'none')) {Assert-NoActiveMutation}
+ $state=Get-HomeMaintenanceState $runtime
+ if (!($restart -and $state.code -eq 3 -and $state.info -and $state.info.PSObject.Properties['restartPending'] -and $state.info.journal -cin 'none','result')) {$null=Assert-HomeIdle $runtime}
  $installer=New-Object -ComObject Microsoft.Update.Installer
  if ($installer.IsBusy) {throw 'Windows Update is installing. Wait until it has finished; do not stop it.'}
  if ((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -and !$PackageStateRepaired) {
@@ -400,7 +404,7 @@ function Invoke-VerifyOrUpgrade([switch]$Install) {
   Write-Host ("Verified release {0} for {1}, signed by trusted key {2}." -f $info.version,$info.target,$info.keyId)
   if (!$Install) {return}
   Confirm-Local "Type UPGRADE to install release $($info.version)" 'UPGRADE'
-  Assert-NoActiveMutation
+  $null=Assert-HomeIdle $runtime
   $settings=Get-Content -LiteralPath "$runtime\runner.json" -Raw | ConvertFrom-Json
   & (Join-Path $stage 'Setup.ps1') -Server ([uri]$settings.url) -Channel $Channel -Upgrade
  } finally {Remove-Item -LiteralPath $holder -Recurse -Force -ErrorAction SilentlyContinue}
@@ -527,23 +531,17 @@ function Invoke-Rollback {
  Write-Host ("Kept release {0} verified against its approved manifest (pin {1})." -f $old.version,$fromPin)
  Confirm-Local "Type ROLLBACK to restore release $($old.version)" 'ROLLBACK'
  $deployment=Enter-HomeDeployment
- $disabled=@();$complete=$false
+ $disabled=@();$locks=@();$complete=$false
  try {
   foreach ($ch in $dirs.Keys) {
    $dir=$dirs[$ch];$tn='Patchplan Home Agent - '+$(if ($ch -eq 'winget') {'WinGet System'} else {'Windows Update'})
    if (!(Test-Path -LiteralPath $dir)) {continue}
-   $exe=Join-Path $dir 'patchplan-windows-inventory.exe'
-   if (Test-Path -LiteralPath $exe) {
-    Assert-Private $exe
-    if ((Get-FileHash -LiteralPath $exe).Hash -ne $manifest.files.'patchplan-windows-inventory.exe') {throw 'Installed agent helper differs from the approved release.'}
-    $null=& $exe --maintenance-check $dir
-    if ($LASTEXITCODE -ne 0) {throw "Channel $ch is not idle (maintenance check exit $LASTEXITCODE). Wait; never kill an installation. No changes made."}
-   }
    $t=Get-HomeTask $tn
    if ($t) {
     if ($t.State -eq 'Running') {throw 'Wait until both channels are idle.'}
     if ($t.Settings.Enabled) {Disable-ScheduledTask -InputObject $t | Out-Null;$disabled+=$tn}
    }
+   $locks+=(Lock-HomeChannel $dir).locks
   }
   $marker=Join-Path $guard 'upgrade-transaction.json'
   if (Test-Path -LiteralPath $marker) {throw 'An interrupted upgrade needs local recovery first: -Operation RecoverUpgrade'}
@@ -558,7 +556,7 @@ function Invoke-Rollback {
     $blob=Join-Path $txDir ('{0:D3}.bin' -f $index)
     $stream=[IO.File]::Open($blob,'CreateNew','Write','None')
     try {$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
-    $records+=[ordered]@{path=$path;existed=$true;blob=(Split-Path -Leaf $blob);sha256=(Get-Sha256Hex $bytes)}
+    $records+=[ordered]@{path=$path;existed=$true;blob=(Split-Path -Leaf $blob);sha256=(Get-Sha256Hex $bytes);next=$(if ($null -ne $kept[$path]) {Get-Sha256Hex $kept[$path]} else {''})}
    } else {$saved[$path]=$null;$records+=[ordered]@{path=$path;existed=$false}}
    $index++
   }
@@ -614,6 +612,7 @@ function Invoke-Rollback {
   Remove-Item -LiteralPath $txDir -Recurse -Force
   Remove-Item -LiteralPath $previous -Recurse -Force
  } finally {
+  Close-HomeLocks $locks
   if ($complete -or !(Test-Path -LiteralPath (Join-Path $guard 'upgrade-transaction.json'))) {
    foreach ($tn in $disabled) {Enable-ScheduledTask -TaskName $tn -TaskPath '\' | Out-Null}
   }

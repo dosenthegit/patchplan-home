@@ -75,13 +75,12 @@ $task=Get-HomeTask $taskName -Required
 if ($task.State -eq 'Running') {throw 'Wait until the agent is idle before provisioning Guard.'}
 $enabled=$task.Settings.Enabled
 $guardOK=$false
-$lock=$null
+$held=$null;$untouched=$true
 try {
  if ($enabled) {Disable-ScheduledTask -InputObject $task | Out-Null}
- $lockPath=Join-Path $runtime 'runner.lock'
- if (Test-Path -LiteralPath $lockPath) {Assert-Protected $lockPath}
- $lock=[IO.File]::Open($lockPath,'OpenOrCreate','ReadWrite','None')
- if (Test-Path -LiteralPath (Join-Path $runtime 'pending-go.json')) {throw 'Resolve pending maintenance first.'}
+ $held=Lock-HomeChannel $runtime
+ if ($held.info -and $held.info.journal -cne 'none') {throw 'Resolve pending maintenance first.'}
+ $untouched=$false
  $settings=Read-Local (Join-Path $runtime 'runner.json')
  if ($settings.channel -cne $Channel -or $settings.profile -cnotin 'managed','restricted' -or ($Channel -eq 'winget' -and $settings.wingetSystem -ne $true)) {throw 'A matching Managed or Restricted machine agent is required.'}
  foreach ($file in 'patchplan-windows-inventory.exe','Runner.ps1','Transport.ps1','Inventory.ps1') {
@@ -140,8 +139,8 @@ try {
   throw
  }
 } finally {
- if ($lock) {$lock.Dispose()}
- if ($enabled -and $guardOK) {Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null}
+ if ($held) {Close-HomeLocks $held.locks}
+ if ($enabled -and ($guardOK -or $untouched)) {Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null}
 }
 
 } finally {Exit-HomeDeployment $deployment}

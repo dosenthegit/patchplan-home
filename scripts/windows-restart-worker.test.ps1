@@ -53,21 +53,23 @@ try {
     # Local release of a restart that was not observed: only that hold passes a waiting restart, and
     # only after the restart was cancelled. Production functions, simulated host.
     $maint = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging') 'Maint-Windows.ps1'),[ref]$tokens,[ref]$errors)
-    foreach ($name in 'Assert-NoActiveMutation','Get-HoldField','Invoke-ReleaseHold') {
-        $fn = $maint.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
+    $deploy = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging') 'Windows-Deployment.ps1'),[ref]$tokens,[ref]$errors)
+    foreach ($name in 'Assert-HomeIdle','Get-HoldField','Invoke-ReleaseHold') {
+        $fn = $(if ($name -eq 'Assert-HomeIdle') { $deploy } else { $maint }).Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
         . ([scriptblock]::Create($fn.Extent.Text))
     }
     function Assert-Private { }
     function Confirm-Local { }
     function Test-Path { param([Parameter(Position=0)][string]$Path,[string]$LiteralPath) if ($Path -like 'HKLM:*') { return $false } return (Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath) }
     function New-Object { return [pscustomobject]@{IsBusy=$false} }
-    function Get-MaintenanceState { return $script:state }
+    function Get-HomeMaintenanceState([string]$Directory,[switch]$LockHeld) { return $script:state }
     function Stop-WaitingRestart { $script:calls.Add('cancel'); return $script:cancel }
     $runtime = $directory; $PackageStateRepaired = $false
     $waiting = [pscustomobject]@{journal='none';mutationActive=$true;restartPending=$true}
     foreach ($case in @(
         @('RESTART_NOT_OBSERVED',3,$waiting,0,'','cancel'),
         @('RESTART_NOT_OBSERVED',3,$waiting,1116,'','cancel'),
+        @('RESTART_NOT_OBSERVED',3,([pscustomobject]@{journal='result';restartPending=$true}),0,'','cancel'),
         @('RESTART_NOT_OBSERVED',3,$waiting,5,'could not be cancelled','cancel'),
         @('RESTART_NOT_OBSERVED',3,([pscustomobject]@{journal='none';mutationActive=$true}),0,'may still be running',''),
         @('RESTART_NOT_OBSERVED',3,([pscustomobject]@{journal='reboot';restartPending=$true}),0,'may still happen',''),

@@ -90,7 +90,7 @@ try {
    continue
   }
   Assert-HomeProtected $dir;Assert-HomeProtected "$dir\runner.json"
-  foreach ($leaf in 'runner.log','runner.log.1','last-result.json') {if (Test-Path -LiteralPath "$dir\$leaf") {Assert-HomeProtected "$dir\$leaf"}}
+  foreach ($leaf in 'runner.log','runner.log.1') {if (Test-Path -LiteralPath "$dir\$leaf") {Assert-HomeProtected "$dir\$leaf"}}
   $settings=Get-Content -LiteralPath "$dir\runner.json" -Raw | ConvertFrom-Json
   Assert-HomeSettings $settings $Server $channel
   $task=Get-HomeTask "Patchplan Home Agent - $name"
@@ -103,17 +103,9 @@ try {
    if ($wasEnabled) {Disable-ScheduledTask -InputObject $task | Out-Null;$disabled+= $task.TaskName}
    if ((Get-HomeTask $task.TaskName -Required).State -eq 'Running') {throw 'Channel became active.'}
   }
-  foreach ($lock in 'runner.lock','go-job.lock') {
-   $path=Join-Path $dir $lock
-   if (Test-Path -LiteralPath $path) {Assert-Protected $path}
-   if (!(Test-Path -LiteralPath $path)) {
-    [IO.File]::Open($path,'CreateNew','Write','None').Dispose()
-    $acl=Get-Acl -LiteralPath $path;$acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'));Set-Acl -LiteralPath $path -AclObject $acl
-   }
-   $locks+= [IO.File]::Open($path,'Open','ReadWrite','None')
-  }
-  $recovery=Get-HomeRecoveryPlan $dir $channel
-  if ($recovery -and !$wasEnabled) {Write-Warning "Run Repair for $name after upgrade to resume the disabled task."}
+  $held=Lock-HomeChannel $dir
+  $locks+=$held.locks
+  if ($held.info -and $held.info.journal -cne 'none' -and !$wasEnabled) {Write-Warning "Run Repair for $name after upgrade to resume the disabled task."}
   foreach ($file in $files) {Assert-Hash "$dir\$file" $old.files.$file;$replace["$dir\$file"]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")}
   if ($settings.profile -ne 'inventory') {
    $policyPath="$base\$channel.json";$manifestPath="$base\$channel.manifest.json"
@@ -146,7 +138,7 @@ try {
     $replace[$manifestPath]=[IO.File]::ReadAllBytes("$PSScriptRoot\manifest.json")
    } elseif ((Test-Path -LiteralPath $manifestPath) -or (Test-Path -LiteralPath "$base\$channel")) {throw 'Incomplete dormant Guard state.'}
   }
-  $channels+= @{name=$name;channel=$channel;profile=$settings.profile;dir=$dir;repair=$requiresRepair;recovery=$recovery;settings=$settings}
+  $channels+= @{name=$name;channel=$channel;profile=$settings.profile;dir=$dir;repair=$requiresRepair}
  }
  if (!$channels.Count -and !$Reconcile) {throw 'No installed Home channels.'}
  foreach ($file in 'patchplan-guard.exe','Configure-Guard.ps1') {Assert-Hash "$base\$file" $old.files.$file;$replace["$base\$file"]=[IO.File]::ReadAllBytes("$PSScriptRoot\$file")}
@@ -187,7 +179,7 @@ try {
    $blob=Join-Path $txDir ('{0:D3}.bin' -f $index)
    $stream=[IO.File]::Open($blob,'CreateNew','Write','None')
    try {$stream.Write($backup[$path],0,$backup[$path].Length);$stream.Flush($true)} finally {$stream.Dispose()}
-   $records+=[ordered]@{path=$path;existed=$true;blob=(Split-Path -Leaf $blob);sha256=(Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash}
+   $records+=[ordered]@{path=$path;existed=$true;blob=(Split-Path -Leaf $blob);sha256=(Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash;next=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($replace[$path])).Replace('-','')}
   } else {$records+=[ordered]@{path=$path;existed=$false}}
   $index++
  }
@@ -239,15 +231,8 @@ try {
   else {Write-Warning 'Run Maint-Windows.ps1 -Operation RecoverUpgrade to restore the recorded backup.'}
   throw
  }
- # Only after all replacements have passed integrity checks. No claims or execution.
- if ($complete) {
-  . "$PSScriptRoot\Transport.ps1"
-  foreach ($c in $channels) {
-   if ($c.recovery) {Send-HomeSavedResult $c.recovery $c.settings $Server}
-  }
- }
 } finally {
- foreach ($l in $locks) {$l.Dispose()}
+ Close-HomeLocks $locks
  if ($restoreOK) {foreach ($name in $disabled) {Enable-ScheduledTask -TaskName $name -TaskPath '\' | Out-Null}}
 }
 if ($complete) {

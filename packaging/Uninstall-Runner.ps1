@@ -104,8 +104,7 @@ if ($machine -and $FullRemoval) {
 $script:disabledHomeTasks=@()
 $committedRemoval=$false
 $controller=$null
-$runner=$null
-$goJob=$null
+$held=$null
 $lastMachine=$false
 $settings=$null
 try {
@@ -116,27 +115,11 @@ try {
   $lastMachine=-not (Test-HomeChannelPresent $other)
   if ($lastMachine) {Disable-IdleTask 'Patchplan Home Local Release Check'}
  }
- if (Test-Path -LiteralPath $dir) {
-  # 3.3.0 (H-05): removal works offline. Only an installation that may still be running stops
-  # it; nothing is killed. Idle journals and the hold are kept as evidence (see below).
-  $executorLock=Join-Path $dir 'executor.lock'
-  if (Test-Path -LiteralPath $executorLock) {
-   try {[IO.File]::Open($executorLock,'Open','Read','None').Dispose()} catch [IO.IOException] {throw 'An installation step may still be running. Wait until it finishes; never kill it.'}
-  }
-  try {$msi=[Threading.Mutex]::OpenExisting('Global\_MSIExecute');$msi.Dispose();throw 'A Windows Installer transaction is running. Retry when it has finished.'} catch [Threading.WaitHandleCannotBeOpenedException] {}
- }
  Disable-IdleTask $taskName
  if (Test-Path -LiteralPath $dir) {
-  foreach ($leaf in 'runner.lock','go-job.lock') {
-   $lockPath=Join-Path $dir $leaf
-   if (!(Test-Path -LiteralPath $lockPath)) {
-    [IO.File]::Open($lockPath,'CreateNew','Write','None').Dispose()
-    $acl=Get-Acl -LiteralPath $lockPath;$acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'));Set-Acl -LiteralPath $lockPath -AclObject $acl
-   }
-   Assert-HomeProtected $lockPath
-  }
-  $runner=[IO.File]::Open((Join-Path $dir 'runner.lock'),'Open','ReadWrite','None')
-  $goJob=[IO.File]::Open((Join-Path $dir 'go-job.lock'),'Open','ReadWrite','None')
+  # 3.3.0 (H-05): removal works offline. Only an operation or restart that may still be open stops
+  # it; nothing is killed. Idle journals and the hold are kept as evidence (see below).
+  $held=Lock-HomeChannel $dir
   # Keep job evidence (journals, hold, rejected or quarantined results) in the retained Guard
   # directory before the agent directory is removed. The server keeps the job open until an
   # administrator reviews it there with fresh inventory.
@@ -162,8 +145,7 @@ try {
   $task=Get-HomeTask $taskName
   if ($task) {Unregister-ScheduledTask -InputObject $task -Confirm:$false}
   $committedRemoval=$true
-  $goJob.Dispose();$goJob=$null
-  $runner.Dispose();$runner=$null
+  Close-HomeLocks $held.locks;$held=$null
   Remove-Item -LiteralPath $dir -Recurse -Force
  } else {
   $task=Get-HomeTask $taskName
@@ -179,8 +161,7 @@ try {
   }
  }
 } finally {
- if ($goJob) {$goJob.Dispose()}
- if ($runner) {$runner.Dispose()}
+ if ($held) {Close-HomeLocks $held.locks}
  if ($controller) {$controller.Dispose()}
  if (!$committedRemoval) {
   foreach ($pausedName in $script:disabledHomeTasks) {Enable-ScheduledTask -TaskName $pausedName -TaskPath '\' | Out-Null}

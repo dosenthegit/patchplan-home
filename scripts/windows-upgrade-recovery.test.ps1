@@ -28,6 +28,10 @@ if ($Child -eq 'recover') {
  function global:Test-Path {[CmdletBinding()]param([string]$LiteralPath) Step;Microsoft.PowerShell.Management\Test-Path @PSBoundParameters}
  $env:ProgramFiles=$Case
  $code='param($Operation,$Confirm)'+"`n"+'$guard=Join-Path $env:ProgramFiles "Guard"'+"`n"+(Get-Block $maint '# BEGIN HOME RECOVERY' "if (Test-Path -LiteralPath `$upgradeMarker) {throw")
+ # The engine is a program for Windows: its answer comes from a file in the agent directory.
+ $call='$null=& $use --maintenance-check $dir --lock-held'
+ if (!$code.Contains($call)) {throw 'The recovery no longer asks the job engine'}
+ $code=$code.Replace($call,'$global:LASTEXITCODE=[int][IO.File]::ReadAllText((Join-Path $dir "engine-answer"))')
  & ([scriptblock]::Create($code)) 'RecoverUpgrade' 'RECOVER'
  exit 0
 }
@@ -46,6 +50,8 @@ function New-Interrupted([string]$Directory,[int]$Replaced) {
  foreach ($d in $guard,$agent,$tx) {[void][IO.Directory]::CreateDirectory($d)}
  [IO.File]::WriteAllText((Join-Path $agent 'runner.lock'),'')
  [IO.File]::WriteAllText((Join-Path $agent 'runner.json'),'credentials')
+ [IO.File]::WriteAllText((Join-Path $agent 'engine-answer'),'0')
+ $engine=Join-Path $agent 'patchplan-windows-inventory.exe';[IO.File]::WriteAllText($engine,'engine')
  $files=@((Join-Path $guard 'guard.exe'),(Join-Path $guard 'manifest.json'),(Join-Path $agent 'Runner.ps1'),(Join-Path $guard 'Maint-Windows.ps1'))
  $records=@()
  for ($i=0;$i -lt 4;$i++) {
@@ -56,6 +62,10 @@ function New-Interrupted([string]$Directory,[int]$Replaced) {
   } else {$records+=[ordered]@{path=$files[$i];existed=$false}}
   if ($i -lt $Replaced) {[IO.File]::WriteAllText($files[$i],'new '+$i)} elseif ($null -ne $old) {[IO.File]::WriteAllText($files[$i],$old)}
  }
+ # The job engine is the one of the new release; the backup names both.
+ [IO.File]::WriteAllText((Join-Path $tx '009.bin'),'engine')
+ $digest=(Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash
+ $records+=[ordered]@{path=$engine;existed=$true;blob='009.bin';sha256=$digest;next=('F'*64)}
  # A temporary file of the interrupted replacement; an unrelated file must stay.
  [IO.File]::WriteAllText($files[0]+'.home-new-'+('a'*32),'partial')
  [IO.File]::WriteAllText((Join-Path $guard 'guard.exe.notes'),'local note')
@@ -118,6 +128,16 @@ try {
   }
   $r=Invoke-Child 'recover' $dir
   if (!$r.code -or [IO.File]::ReadAllText($state.files[0]) -cne 'new 0' -or !(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $dir 'outside.txt'))) {throw "Accepted $attack"}
+ }
+ # The engine decides: an open restart or operation, or an engine that neither release named, stops
+ # the recovery before the first change. A damaged journal is kept and does not stop it.
+ foreach ($answer in '3','4','2','engine','5') {
+  $dir=Join-Path $work "engine-$answer";$state=New-Interrupted $dir 4
+  if ($answer -eq 'engine') {[IO.File]::WriteAllText((Join-Path $state.agent 'patchplan-windows-inventory.exe'),'another program')}
+  else {[IO.File]::WriteAllText((Join-Path $state.agent 'engine-answer'),$answer)}
+  $r=Invoke-Child 'recover' $dir
+  if ($answer -eq '5') {if ($r.code) {throw "A damaged journal stopped the recovery: $($r.out)"};Assert-Restored $state 'damaged journal';continue}
+  if (!$r.code -or [IO.File]::ReadAllText($state.files[0]) -cne 'new 0' -or !(Test-Path -LiteralPath (Join-Path $state.guard 'upgrade-transaction.json'))) {throw "Recovered against the engine's answer ${answer}: $($r.out)"}
  }
  # G4: the power fails between the removed marker and the kept rollback copy. The copy is found
  # again; an incomplete, altered or foreign one never takes its place.

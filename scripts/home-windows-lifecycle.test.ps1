@@ -53,39 +53,3 @@ Assert-Rejected {Assert-HomeTask $task $runtime 'windows-update'}
 $task.Principal.UserId='Users'
 Assert-Rejected {Assert-HomeTask $task $runtime 'windows-update'}
 Write-Output 'PASS: parsing, Home permissions, retained CLEAN policies, invalid pins, policy escalation and task identity.'
-& {
- function Assert-HomeProtected([string]$Path) {if (!(Test-Path -LiteralPath $Path)) {throw 'fixture missing'}}
- function Invoke-PatchplanRequest {
-  param($Server,$Operation,$Payload,$Token,$TlsPolicy,$CertPath,[switch]$UseDotNet)
-  if ($Operation -ne 'report' -or $Payload.code -ne 'GUARD_JSON_INVALID' -or $Payload.message -match 'private' -or $Payload.packageOutput) {throw 'Unexpected request'}
-  return @{ok=$confirmed}
- }
- $dir=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
- New-Item -ItemType Directory -Path $dir | Out-Null
- try {
-  $path=Join-Path $dir 'pending-go.json'
-  $id='3a3b55a3-e9bb-4ac1-8135-cde566f67425'
-  $fixture=@{phase='result';offer=@{id=$id;action='windows-update'};result=@{id=$id;state='action';code='GUARD_JSON_INVALID';message='private';packageOutput='private'}}
-  $fixture | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
-  $plan=Get-HomeRecoveryPlan $dir 'windows-update'
-  $confirmed=$false
-  Send-HomeSavedResult $plan @{} 'https://home.invalid'
-  if (!(Test-Path $path)) {throw 'Lost unconfirmed result'}
-  $confirmed=$true
-  Send-HomeSavedResult $plan @{} 'https://home.invalid'
-  if ((Test-Path $path) -or !(Test-Path "$dir\reported-$id.json")) {throw 'Missing confirmed archive'}
-  # H-04: a stale reservation is preserved and no longer blocks; an unknown phase still does.
-  $fixture.phase='claiming'
-  $fixture | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
-  if ((Get-HomeRecoveryPlan $dir 'windows-update').phase -cne 'claiming') {throw 'Stale reservation blocked recovery'}
-  $fixture.phase='invalid'
-  $fixture | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
-  Assert-Rejected {Get-HomeRecoveryPlan $dir 'windows-update'}
-  # An installation step that holds executor.lock blocks recovery without being touched.
-  $fixture.phase='executing'
-  $fixture | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $path -Encoding UTF8
-  $held=[IO.File]::Open((Join-Path $dir 'executor.lock'),'OpenOrCreate','ReadWrite','None')
-  try {Assert-Rejected {Get-HomeRecoveryPlan $dir 'windows-update'}} finally {$held.Dispose()}
-  Write-Output 'PASS: report-only recovery, acknowledgement, stale reservations preserved, active installation respected.'
- } finally {Remove-Item -LiteralPath $dir -Recurse -Force}
-}

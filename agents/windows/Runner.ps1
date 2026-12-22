@@ -49,15 +49,13 @@ function New-Result([string]$State, [string]$Message, [string]$Installed='', [bo
 
 function Invoke-JobApi([string]$Operation, [hashtable]$Payload) {
     if ($Operation -eq 'report') {
-        # Persist local diagnostics before the report is redacted and the journal acknowledged.
+        # The engine's journal keeps the full result. Here it is only logged and redacted for the server.
         $detail = @{state=$Payload.state; id=$Payload.id; message=[string]$Payload.message}
         if ($Payload.ContainsKey('code')) { $detail.code = $Payload.code }
         if ($Payload.ContainsKey('packageOutput')) { $detail.packageOutput = [string]$Payload.packageOutput }
         foreach ($field in 'message','packageOutput') {
             if ($detail.ContainsKey($field) -and $detail[$field].Length -gt 8192) { $detail[$field] = $detail[$field].Substring(0,8192) }
         }
-        $script:runnerStage='save-local-result'
-        try {Save-LastResult $detail} catch {Write-RunnerLog 'local-result-write-failed' @{code=$_.Exception.HResult}}
         $script:runnerStage='api-report'
         Write-RunnerLog 'job-result' $detail
         if ($Payload.state -eq 'failed' -and (-not $Payload.ContainsKey('code') -or -not $Payload.code)) { $Payload.code = 'LOCAL_OPERATION_FAILED' }
@@ -299,19 +297,6 @@ function Get-MaintenanceDenial($Offer) {
     }
     if (-not (Test-LocalJob $Offer)) { return 'BULK_PATCH_NOT_ALLOWED' }
     return (Get-GuardDenial $Offer)
-}
-
-function Save-LastResult([hashtable]$Detail) {
-    $path = Join-Path $directory 'last-result.json'
-    if ([IO.File]::Exists($path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected result path.' }
-    $tmp = Join-Path $directory ([guid]::NewGuid().ToString('N')+'.result.tmp')
-    $Detail.time = [DateTimeOffset]::UtcNow.ToString('o')
-    $bytes = [Text.Encoding]::UTF8.GetBytes(($Detail | ConvertTo-Json -Depth 8 -Compress))
-    try {
-        $stream = [IO.File]::Open($tmp,'CreateNew','Write','None')
-        try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-        if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,($tmp+'.bak')); [IO.File]::Delete($tmp+'.bak') } else { [IO.File]::Move($tmp,$path) }
-    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 }
 
 # Persistent local mutation hold (same file format as the Linux agent and the Go engine).
@@ -695,7 +680,7 @@ $pins='C:\Program Files\Patchplan Home Guard'
 $Config=[IO.Path]::GetFullPath($Config)
 if ($Config -ne (Join-Path $PSScriptRoot 'runner.json')) {throw 'Unexpected Home configuration path.'}
 foreach ($protected in @($PSScriptRoot,$pins,$Config,(Join-Path $pins 'home.id'),(Join-Path $pins 'manifest.json'))) {Assert-HomePrivatePath $protected}
-foreach ($leaf in 'runner.log','runner.log.1','runner.lock','go-job.lock','pending-go.json','last-result.json',
+foreach ($leaf in 'runner.log','runner.log.1','runner.lock','go-job.lock','pending-go.json',
         'hold.json','diagnostic.json','executor.lock','last-result-go.json') {
     $local=Join-Path $PSScriptRoot $leaf
     if (Test-Path -LiteralPath $local) {Assert-HomePrivatePath $local}

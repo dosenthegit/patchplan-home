@@ -52,10 +52,12 @@ def main():
     assert retire.index('Assert-HomeRetirementReady $GuardPath') < retire.index('[IO.Directory]::Move')
     assert uninstall.index('Send-HomeUninstallReceipt $settings $Channel') < uninstall.index('Complete-HomeRetirement $installedGuard')
     # Upgrade, repair, rollback and uninstall refuse while a mutation may run; nothing waits with a kill.
-    assert "'executor.lock'" in ps['packaging/Uninstall-Runner.ps1'] and 'An installation step may still be running' in ps['packaging/Uninstall-Runner.ps1']
-    assert 'executor.lock' in body(deploy, 'Get-HomeRecoveryPlan')
-    assert 'Assert-NoActiveMutation' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Repair')
-    assert '--maintenance-check' in body(ps['packaging/Maint-Windows.ps1'], 'Invoke-Rollback')
+    # One rule: the Go engine answers, with the locks held (scripts/windows-maintenance-entry.test.ps1).
+    assert '--maintenance-check' in body(deploy, 'Get-HomeMaintenanceState') and 'Assert-HomeIdle $Directory -LockHeld' in body(deploy, 'Lock-HomeChannel')
+    maint = ps['packaging/Maint-Windows.ps1']
+    for source in (ps['packaging/Uninstall-Runner.ps1'], ps['packaging/Upgrade-Windows.ps1'], ps['packaging/Setup.ps1'], ps['packaging/Configure-Guard.ps1'], body(maint, 'Invoke-Repair'), body(maint, 'Invoke-Rollback')):
+        assert 'Lock-HomeChannel $' in source
+    assert '--maintenance-check' in body(deploy, 'Assert-HomeRecoveryIdle') and 'Assert-HomeRecoveryIdle $doc' in body(deploy, 'Restore-HomeUpgrade')
     # The agent: WinGet upgrades and the executor wait without a timeout; only read-only helpers have one.
     runner = ps['agents/windows/Runner.ps1']
     # Restart: one engine, one Guard admission per job, no second journal in PowerShell.

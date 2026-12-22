@@ -31,7 +31,7 @@ function Confirm-Local([string]$Prompt,[string]$Expected) {
  if ($Expected -ne 'FULL') {throw 'Full removal did not request its explicit confirmation.'}
  $script:confirmed=$true
 }
-function Assert-NoActiveMutation {if (!$script:confirmed -or $script:busy) {throw 'Fixture mutation check blocked.'}}
+function Assert-HomeIdle([string]$Directory) {if (!$script:confirmed -or $script:busy) {throw 'Fixture mutation check blocked.'}}
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
  $env:ProgramFiles=$work
