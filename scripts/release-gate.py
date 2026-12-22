@@ -27,6 +27,8 @@ Checks (release scope runs all of them; signing scope runs 1-3):
      the build metadata, the OCI manifest (and index), the image ID and the scan report, all
      cross-checked here (verify_server_image()). Obsolete v1 evidence is refused by name.
   6. The gate runs from a clean checkout of exactly --git-commit.
+  7. Published packages are immutable: release/published-packages.json, including every earlier
+     version of that file, has no other content for this package version and no higher one.
 
 It never signs anything and never needs a private key. Synthetic test evidence is always refused.
 """
@@ -890,6 +892,53 @@ def committed_dockerfile(path, commit, check):
     return blob, hashlib.sha256(blob).hexdigest(), tree
 
 
+# --- Published packages are immutable -------------------------------------------------------------
+LEDGER = 'release/published-packages.json'
+
+
+def read_ledger(raw):
+    doc = strict_json(raw)
+    if not isinstance(doc, dict) or set(doc) != {'schema', 'releases'} or doc['schema'] != 'patchplan-home-published-packages-v1' or not isinstance(doc['releases'], list):
+        raise ValueError(LEDGER + ' has an unknown format')
+    for r in doc['releases']:
+        if not isinstance(r, dict) or set(r) != {'product', 'packages', 'releaseIndexSha256'} or not all(isinstance(v, str) for v in r.values()) \
+                or not all(re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', r[k]) for k in ('product', 'packages')) or not re.fullmatch(r'[a-f0-9]{64}', r['releaseIndexSha256']):
+            raise ValueError(LEDGER + ' has an invalid entry')
+    if len({r['product'] for r in doc['releases']}) != len(doc['releases']):
+        raise ValueError(LEDGER + ' lists a product version twice')
+    return doc['releases']
+
+
+def package_conflicts(version, index_sha, published):
+    """Why this package set may not be published after the given ones. A package version is one set of
+    bytes for ever, whatever the product version is; a new set needs a higher number."""
+    number = lambda v: tuple(map(int, v.split('.')))
+    bad = []
+    for r in published:
+        if r['packages'] == version and r['releaseIndexSha256'] != index_sha:
+            bad.append(f"package version {version} was published with product {r['product']} and other content ({r['releaseIndexSha256']}); raise agentVersion")
+        elif r['releaseIndexSha256'] != index_sha and number(r['packages']) > number(version):
+            bad.append(f"package version {version} is older than the published {r['packages']} (product {r['product']})")
+    return sorted(set(bad))
+
+
+def published_packages(commit, check):
+    """The ledger of the release commit. Every entry it ever had in the commit's history must still be there."""
+    def out(*args):
+        return subprocess.run(['git', '--no-replace-objects', '-C', str(ROOT), *args], capture_output=True, check=True).stdout
+    try:
+        check(out('rev-parse', '--is-shallow-repository').strip() == b'false', LEDGER + ': the complete Git history is needed')
+        current = read_ledger(out('show', commit + ':' + LEDGER))
+        for old in out('log', '--full-history', '--format=%H', commit, '--', LEDGER).decode().split():
+            if out('ls-tree', old, '--', LEDGER):
+                lost = [r for r in read_ledger(out('show', old + ':' + LEDGER)) if r not in current]
+                check(not lost, LEDGER + ': an entry of an earlier commit was changed or removed: ' + ', '.join(r['product'] for r in lost))
+        return current
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        check(False, LEDGER + ' cannot be verified: ' + (str(exc) if isinstance(exc, ValueError) else 'not part of the commit'))
+        return []
+
+
 # --- 6 and CLI ----------------------------------------------------------------------------------
 def clean_checkout(commit, check):
     if not check(isinstance(commit, str) and COMMIT.fullmatch(commit), '--git-commit must be a full 40-hex commit ID'):
@@ -945,6 +994,12 @@ def main(argv):
         docker_failures, externals = check_dockerfile(text.decode('utf-8', 'replace'))
         failures.extend(docker_failures)
     clean_checkout(args.git_commit, check)
+    if version and isinstance(args.git_commit, str) and COMMIT.fullmatch(args.git_commit):
+        published = published_packages(args.git_commit, check)
+        for conflict in package_conflicts(version, hashlib.sha256(index_raw).hexdigest(), published):
+            check(False, 'Published packages are immutable: ' + conflict)
+        product = json.loads((ROOT / 'package.json').read_text())['version']
+        check(product not in {r['product'] for r in published}, 'Product version ' + product + ' is already published')
     approved = []
     if check(args.evidence is not None and args.evidence_pubkey, 'No acceptance evidence (--evidence and --evidence-pubkey)'):
         try:

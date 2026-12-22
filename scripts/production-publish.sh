@@ -21,6 +21,7 @@ trap - EXIT
 # mismatched, synthetic or failed acceptance evidence stops publication.
 python3 -I scripts/production-pipeline.py approve "$work/evidence" "$work/packages" "$index"
 python3 -I scripts/production-pipeline.py no-release-tag
+python3 -I scripts/production-pipeline.py package-history "$work/packages"
 version=$(python3 -c 'import json;print(json.load(open("package.json"))["version"])')
 candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 production="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -41,4 +42,10 @@ gh release create "v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA"
   --title "Patchplan Home $version" --notes-file "$work/release-notes.txt" --draft \
   "$work/packages/"* "$work/APPROVED-IMAGE.txt"
 gh release edit "v$version" --repo "$GITHUB_REPOSITORY" --draft=false
+echo 'Enter this release in release/published-packages.json now. The next release is refused without it:'
+python3 -I - "$version" "$work/packages/RELEASE-INDEX.json" <<'PY'
+import hashlib,json,sys
+raw=open(sys.argv[2],'rb').read()
+print(json.dumps({'product':sys.argv[1],'packages':json.loads(raw)['version'],'releaseIndexSha256':hashlib.sha256(raw).hexdigest()}))
+PY
 echo "PUBLISHED: Patchplan Home $version ($production@$manifest)"

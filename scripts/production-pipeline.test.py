@@ -508,6 +508,34 @@ def promotion(work):
     print('PASS: full gate and independent config verification required before candidate approval; wrong digest, stale scan and gate failure refused')
 
 
+def package_history(work):
+    """G2: the ledger in Git and the releases on GitHub must both agree with the packages."""
+    packages=work/'packages';packages.mkdir()
+    raw=json.dumps({'version':'3.3.1','files':[]}).encode();(packages/'RELEASE-INDEX.json').write_bytes(raw)
+    digest=lambda b:hashlib.sha256(b).hexdigest()
+    older=json.dumps({'version':'3.3.0','files':[]}).encode();changed=json.dumps({'version':'3.3.1','files':[1]}).encode()
+    entry=lambda product,b:{'product':product,'packages':json.loads(b)['version'],'releaseIndexSha256':digest(b)}
+    def run(ledger,releases,problem=None):
+        blobs={i:b for i,(_,b) in enumerate(releases,1)}
+        listing=[[{'tag_name':tag,'draft':False,'assets':[{'name':'RELEASE-INDEX.json','id':i,'digest':'sha256:'+digest(b)}] if b else []} for i,(tag,b) in enumerate(releases,1)]]
+        def out(*args):
+            return json.dumps(listing).encode() if '--paginate' in args else blobs[int(args[-1].rsplit('/',1)[1])]
+        def published(commit,check):
+            if problem:check(False,problem)
+            return ledger
+        with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'output':out,'G':{**M['G'],'published_packages':published}}):P['package_history'](packages)
+    run([],[])
+    run([entry('3.3.0',older)],[('v3.3.0',older),('v3.2.3',b''),('nightly',b'')])
+    run([entry('3.3.1',raw)],[('v3.3.1',raw)])  # server-only release: byte-identical packages
+    reject(lambda:run([entry('3.3.1',changed)],[('v3.3.1',changed)]),'other content')
+    reject(lambda:run([entry('3.3.1',changed)],[]),'other content')  # the release was deleted, the ledger remembers
+    reject(lambda:run([],[('v3.3.0',older)]),'not entered')
+    reject(lambda:run([entry('3.3.0',older)],[('v3.3.0',changed)]),'not entered')
+    reject(lambda:run([],[('v3.3.0',b'')]),'no release index')
+    reject(lambda:run([],[],problem='an entry of an earlier commit was changed'),'earlier commit')
+    print('PASS: package history needs agreement of ledger and GitHub releases; changed content, missing entries and unprovable releases are refused')
+
+
 def publication_order(work):
     # Execute the real shell orchestration with isolated executable stubs. The
     # real gate, signer, Docker, registry and GitHub are NOT invoked by this test.
@@ -520,6 +548,7 @@ printf '%s %s\n' "$tool" "$*" >> "$CALLS"
 if [[ $tool == python3 ]]; then
   case "${3:-}" in
     approve) test "${MODE:-}" != gate-fail ;;
+    package-history) test "${MODE:-}" != other-packages ;;
     resolve-index) echo "ghcr.io/example/patchplan-home-candidate@sha256:$(printf '2%.0s' {1..64})" ;;
     check-published) test "${MODE:-}" != copy-mismatch ;;
   esac
@@ -538,18 +567,18 @@ fi
     env=dict(os.environ,PATH=str(fake)+':'+os.environ['PATH'],CALLS=str(log),RUNNER_TEMP=str(temp),
              GITHUB_REPOSITORY=REPO,GITHUB_SHA=COMMIT,CANDIDATE_INDEX=D1,DOCKER_CONFIG=str(temp))
     env.pop('PRODUCTION_KEY',None)
-    for mode in ('gate-fail','copy-fail','copy-mismatch','success'):
+    for mode in ('gate-fail','other-packages','copy-fail','copy-mismatch','success'):
         log.write_text('')
         r=subprocess.run(['bash',str(ROOT/'scripts/production-publish.sh')],cwd=ROOT,
                          env=dict(env,MODE=mode),capture_output=True,text=True)
         calls=log.read_text()
-        if mode=='gate-fail':
+        if mode in ('gate-fail','other-packages'):
             assert r.returncode and 'skopeo ' not in calls and 'gh release' not in calls,calls
         elif mode in ('copy-fail','copy-mismatch'):
             assert r.returncode and 'skopeo copy' in calls and 'gh release' not in calls,calls
         else:
             assert r.returncode==0,(r.stderr,calls)
-            assert calls.index(' approve ') < calls.index('skopeo copy') < calls.index('check-published') < calls.index('gh release create') < calls.index('gh release edit')
+            assert calls.index(' approve ') < calls.index(' package-history ') < calls.index('skopeo copy') < calls.index('check-published') < calls.index('gh release create') < calls.index('gh release edit')
     print('PASS: publication orchestration never copies or publishes after failed gate; failed copy/mismatch never publishes release')
 
 
@@ -614,6 +643,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,publication_order):
+        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,package_history,publication_order):
             d=root/func.__name__;d.mkdir();func(d)
     static()

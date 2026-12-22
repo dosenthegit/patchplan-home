@@ -235,7 +235,7 @@ def fixture_repo(work, dockerfile_text):
     The positive CLI path uses a disposable clean checkout and synthetic signatures,
     never the production keys or evidence. The gate code is copied unchanged."""
     repo = Path(tempfile.mkdtemp(dir=work, prefix='repo-'))
-    for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'release/acceptance-requirements.json'):
+    for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'release/acceptance-requirements.json', 'release/published-packages.json'):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, repo / rel)
     (repo / 'Dockerfile').write_text(dockerfile_text)
@@ -772,6 +772,43 @@ def evidence_tests(rel, good):
           'evidence after a Dockerfile or source change, a Dockerfile outside the commit, an unpinned Dockerfile and synthetic evidence')
 
 
+def immutable_tests(rel, good):
+    """G2: a published package version keeps its content, also when only the product version changes."""
+    repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c' * 64 + '\n')
+    owner, index = rel.keys['owner'], hashlib.sha256((good / 'RELEASE-INDEX.json').read_bytes()).hexdigest()
+    version = json.loads((ROOT / 'package.json').read_text())['agentVersion']
+    a, b, c = map(int, version.split('.'))
+    entry = lambda product, packages, sha: {'product': product, 'packages': packages, 'releaseIndexSha256': sha}
+
+    def result(*entries, raw=None):
+        (repo / 'release/published-packages.json').write_text(raw if raw is not None else json.dumps({'schema': 'patchplan-home-published-packages-v1', 'releases': list(entries)}))
+        git(repo, 'add', '-A'); git(repo, 'commit', '-q', '--allow-empty', '-m', 'ledger')
+        r = subprocess.run([sys.executable, '-I', str(repo / 'scripts/release-gate.py'), str(good), '--pubkey', owner, '--dockerfile', str(repo / 'Dockerfile'),
+                            '--git-commit', git(repo, 'rev-parse', 'HEAD')], capture_output=True, text=True, cwd=repo)
+        assert r.returncode == 1  # no evidence in this test; only the ledger messages matter
+        return [l for l in r.stdout.splitlines() if 'mmutable' in l or 'published' in l.lower()]
+    assert result() == []
+    assert result(entry('3.2.9', version, index)) == []  # a later server release with byte-identical packages
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+    other = result(entry('3.2.9', version, '1' * 64))
+    assert any('other content' in l and 'raise agentVersion' in l for l in other), other
+    # Removing or changing the entry does not help: the ledger's own history counts.
+    for later in ((), (entry('3.2.9', version, index),)):
+        assert any('changed or removed: 3.2.9' in l for l in result(*later))
+    repo2 = repo; git(repo2, 'reset', '-q', '--hard', git(repo2, 'rev-list', '--max-parents=0', 'HEAD'))
+    assert any('older than the published' in l for l in result(entry('3.2.9', f'{a}.{b}.{c + 1}', '1' * 64)))
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+    product = json.loads((ROOT / 'package.json').read_text())['version']
+    assert any('already published' in l for l in result(entry(product, version, index)))
+    git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+    for raw in ('{}', '[]', '{"schema":"patchplan-home-published-packages-v1","releases":[{"product":"3.3.0"}]}', '{"schema":"patchplan-home-published-packages-v1","releases":[],"releases":[]}'):
+        assert any('cannot be verified' in l for l in result(raw=raw)); git(repo, 'reset', '-q', '--hard', 'HEAD~1')
+    git(repo, 'rm', '-q', 'release/published-packages.json'); git(repo, 'commit', '-qm', 'no ledger')
+    r = subprocess.run([sys.executable, '-I', str(repo / 'scripts/release-gate.py'), str(good), '--pubkey', owner, '--dockerfile', str(repo / 'Dockerfile'), '--git-commit', git(repo, 'rev-parse', 'HEAD')], capture_output=True, text=True)
+    assert 'cannot be verified: not part of the commit' in r.stdout, r.stdout
+    print('PASS: a published package version is immutable across product versions; other content, older numbers, a repeated product and a rewritten or missing ledger are refused')
+
+
 def reuse_tests(rel, good):
     repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c'*64 + '\n')
     for name in ('scripts/risk-release.py', 'release/risk-policy.json', 'release/trust-roots.json'):
@@ -830,6 +867,7 @@ def main():
         good = release_set_tests(rel)
         dockerfile_tests()
         evidence_tests(rel, good)
+        immutable_tests(rel, good)
         reuse_tests(rel, good)
     finally:
         shutil.rmtree(work, ignore_errors=True)

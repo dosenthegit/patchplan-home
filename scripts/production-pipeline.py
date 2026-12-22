@@ -653,6 +653,41 @@ def no_release_tag():
     print('PASS: production version and Git tag are not present')
 
 
+def published_releases(repo):
+    """(product, package version, index SHA-256) of every GitHub release of this generation, drafts included."""
+    found = []
+    pages = json.loads(output('gh', 'api', '--paginate', '--slurp', f'repos/{repo}/releases?per_page=100'))
+    for r in (r for page in pages for r in page):
+        m = re.fullmatch(r'v(\d{1,5}\.\d{1,5}\.\d{1,5})', str(r.get('tag_name')))
+        if not m or tuple(map(int, m[1].split('.'))) < (3, 3, 0):
+            continue
+        assets = [a for a in r.get('assets') or [] if a.get('name') == 'RELEASE-INDEX.json']
+        require(len(assets) == 1 and type(assets[0].get('id')) is int, f'Published release {m[1]} has no release index; its package identity cannot be proven')
+        raw = output('gh', 'api', '-H', 'Accept: application/octet-stream', f"repos/{repo}/releases/assets/{assets[0]['id']}")
+        require(assets[0].get('digest') in (None, 'sha256:' + sha(raw)), f'Release index of {m[1]} differs from its recorded digest')
+        version = G['strict_json'](raw).get('version')
+        require(isinstance(version, str) and re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', version), f'Invalid release index of {m[1]}')
+        found.append({'product': m[1], 'packages': version, 'releaseIndexSha256': sha(raw)})
+    return found
+
+
+def package_history(packages):
+    """Before signing work is used and again before publishing: one package version is one set of bytes.
+
+    Two independent sources must agree: the reviewed ledger in Git, including its own history, and the
+    releases that GitHub really shows. A deleted release stays in the ledger; a release that nobody
+    entered in the ledger stops the next one."""
+    repo, commit = checkout()
+    raw = (packages / 'RELEASE-INDEX.json').read_bytes()
+    version, index_sha, problems = G['strict_json'](raw)['version'], sha(raw), []
+    ledger = G['published_packages'](commit, lambda ok, message: ok or problems.append(message))
+    public = published_releases(repo)
+    problems += [f"product {r['product']} is published but not entered in {G['LEDGER']}: " + json.dumps(r, sort_keys=True) for r in public if r not in ledger]
+    problems += G['package_conflicts'](version, index_sha, ledger + public)
+    require(not problems, 'Published packages are immutable: ' + '; '.join(problems))
+    print('PASS: package version', version, 'is new or byte-identical to what was published before')
+
+
 def main():
     p = argparse.ArgumentParser(allow_abbrev=False)
     sub = p.add_subparsers(dest='operation', required=True)
@@ -670,6 +705,7 @@ def main():
     pr = sub.add_parser('approve'); pr.add_argument('evidence', type=Path); pr.add_argument('packages', type=Path)
     pr.add_argument('index')
     sub.add_parser('no-release-tag')
+    h = sub.add_parser('package-history'); h.add_argument('packages', type=Path)
     for operation in ('resolve-index', 'check-published', 'verify-candidate-attestation'):
         a = sub.add_parser(operation); a.add_argument('index')
     a = p.parse_args()
@@ -685,6 +721,7 @@ def main():
     elif a.operation == 'private-evidence': private_evidence(a.repo, a.artifact, a.archive, a.directory)
     elif a.operation == 'approve': promotion_preflight(a.evidence, a.packages, a.index)
     elif a.operation == 'no-release-tag': no_release_tag()
+    elif a.operation == 'package-history': package_history(a.packages)
     elif a.operation == 'resolve-index': resolve_index(a.index)
     elif a.operation == 'check-published': check_published(a.index)
     elif a.operation == 'verify-candidate-attestation': verify_candidate_attestation(a.index)

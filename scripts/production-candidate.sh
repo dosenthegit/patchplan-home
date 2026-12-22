@@ -16,6 +16,8 @@ test -d "$work/release-input"
 test ! -L "$work/release-input"
 case "$(realpath "$work")/" in "$(pwd -P)/"*) exit 1 ;; esac
 python3 -I scripts/release-gate.py "$work/release-input" --pubkey "$PRODUCTION_PUBKEY" --scope signing
+# The same package version must never have been published with other content.
+python3 -I scripts/production-pipeline.py package-history "$work/release-input"
 index_sha=$(sha256sum "$work/release-input/RELEASE-INDEX.json" | cut -d' ' -f1)
 python3 -I scripts/production-pipeline.py clean-build-source "$evidence" before
 
