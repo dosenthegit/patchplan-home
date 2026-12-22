@@ -727,7 +727,9 @@ func TestStateFileIsReadableWhileItIsReplaced(t *testing.T) {
 			if i%2 == 0 {
 				data = next
 			}
-			// Same steps as writeAtomic without the disk sync, to meet the reader often.
+			// Same steps as writeAtomic, with a short pause instead of the disk sync. Without any pause
+			// the writer could win against every attempt of the reader, which no real writer does.
+			time.Sleep(20 * time.Microsecond)
 			if err := os.WriteFile(path+".tmp", data, 0600); err != nil {
 				done <- err
 				return

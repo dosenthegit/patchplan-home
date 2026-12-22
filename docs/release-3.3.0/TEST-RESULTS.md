@@ -23,6 +23,8 @@ REUSED: none.
 
 Go 1.27.5: `agents/go`, `agents/windows/go`, `guard`, `tools/release-sign`, plus `go vet` for Windows. Node.js 26 on Debian, and on musl (Alpine 3.25 file system) for the server part before the last documentation changes. Python: all `scripts/*.test.py`, including installation, upgrade, rollback and removal in a chroot, and a stop at every step of an upgrade, a rollback and their recovery (60, 68 and 71 points, and about 1,000 stops during the recovery itself). The suites that the image build runs were also run with exactly the files that `.dockerignore` admits.
 
+`TestStateFileIsReadableWhileItIsReplaced` failed once in the last full run, on a loaded machine. Its writer replaced the file without any pause and beat all 21 attempts of the reader; the agent syncs to disk at every replacement. The test writer now pauses for 20 microseconds. It still fails every time without the product correction (5 of 5) and passed 100 of 100 times under load. If it happened on a host, the agent would refuse the job, not run it wrongly.
+
 PowerShell 7 on Linux: local profile, restart worker, command policy, uninstall receipt, upgrade recovery, Guard input, defined commands. Two more need Windows and stop at once here.
 
 ## Ubuntu 24.04 in QEMU
