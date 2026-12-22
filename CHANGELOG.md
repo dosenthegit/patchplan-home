@@ -18,12 +18,14 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 - Tracked files are checked for credentials, dependencies are audited in CI, and the candidate gets a CycloneDX bill of materials.
 - Rejected results are bounded to 50 files and 16 MiB per host. Before, a hostile server could fill a disk. Evidence of an unresolved hold is never removed.
 
-- Acceptance observations are bound to the tested package set, release index and candidate image (evidence schema v3). A published package version can never get other contents, also not under a new product version.
-- A refused database is inspected without creating a file beside it.
+- Acceptance observations are bound to the tested package set, release index and candidate image (evidence schema v3), and to the operating system, version and architecture that the machine reports. A published package version can never get other contents, also not under a new product version.
+- A refused database is inspected without creating a file beside it. After an unclean stop a private temporary folder is used, and only that one is removed.
 
 ### Reliability
 
 - A restart that was requested but not observed keeps the host closed for jobs and local maintenance (`RESTART_NOT_OBSERVED`) until it has started again or an administrator releases it. Before, maintenance was allowed after two or three minutes.
+- The local hold is written before an unknown result, so a stop in between cannot leave the host open. A hold that was released locally does not come back.
+- Every local tool on Windows asks the Go engine, under both locks, before it changes anything. PowerShell no longer reads, sends or stores job results.
 - A power loss between the end of an upgrade and the archiving of the previous release no longer loses the rollback copy.
 - An interrupted upgrade or rollback is recovered by one local command at any point, on Linux and Windows. The tool waits for a running agent, never records a marker without its backup, and says when the previous release could not be kept.
 - Windows has one job engine (Go) for every job, including restarts. A restart is requested at most once.

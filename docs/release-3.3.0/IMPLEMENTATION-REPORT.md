@@ -22,7 +22,7 @@ Base: commit `94c2e77284646c32b69aedf47295cd9c1f20cbd8` (K38, unchanged and stil
 
 `FORENKLING-K38.md` was not among the files. The decisions A1–A6 were taken from the brief itself.
 
-The points of the independent review (G1–G8) are answered in `REVIEW-RESPONSE.md`.
+The points of the independent review (G1–G8) are answered in `REVIEW-RESPONSE.md`; the corrections after that are in `CHANGE-REPORT.md`.
 
 ## Faults that were found and corrected
 
@@ -38,7 +38,7 @@ The points of the independent review (G1–G8) are answered in `REVIEW-RESPONSE.
 | Alpine always reported "restart required" after a job; minimal Debian and Ubuntu never did | Wrong status | A kernel image placed after the last boot decides |
 | `.dockerignore` still admitted `drizzle/` and not `database/` (introduced in this work) | The image build would have failed | Corrected; a test compares every `COPY` source with the build context |
 | The Linux executor still asked Guard for the modes `patch` and `bulk` after they were replaced by `status` (introduced in this work) | Every Linux package job was refused (`GUARD_DENIED`). Unit tests and chroot passed; the real VM found it | Corrected; a test compares the modes that callers use with those that Guard has, and another finds PowerShell calls to missing functions |
-| The executor could open the job journal in the moment the agent replaced it, and took the replaced file for an unsafe one (link count 0; also in K38) | Rarely an admitted Linux job was refused with `LOCAL_POLICY_DENIED`. Nothing ran wrongly. Found when the VM case `kernel-update` failed once | The reader opens the new file; the agent no longer writes the journal again without a change. `TestStateFileIsReadableWhileItIsReplaced` fails without the correction |
+| The executor could open the job journal in the moment the agent replaced it, and took the replaced file for an unsafe one (link count 0; also in K38) | Rarely an admitted Linux job was refused with `LOCAL_POLICY_DENIED`. Nothing ran wrongly. Found when the VM case `kernel-update` failed once | The complete earlier version is read; the agent no longer writes the journal again without a change. `TestStateFileIsReadableWhileItIsReplaced` fails without the correction |
 | A damaged or truncated package was refused with a Python stack trace (also in K38). Found by the extended VM case `tampered-package` | Safe, but unclear to the administrator | "The package is damaged or incomplete"; tested in `release-verify.test.py` |
 | The demo enrolled sample agents with version 3.1.7 (broken by the new minimum in this work) | Every demo page failed | Corrected; `scripts/demo.test.mjs` |
 

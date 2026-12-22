@@ -1,6 +1,6 @@
 # For the independent reviewer
 
-Your points G1–G8 are answered one by one in `REVIEW-RESPONSE.md`. The list below is what I would challenge next.
+Your points G1–G8 are answered one by one in `REVIEW-RESPONSE.md`, the latest corrections in `CHANGE-REPORT.md`. The list below is what I would challenge next.
 
 Base `94c2e77284646c32b69aedf47295cd9c1f20cbd8`, branch `k38-final`. Read the diff, not only the reports. Please try to refute the following; each names the place.
 
