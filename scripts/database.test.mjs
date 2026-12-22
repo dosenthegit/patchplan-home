@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {chmodSync, chownSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -90,6 +91,48 @@ test('a refused WAL database keeps its bytes, its log and its folder exactly as 
   assert.equal(again.prepare('SELECT revision FROM rollout_workspace').get().revision,7);
   again.close();
   assert.deepEqual(readdirSync(dir),['home.sqlite']);
+});
+
+test('the inspection uses and removes only its own temporary folder',t=>{
+  const root=folder(t),file=join(root,'home.sqlite'),live=join(root,'live.sqlite');
+  const db=openDatabase(live);
+  db.exec("INSERT INTO rollout_workspace(id,revision,payload) VALUES(1,7,'{}')");
+  const crash=()=>{for(const part of ['','-wal'])copyFileSync(live+part,file+part);};
+  const old=new Date(Date.now()-2*3600000), at=(name,when)=>utimesSync(join(root,name),when,when);
+  // Not ours: other names, a file, a link, a folder with other content, one that is still in use.
+  const outside=join(root,'outside');mkdirSync(outside);writeFileSync(join(outside,'copy.sqlite'),'keep');
+  for(const name of ['.patchplan-inspect','.patchplan-inspect-toolong1','.patchplan-inspect-other1','.patchplan-inspect-recent']){mkdirSync(join(root,name));writeFileSync(join(root,name,'copy.sqlite'),'keep');}
+  writeFileSync(join(root,'.patchplan-inspect-other1','notes.txt'),'keep');
+  writeFileSync(join(root,'.patchplan-inspect-aFile1'),'keep');
+  symlinkSync(outside,join(root,'.patchplan-inspect-aLink1'));
+  for(const name of ['.patchplan-inspect','.patchplan-inspect-toolong1','.patchplan-inspect-other1','.patchplan-inspect-aFile1','outside'])at(name,old);
+  const foreign=readdirSync(root).filter(n=>n.startsWith('.patchplan-inspect'));
+  // Left behind by a killed process.
+  mkdirSync(join(root,'.patchplan-inspect-Killed'));writeFileSync(join(root,'.patchplan-inspect-Killed','copy.sqlite-wal'),'x');at('.patchplan-inspect-Killed',old);
+  crash();
+  const again=openDatabase(file);
+  assert.equal(again.prepare('SELECT revision FROM rollout_workspace').get().revision,7);
+  again.close();
+  assert.deepEqual(readdirSync(root).filter(n=>n.startsWith('.patchplan-inspect')).sort(),foreign.sort());
+  for(const name of foreign.filter(n=>n!=='.patchplan-inspect-aFile1'))assert.equal(readFileSync(join(root,name,'copy.sqlite'),'utf8'),'keep',name);
+  // Also without a log, where no folder is needed, an existing one is never touched.
+  openDatabase(file).close();
+  assert.ok(existsSync(join(root,'.patchplan-inspect','copy.sqlite')));
+  db.close();
+});
+
+test('a folder that cannot take the temporary copy is reported as such, not as a damaged database',{skip:process.getuid?.()!==0},t=>{
+  const root=folder(t),live=join(root,'live.sqlite'),dir=join(root,'data'),file=join(dir,'home.sqlite');
+  const db=openDatabase(live);
+  mkdirSync(dir);for(const part of ['','-wal']){copyFileSync(live+part,file+part);chownSync(file+part,65534,65534);}
+  db.close();
+  chmodSync(root,0o755);chmodSync(dir,0o555);
+  const before=[sha(file),sha(file+'-wal')];
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`process.setgid(65534);process.setuid(65534);const {openDatabase}=await import(process.argv[1]);try{openDatabase(process.argv[2]);console.log('opened')}catch(e){console.log(e.message)}`,
+    new URL('../database.mjs',import.meta.url).href,file],{encoding:'utf8',cwd:'/'});
+  assert.match(run.stdout,/^PPH_DATABASE_NOT_CHECKED: .*EACCES mkdtemp.*not changed/,run.stdout+run.stderr);
+  assert.deepEqual([sha(file),sha(file+'-wal')],before);
+  assert.deepEqual(readdirSync(dir).sort(),['home.sqlite','home.sqlite-wal']);
 });
 
 test('a later release migrates step by step after a verified copy; a failed step changes nothing',t=>{

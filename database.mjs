@@ -6,7 +6,7 @@
 // Everything else (created before 3.3.0, by another program or by a newer release) is refused
 // without changing a single byte of it and without a new file beside it.
 import {DatabaseSync} from 'node:sqlite';
-import {copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync} from 'node:fs';
+import {copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -61,17 +61,29 @@ export function prepareDatabase(db, {steps = migrations, target = schemaVersion,
   return db;
 }
 
+const inspection = '.patchplan-inspect-';
+/** Copies that an earlier process could not remove because it was killed. Only what inspect() itself
+ *  creates is touched: a real folder of this user with that exact name, older than an hour (a second
+ *  process may be reading its own), that holds nothing but the copy. Never a reason to refuse. */
+function removeStaleCopies(parent) {
+  for (const name of readdirSync(parent).filter(n=>/^\.patchplan-inspect-[A-Za-z0-9]{6}$/.test(n))) try {
+    const folder = join(parent,name), info = lstatSync(folder);
+    if (info.isDirectory() && info.uid === process.getuid?.() && Date.now()-info.mtimeMs > 3600000 &&
+        readdirSync(folder).every(n=>/^copy\.sqlite(-wal|-shm|-journal)?$/.test(n))) rmSync(folder,{recursive:true});
+  } catch (error) { console.warn('PPH_DATABASE: could not remove '+name+': '+error.code); }
+}
+
 /** Checks identity and schema without touching the file or its folder's -wal and -shm files.
  *  Even a read-only connection creates a -shm file beside a WAL database, so the file is opened as
- *  immutable. That ignores a write-ahead log: after an unclean stop, a copy with the log is read. */
+ *  immutable. That ignores a write-ahead log: after an unclean stop, a copy with the log is read in a
+ *  new private folder of its own (not in /tmp, which is small in the container). */
 function inspect(file, target) {
   const filled = name => existsSync(name) && statSync(name).size > 0;
-  const folder = join(dirname(file),'.patchplan-inspect');
-  let check;
+  let check, folder;
   try {
     if (filled(file+'-wal') || filled(file+'-journal')) {
-      rmSync(folder,{recursive:true,force:true});
-      mkdirSync(folder,{mode:0o700});
+      removeStaleCopies(dirname(file));
+      folder = mkdtempSync(join(dirname(file),inspection));
       const copy = join(folder,'copy.sqlite');
       for (const part of ['','-wal','-journal']) if (filled(file+part)) copyFileSync(file+part,copy+part);
       check = new DatabaseSync(copy);
@@ -83,8 +95,16 @@ function inspect(file, target) {
     databaseState(check,target);
   } catch (error) {
     if (String(error.message).startsWith('PPH_')) throw error;
+    // The file system refused the copy (full disk, permissions): that says nothing about the database.
+    if (error.syscall) throw Error('PPH_DATABASE_NOT_CHECKED: The database could not be checked ('+error.code+' '+error.syscall+'). It was not changed. '+
+      'Make room or correct the permissions of its folder and start again.');
     throw Error('PPH_DATABASE_UNREADABLE: The database cannot be read ('+error.message+'). It was not changed. Restore a verified snapshot.');
-  } finally { check?.close(); rmSync(folder,{recursive:true,force:true}); }
+  } finally {
+    check?.close();
+    // Only the folder that this call created, and never instead of the result above.
+    if (folder) try { rmSync(folder,{recursive:true,force:true}); }
+    catch (error) { console.warn('PPH_DATABASE: could not remove '+folder+': '+error.code); }
+  }
 }
 
 /** Opens the server database. Nothing is written before its identity and schema are accepted. */

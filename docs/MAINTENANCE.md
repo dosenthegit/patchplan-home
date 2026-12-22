@@ -16,6 +16,7 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 | `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
 | `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or the copy from before its migration. |
 | `PPH_DATABASE_UNREADABLE` | Damaged file. Nothing was changed. Restore a snapshot. |
+| `PPH_DATABASE_NOT_CHECKED` | After an unclean stop the check needs room for a temporary copy in the data folder. Nothing was changed. Make room or correct the permissions, then start again. |
 
 Restore a snapshot: README, *Restore a backup*.
 
