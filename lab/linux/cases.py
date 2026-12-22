@@ -394,7 +394,9 @@ def offline_repair(L):
 
 
 def online_uninstall(L):
-    L.install('managed'); L.cycle(); L.scan(); L.plan('linux', ['tzdata']); v = L.pm.version('tzdata')
+    L.install('managed'); L.cycle(); L.scan(); v = L.pm.version('tzdata')
+    L.sh(L.service('disable'), ok=False); L.plan('linux', ['tzdata'])  # the agent's own timer must not take the job before the removal
+    need(L.result()['state'] == 'waiting', 'a job is due and waits when the agent is removed')
     tok = L.sh(f'python3 -c "import json;print(json.load(open(\'{CONF}/runner.json\'))[\'token\'])"')
     need('PPH_UNINSTALLED' in L.uninstall(), 'server acknowledged the removal')
     d = L.api('GET', '/api/schedule/agents'); need(any(u['host'] == L.host for u in d['uninstalled']) and not L.agent(), 'explicit Uninstalled status, channel gone')
@@ -403,7 +405,7 @@ def online_uninstall(L):
     need(u == '401', 'the old credential is rejected'); L.forget()
     code = L.api('POST', '/api/schedule/runner', dict(host=L.host, channel='linux'))['token']; L.enroll('managed', code, 'RECOVER')
     for _ in range(3): L.cycle()
-    need(L.agent() and L.pm.version('tzdata') == v and not L.exists(f'{AG}/pending.json'), 'fresh enrollment works; the job queued before the removal did not resume')
+    need(L.result()['state'] == 'cancelled', 'the server cancelled the waiting job'); need(L.agent() and L.pm.version('tzdata') == v and not L.exists(f'{AG}/pending.json'), 'fresh enrollment works; the job queued before the removal did not resume')
 
 
 def offline_uninstall(L):

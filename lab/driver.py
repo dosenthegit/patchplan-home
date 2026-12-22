@@ -113,8 +113,10 @@ class Qemu(Driver):
             pid = int(self.pid.read_text())
             if self.ours(pid):
                 os.kill(pid, signal.SIGKILL)
-                for _ in range(100):
-                    if not self.ours(pid): break
+                for _ in range(300):  # a dying process has no command line but may still hold its port and disk
+                    try: state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+                    except OSError: break
+                    if state == 'Z': break
                     time.sleep(.1)
                 else: fail('the previous QEMU process did not end')
         except (OSError, ValueError):
