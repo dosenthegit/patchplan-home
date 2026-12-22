@@ -17,19 +17,30 @@
  "foreign_release": "/lab/releases/foreign",
  "long_seconds": 5400,
  "trivy": true,
+ "server_image": [
+  "docker",
+  "inspect",
+  "--format",
+  "{{.Config.Image}}",
+  "pph-lab-server"
+ ],
+ "must_not_reach": [
+  "192.168.1.1:443",
+  "192.168.1.10:8006"
+ ],
  "platforms": {
   "debian-12": {
    "ssh": [
     "ssh",
     "-i",
     "/lab/id",
-    "-o",
-    "BatchMode=yes",
     "root@10.99.0.12"
    ],
+   "known_hosts": "/lab/known_hosts-debian-12",
    "vm": {
     "driver": "proxmox",
     "name": "pph-lab-debian-12",
+    "uuid": "0a5c9f00-0000-4000-8000-000000000001",
     "vmid": 9112,
     "bridge": "vmbr99",
     "snapshot": "clean",
@@ -48,16 +59,18 @@
     "/lab/id",
     "-p",
     "2222",
-    "-o",
-    "BatchMode=yes",
     "root@127.0.0.1"
    ],
+   "known_hosts": "/lab/known_hosts-ubuntu-24.04",
    "vm": {
     "driver": "qemu",
     "name": "pph-lab-ubuntu-24.04",
+    "uuid": "0a5c9f00-0000-4000-8000-000000000002",
     "directory": "/lab/ubuntu-24.04",
     "args": [
      "qemu-system-x86_64",
+     "-uuid",
+     "0a5c9f00-0000-4000-8000-000000000002",
      "-accel",
      "kvm",
      "-m",
@@ -80,13 +93,13 @@
     "ssh",
     "-i",
     "/lab/id",
-    "-o",
-    "BatchMode=yes",
     "Administrator@10.99.0.25"
    ],
+   "known_hosts": "/lab/known_hosts-windows-server-2025",
    "vm": {
     "driver": "command",
     "name": "pph-lab-windows-server-2025",
+    "uuid": "0a5c9f00-0000-4000-8000-000000000003",
     "reset": [
      "virsh",
      "snapshot-revert",
@@ -103,17 +116,15 @@
      "virsh",
      "destroy",
      "pph-lab-windows-server-2025"
+    ],
+    "identity": [
+     "virsh",
+     "domuuid",
+     "pph-lab-windows-server-2025"
     ]
    },
    "next_package": "/lab/releases/next/patchplan-home-3.3.1-windows-amd64.zip",
    "foreign_package": "/lab/releases/foreign/patchplan-home-3.3.1-windows-amd64.zip"
   }
- },
- "server_image": [
-  "docker",
-  "inspect",
-  "--format",
-  "{{.Config.Image}}",
-  "pph-lab-server"
- ]
+ }
 }

@@ -12,7 +12,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'lab'))
 from common import Lab, main, need
-from driver import fail
 
 COMPONENTS = json.loads((ROOT / 'package.json').read_text())['components']
 G = r'C:\Program Files\Patchplan Home Guard'
@@ -30,10 +29,9 @@ class Windows(Lab):
         text = "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" + script
         return self.sh(f'{shell} -NoProfile -NonInteractive -EncodedCommand ' + base64.b64encode(text.encode('utf-16-le')).decode(), ok=ok, **k)
 
-    def marker(self):
-        if not self.marked and self.ps(r'Get-Content C:\ProgramData\patchplan-lab.txt', ok=False).stdout.strip() != self.c['lab']:
-            fail(r'the guest has no C:\ProgramData\patchplan-lab.txt marker with the lab name')
-        self.marked = True
+    MARKER = r'C:\ProgramData\patchplan-lab.txt'
+    def guest_identity(self): return self.ps(f'Get-Content {self.MARKER}; (Get-CimInstance Win32_ComputerSystemProduct).UUID', ok=False).stdout
+    def reaches(self, host, port): return self.ps(f"if (!(New-Object Net.Sockets.TcpClient).ConnectAsync('{host}',{port}).Wait(8000)) {{exit 1}}", ok=False).returncode == 0
 
     def put(self, data, path, chmod=True):
         # Binary data over a text shell: base64 on standard input.

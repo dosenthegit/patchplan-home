@@ -3,7 +3,7 @@ import hashlib, http.client, json, os, pty, re, select, socket, ssl, subprocess,
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from driver import driver, fail
+from driver import driver, fail, strict_ssh
 
 PARTIAL = 4  # exit status of a case that ran but could not check its whole criterion: never a PASS
 
@@ -27,7 +27,9 @@ class Lab:
         self.index = (Path(self.c['packages']) / 'RELEASE-INDEX.json').read_bytes()
         if self.formal and hashlib.sha256(self.index).hexdigest() != os.environ['PATCHPLAN_TEST_INDEX']: fail('the release index changed')
         self.slow = float(self.c.get('slowness', 1)); self.cookie = None; self.host = None; self.gaps = []
-        self.driver = driver(self.c['vm']); self.marked = False
+        self.driver = driver(self.c['vm']); self.marked = self.isolated = False
+        if not Path(self.c['known_hosts']).is_file(): fail('known_hosts with the host key of this guest is required')
+        self.c['ssh'] = strict_ssh(self.c['ssh'], self.c['known_hosts'])
 
     def gap(self, reason):
         """The criterion could not be checked completely. The case goes on, but can no longer pass."""
@@ -35,21 +37,38 @@ class Lab:
 
     # --- guest and hypervisor
     def sh(self, cmd, ok=True, timeout=600, stdin=None):
+        self.marker()
         r = subprocess.run([*self.c['ssh'], cmd], capture_output=True, text=True, timeout=timeout * self.slow, input=stdin)
         if ok and r.returncode:
             raise SystemExit(f'GUEST COMMAND FAILED ({r.returncode}): {cmd}\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
         return r if not ok else r.stdout.strip()
 
     def put(self, data, path, chmod=True):
+        self.marker()
         subprocess.run([*self.c['ssh'], f'umask 077; cat > {path}'], input=data, check=True)
 
-    def vm(self, op): getattr(self.driver, op)()
+    def vm(self, op): self.marked = False; getattr(self.driver, op)()
+
+    MARKER = '/etc/patchplan-lab'
+    def guest_identity(self): return self.sh(f'cat {self.MARKER}; cat /sys/class/dmi/id/product_uuid', ok=False).stdout
+    def reaches(self, host, port): return self.sh(f"python3 -c \"import socket;socket.create_connection(('{host}',{port}),8)\"", ok=False).returncode == 0
 
     def marker(self):
-        """The guest must say itself that it is this lab's disposable machine."""
-        if not self.marked and self.sh('cat /etc/patchplan-lab', ok=False).stdout.strip() != self.c['lab']:
-            fail('the guest has no /etc/patchplan-lab marker with the lab name')
-        self.marked = True
+        """Before the first command after a start: the guest behind the SSH address must say itself that it
+        is this lab's disposable machine, and be the machine that the hypervisor driver acts on. Once per
+        run it must also be cut off from the addresses in must_not_reach."""
+        if self.marked: return
+        self.marked = True; seen = self.guest_identity().split()
+        if seen != [self.c['lab'], *seen[1:]] or len(seen) != 2 or seen[1].lower() != self.driver.uuid:
+            self.marked = False; fail(f'the guest at the SSH address is not {self.c["vm"]["name"]}: it needs {self.MARKER} with the lab name and the configured machine UUID')
+        if self.isolated: return
+        u = urllib.parse.urlsplit(self.c['server'])
+        if not self.c['must_not_reach']: fail('must_not_reach needs at least one address of your own network')
+        if not self.reaches(u.hostname, u.port or 443): self.marked = False; fail('the guest cannot reach the lab server, so its isolation cannot be tested either')
+        for address in self.c['must_not_reach']:
+            host, port = re.fullmatch(r'([A-Za-z0-9.-]+):(\d{1,5})', address).groups()
+            if self.reaches(host, int(port)): self.marked = False; fail('the lab network is not isolated: the guest reaches ' + address)
+        self.isolated = True; print('ok   guest identity, and no way to ' + ', '.join(self.c['must_not_reach']), flush=True)
 
     BOOT = 'cat /proc/sys/kernel/random/boot_id'
 
@@ -67,6 +86,7 @@ class Lab:
 
     def tty(self, cmd, answers, timeout=900):
         """Run an interactive command on a real terminal; answers = [(prompt regex, reply)]."""
+        self.marker()
         argv = [self.c['ssh'][0], '-tt', *self.c['ssh'][1:], cmd]
         pid, fd = pty.fork()
         if pid == 0: os.execvp(argv[0], argv)
