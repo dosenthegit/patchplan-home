@@ -25,7 +25,8 @@ Test only disposable machines in an isolated lab. Never a production machine, ne
 4. Do the cases of section 3 and record them:
 
    ```bash
-   python3 -I scripts/acceptance-evidence.py record --dir "$E" --platform windows-11 --test full-disk --commit "$C" --observed PASS --notes notes.txt
+   python3 -I scripts/acceptance-evidence.py record --dir "$E" --platform windows-11 --test full-disk --commit "$C" \
+     --packages "$P" --candidate candidate.json --observed PASS --notes notes.txt
    ```
 
    Server cases also need `--image sha256:<manifest digest>`.

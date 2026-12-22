@@ -69,7 +69,7 @@ Linux and Windows platforms must be tested in `vm` or `physical`. Cross-compilat
 The evidence directory contains:
 
 ```
-<platform>.json            canonical JSON (sorted keys, no spaces), schema patchplan-home-acceptance-evidence-v2
+<platform>.json            canonical JSON (sorted keys, no spaces), schema patchplan-home-acceptance-evidence-v3
 <platform>.json.sig        base64 Ed25519 signature over exact bytes, made with the acceptance key
 logs/<platform>/<test>.log raw log for each test case
 attestations/<file>        attestation bundle for CI evidence
@@ -79,14 +79,14 @@ image/config-verification.json  config and local pull verification receipt (not 
 scan/<file>.json           server-image: Trivy report (JSON) for exact approved image
 ```
 
-Old schema `patchplan-home-acceptance-evidence-v1` is explicitly rejected with a message requiring re-recording; never silently accepted.
+The older schemas v1 and v2 are rejected with a message that requires new tests; never silently accepted.
 
 Document fields:
 
 | Field | Contents |
 |---|---|
 | `synthetic` | Must be false. Synthetic fixtures (`scripts/acceptance_fixture.py`) use true and are always rejected. |
-| `release` | serverVersion, agentVersion, guardVersion, apiVersion, full gitCommit, releaseIndexSha256 (SHA-256 of RELEASE-INDEX.json), dockerfileSha256 (SHA-256 of Dockerfile in gitCommit). |
+| `release` | serverVersion, agentVersion, guardVersion, apiVersion, full gitCommit, releaseIndexSha256 (SHA-256 of RELEASE-INDEX.json), dockerfileSha256 (SHA-256 of Dockerfile in gitCommit), candidateManifestDigest (manifest digest of the tested candidate image). |
 | `source` | kind (ci/manual), id, url, operator, attestation |
 | `environment` | builder and tools (tools and versions) |
 | `platform` | id, os, osVersion (must match requirement), arch, kind |
@@ -95,7 +95,18 @@ Document fields:
 | `artifacts` | name and sha256 of tested artifacts, matching index hashes and covering platform package and launcher |
 | `tests` | Per case: id, result, log, logSha256, startedAt, finishedAt. Each mandatory case exactly once with PASS. FAIL, BLOCKED, SKIPPED and NOT_APPLICABLE rejected; unknown and duplicate IDs rejected. |
 
-Each log must contain `COMMIT <40 hex>`, `TEST <id>` and `RESULT PASS`, matching logSha256. Server-image logs must additionally contain `IMAGE <manifest or index digest>` for the exact approved image. Logs from previous or different builds are therefore rejected.
+Each log must contain `COMMIT <40 hex>`, `TEST <id>` and `RESULT PASS`, matching logSha256. A native log must also **start** with the exact header of the tested set, written by the tools and never by the test:
+
+```
+COMMIT <commit>
+PLATFORM <platform>
+TEST <case>
+RELEASE-INDEX <SHA-256 of RELEASE-INDEX.json>
+CANDIDATE <manifest digest>
+ARTIFACT <SHA-256> <name>        one line for each package and launcher of the platform
+```
+
+The gate computes these lines from the approved release and compares them. Observations of different sets can therefore not be combined, and an old observation cannot be assembled for a new set. `LAB_REUSE` is refused in every formal run, and the lab compares the installed files and the server's index with the set under test. Server-image logs must additionally contain `IMAGE <manifest or index digest>` for the exact approved image. Logs from previous or different builds are therefore rejected.
 
 ### 4.3 Trust model
 
@@ -142,7 +153,11 @@ Owner procedure: use the protected [production candidate workflow](PRODUCTION-RE
 
 Include `image/config-verification.json` (found automatically by `assemble`). The publication repeats the registry and pull checks even when the build metadata names a config digest.
 
-### 4.5 Synthetic fixtures
+### 4.5 A published package version never changes
+
+`release/published-packages.json` lists every published package with version, target and SHA-256. The full gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
+
+### 4.6 Synthetic fixtures
 
 `scripts/acceptance_fixture.py` generates evidence solely for regression tests, including synthetic build metadata, OCI manifest/index and Trivy report for server-image. Positive CLI tests use a disposable repository with committed, pinned fixture Dockerfile. Documents are created in a temporary directory and signed with a disposable key. They carry synthetic: true, operator SYNTHETIC FIXTURE, and each log begins SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN. None of this is committed; the gate rejects synthetic: true.
 

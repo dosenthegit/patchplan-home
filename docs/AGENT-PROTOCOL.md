@@ -38,7 +38,7 @@ A job is offered as `{id, reservation, action, packages, excluded, deadline}` wi
 5. journal `executing`, then the operation
 6. journal `result`, then report until the server confirms
 
-An interruption before step 4 ends as `CLAIM_ABANDONED`: nothing was executed. After step 5 a recorded result is reported; without one the outcome is `unknown` and the host holds itself (`OUTCOME_UNKNOWN`). Nothing is run twice. A restart is requested at most once and is verified by a new boot identity.
+An interruption before step 4 ends as `CLAIM_ABANDONED`: nothing was executed. After step 5 a recorded result is reported; without one the outcome is `unknown` and the host holds itself (`OUTCOME_UNKNOWN`). Nothing is run twice. A restart is requested at most once and is verified by a new boot identity. Without one after ten minutes the job is `unknown` with `RESTART_NOT_OBSERVED`. The restart may still come, so the host holds itself: no job and no local upgrade, repair or removal until it has started again or a local administrator releases the hold.
 
 ### Report
 

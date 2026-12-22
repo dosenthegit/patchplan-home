@@ -53,6 +53,8 @@ Copy the first four values from `scanDecision.unresolved` and the next two from 
 4. Assemble one document per platform (`scripts/acceptance-evidence.py assemble`), review the logs, sign offline with the acceptance key.
 5. Run the full gate locally: [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md).
 
+Every tool in this step needs the signed package set and the candidate metadata (`--packages`, `--candidate`). An observation carries their digests, so it cannot be used for another set, also not one with the same version number.
+
 For a later release, [RISK-BASED-RELEASE.md](RISK-BASED-RELEASE.md) tells which platforms can reuse evidence.
 
 If the scan is older than seven days at publication, scan the same digest again, renew possible waivers, and record and sign the server-image document again. Do not rebuild.
@@ -60,5 +62,7 @@ If the scan is older than seven days at publication, scan the same digest again,
 ## 5. Publish
 
 Upload the evidence directory as artifact `patchplan-release-evidence` in the private repository. Run **Production release** with the CI run ID, the candidate index digest and the artifact ID, and approve the environment. The workflow repeats the full gate and the CVE rule, checks the registry bytes and attestation, refuses an existing version, copies the approved digest without rebuilding and publishes the signed packages.
+
+The job summary ends with one entry for `release/published-packages.json`. Commit it at once: the gate and the workflow then refuse the same package version with other contents, also under another product version. The workflow compares with the published GitHub releases as well, so a forgotten entry is noticed.
 
 Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by digest. If publication stops half-way, keep everything and investigate: never overwrite a version.

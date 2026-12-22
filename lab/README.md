@@ -15,7 +15,10 @@ server/         upgrade.py: the server upgraded to a controlled newer release
 ## Safety
 
 - Machine names and the lab name must start with `pph-lab-`.
-- Proxmox: before every operation the VM must have exactly that name, the tag `pph-lab`, no template flag, and only the configured lab bridge.
+- `vm.uuid` is the machine UUID. The hypervisor must report it before every operation, and the guest behind the SSH address must report the same one, together with the marker, before the first command after every start. The machine that is reset is therefore the machine that is tested.
+- Proxmox: also exactly that name, the tag `pph-lab`, no template flag, no passed-through device and only the configured lab bridge, for the VM and for the snapshot. A locked VM is refused; the lock is never skipped.
+- SSH accepts only the host key in `known_hosts` of that platform; arguments in `ssh` cannot relax this.
+- `must_not_reach` lists addresses of your own network that answer, for example a router and the hypervisor. A guest that reaches one of them, or cannot reach the lab server, is refused.
 - The guest must carry the lab name in `/etc/patchplan-lab` or `C:\ProgramData\patchplan-lab.txt`. `prepare` writes it and refuses a machine with an installed agent.
 - Lab keys are created outside the repository and must differ from the committed trust roots. Production packages are tested as they are; only the newer lab release needs a local `trust add-local` on the disposable guest.
 
@@ -25,10 +28,11 @@ server/         upgrade.py: the server upgraded to a controlled newer release
 2. **Network:** a bridge without uplink to your own network. Guests need the controller and their distribution mirrors (a proxy or NAT that blocks private ranges).
 3. **Certificate:** a lab CA and a certificate for the lab server name.
 4. **Guests:** install each platform from its official image, as `pph-lab-<platform>`. Leave updates pending: at least three packages and one kernel, or two Windows updates. Add the lab CA and server address, run `prepare`, shut down, take the snapshot `clean`.
+   Put the guest's SSH host key in its own `known_hosts` file (`ssh-keyscan` from the controller, compared with the key on the console), and its UUID in `vm.uuid` (Proxmox: `smbios1` in `qm config`, libvirt: `virsh domuuid`, QEMU: `-uuid`).
    Proxmox: `qm set <id> --tags pph-lab --net0 virtio,bridge=vmbr99`, `qm snapshot <id> clean`.
 5. **Server:** the candidate image with an empty volume, port reachable only from the controller.
 6. **Releases:** `python3 -I lab/releases.py --work /lab/releases`.
-7. **Configuration:** copy `lab.example.json` outside the repository and fill it in.
+7. **Configuration:** copy `lab.example.json` outside the repository and fill it in. `server_image` is a command that prints the image reference with digest that the lab server runs; formal runs compare it with the candidate.
 
 ## Run
 

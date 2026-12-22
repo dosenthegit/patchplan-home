@@ -127,7 +127,7 @@ python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" -
 **Release acceptance** additionally requires:
 
 - Digest-pinned base images in the repository's own committed `Dockerfile` (another Dockerfile or an uncommitted change is not accepted).
-- Signed native and build evidence with PASS for every mandatory test case on every mandatory platform (`release/acceptance-requirements.json`, evidence schema v2).
+- Signed native and build evidence with PASS for every mandatory test case on every mandatory platform (`release/acceptance-requirements.json`, evidence schema v3).
 - Binding the server image to the commit, Dockerfile, build configuration, provenance, OCI manifest and index, image ID and CVE scan. The gate approves only the manifest digest it prints, never a tag.
 - A clean checkout of the exact commit covered by the evidence.
 

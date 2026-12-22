@@ -13,7 +13,7 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 
 | Message | Meaning and action |
 |---|---|
-| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed. Keep the volume and use a new one. |
+| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
 | `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or the copy from before its migration. |
 | `PPH_DATABASE_UNREADABLE` | Damaged file. Nothing was changed. Restore a snapshot. |
 
@@ -31,7 +31,7 @@ sudo patchplan-home-maint upgrade --download        # or --zip <file>
 
 Only a newer release that is signed with a locally trusted key is installed, and only while no job runs. Rights, token, Guard identity, trust store, replay history and journal are kept. On Windows both channels share one Guard and are upgraded together.
 
-The order of an upgrade is: verify the package, take the locks, copy every file that will change with its SHA-256, write the marker, replace, verify the new installation, keep the previous release for rollback, remove the marker. If the previous release could not be kept, the upgrade still counts but the tool says `PPH_ROLLBACK_UNAVAILABLE`.
+The order of an upgrade is: verify the package, take the locks, copy every file that will change with its SHA-256, write the marker, replace, verify the new installation, keep the previous release for rollback, remove the marker. If the previous release could not be kept, the upgrade still counts but the tool says `PPH_ROLLBACK_UNAVAILABLE`. If the power fails just before the previous release is put in its final place, `status` says so and `repair` finishes that step; the copy is not lost.
 
 ### After a power loss or crash
 
@@ -51,6 +51,7 @@ If the tool itself is damaged, run setup from a verified package with `--resume`
 | Code | Cause | What to do on the host |
 |---|---|---|
 | `OUTCOME_UNKNOWN` | An operation may have run but left no verifiable result | Check the packages (`dpkg --audit`, `dnf check`, `zypper verify`, `apk fix --simulate`, Windows Update history). Repair if needed, then release. |
+| `RESTART_NOT_OBSERVED` | A requested restart did not come within ten minutes and may still come | Restart the host; the hold then ends by itself. Or release it: the tool first cancels a restart that is still waiting. |
 | `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` | Damaged state file | Keep the quarantined file, check as above, then release. |
 | `UPGRADE_INCOMPLETE` | Interrupted upgrade | Repair as above. |
 
