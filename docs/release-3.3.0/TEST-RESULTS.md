@@ -6,10 +6,10 @@ Only tests that were really run are PASS. A test that was run in part is NOT RUN
 
 | Area | Status |
 |---|---|
-| Regression on Linux: Go (4 modules), Node (136 tests), Python (18 suites), static checks | PASS |
+| Regression on Linux: Go (4 modules), Node (137 tests), Python (19 suites), static checks | PASS |
 | PowerShell suites that can run on Linux with PowerShell 7 (7 of 16) | PASS |
 | PowerShell suites on Windows, 5.1 and 7 | NOT RUN |
-| Native cases on a real Ubuntu 24.04 VM | 6 PASS, 17 NOT RUN |
+| Native cases on a real Ubuntu 24.04 VM | 21 PASS, 2 NOT RUN |
 | Native cases on the other 10 machines | NOT RUN |
 | Server upgraded to a controlled newer release (Node processes, not images) | PASS |
 | Release gate against manipulated evidence, 15 scenarios with fixtures | PASS |
@@ -27,35 +27,43 @@ PowerShell 7 on Linux: local profile, restart worker, command policy, uninstall 
 
 ## Ubuntu 24.04 in QEMU
 
-Commit `8e803f58e69f26b1637ce901ec5c77c3cb5a9a8d`. No agent, package or server file changed after that commit. Every case started from a clean snapshot. Emulated processor, therefore slow.
+Commit `4faf8c70ad71f2f2aeff28d6b3cffa03c3148fdd`. No agent, package or server file changed after that commit. Every case started from a clean snapshot. Emulated processor, therefore slow.
 
 | Case | Status | Time | Note |
 |---|---|---|---|
-| `install-clean` | NOT RUN |  |  |
-| `inventory` | NOT RUN |  |  |
-| `local-policy` | PASS | 425 s |  |
-| `patch-selected` | PASS | 315 s |  |
-| `patch-bulk` | NOT RUN |  |  |
-| `kernel-update` | NOT RUN | 576 s | Only in part: installed, "Restart required" reported without a distribution hook; this VM gets its kernel from the hypervisor and cannot start the new one |
-| `reboot` | NOT RUN |  |  |
-| `long-running-install` | NOT RUN |  |  |
-| `interrupted-job` | PASS | 585 s |  |
-| `agent-crash` | PASS | 567 s |  |
-| `power-loss` | PASS | 423 s | unknown with a hold, released only after repair |
-| `claim-abandoned` | NOT RUN |  |  |
-| `outcome-unknown` | PASS | 401 s |  |
-| `offline-repair` | NOT RUN |  |  |
-| `online-uninstall` | NOT RUN |  |  |
-| `offline-uninstall` | NOT RUN |  |  |
-| `signed-upgrade` | NOT RUN |  |  |
-| `rollback` | NOT RUN |  |  |
-| `revoked-token` | NOT RUN |  |  |
-| `tampered-package` | NOT RUN |  |  |
-| `compromised-server` | NOT RUN |  |  |
-| `full-disk` | NOT RUN |  |  |
-| `upgrade-interrupted` | NOT RUN |  |  |
+| `install-clean` | PASS | 148 s |  |
+| `inventory` | NOT RUN | 188 s | Only in part: the lists of updates are identical; the lab server has no Trivy database |
+| `local-policy` | PASS | 601 s |  |
+| `patch-selected` | PASS | 254 s | changed set equals the one that apt resolves itself |
+| `patch-bulk` | PASS | 1148 s | all 128 due updates have the offered version, the excluded package was kept |
+| `kernel-update` | NOT RUN | 756 s | Only in part: installed, "Restart required" reported without a distribution hook; this VM gets its kernel from the hypervisor and cannot start the new one |
+| `reboot` | PASS | 577 s | inventory after the boot equals the local list; maintenance refused while the restart was pending |
+| `long-running-install` | PASS | 5899 s | a real transaction of 90 minutes; the agent came and went, one result |
+| `interrupted-job` | PASS | 559 s |  |
+| `agent-crash` | PASS | 566 s |  |
+| `power-loss` | PASS | 426 s | unknown with a hold; nothing changed in three more cycles; released only after repair |
+| `claim-abandoned` | PASS | 198 s |  |
+| `outcome-unknown` | PASS | 511 s |  |
+| `offline-repair` | PASS | 234 s |  |
+| `online-uninstall` | PASS | 434 s |  |
+| `offline-uninstall` | PASS | 678 s |  |
+| `signed-upgrade` | PASS | 532 s |  |
+| `rollback` | PASS | 336 s |  |
+| `revoked-token` | PASS | 186 s |  |
+| `tampered-package` | PASS | 288 s | five bad packages and two bad downloads; every file compared; the good package accepted afterwards |
+| `compromised-server` | PASS | 284 s |  |
+| `full-disk` | PASS | 1183 s |  |
+| `upgrade-interrupted` | PASS | 841 s | power cut in the open transaction, one repair command each time, rights and token unchanged |
 
-An earlier round of the same cases found two product faults (executor asked Guard for a removed mode; journal read during its replacement). Both are described in `IMPLEMENTATION-REPORT.md`. The table is the complete round after the corrections.
+Two earlier rounds found product faults (executor asked Guard for a removed mode; journal read during its replacement; an unclear message for a damaged package). They are described in `IMPLEMENTATION-REPORT.md`. The table is the round after the corrections. Three cases failed once because of the lab, not the product. Each cause was found and corrected, and the case was then run again from the clean snapshot:
+
+- `reboot`: the lab counted Guard's lock file as an authorization.
+- `offline-repair`: QEMU did not start, most likely because the machine that had just been killed still held its port. The driver now waits for that.
+- `online-uninstall`: the agent's own timer had installed the queued update 42 seconds before the removal, so nothing was left to cancel. The case now stops the timer first and requires that the server cancels the waiting job.
+
+Files under `lab/` changed after the commit above for the last two.
+
+One more observation outside the matrix, with the same packages: a requested restart was cancelled on the host. Maintenance stayed refused after four minutes and after ten; the server showed `unknown` with `RESTART_NOT_OBSERVED`; the hold was released locally and maintenance worked again. PASS.
 
 ## Not run, and what that means
 
