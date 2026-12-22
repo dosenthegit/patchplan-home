@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -48,6 +49,23 @@ def read(path, limit=8192):
         data = f.read(limit + 1)
     require(0 < len(data) <= limit, 'Invalid protected file size')
     return data
+
+
+def lock_state(handle, wait=180):
+    """Take the agent state lock. A scheduled cycle holds it briefly: wait for it, never interrupt it."""
+    deadline = time.monotonic() + wait
+    waiting = False
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            require(time.monotonic() < deadline, 'The agent is still running a cycle or a package operation. '
+                    'Never kill it; run the same command again when it is idle.')
+        if not waiting:
+            print('Waiting for the running agent cycle to finish.', flush=True)
+            waiting = True
+        time.sleep(0.5)
 
 
 def runtime_version():
@@ -237,7 +255,7 @@ def main():
     protected(RUNTIME)
     with os.fdopen(os.open(STATE/'lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'r+b') as lock:
         protected(STATE/'lock', private=True)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_state(lock)
         pending=recovery_phase(STATE)
         require(not pending or args.resume, 'Resolve pending maintenance before policy changes')
         config = json.loads(read(CONFIG/'runner.json', 65536))

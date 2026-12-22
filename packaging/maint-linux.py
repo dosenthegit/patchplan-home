@@ -189,6 +189,23 @@ def activate(cfg):
             subprocess.run(['rc-service', 'patchplan-home-agent-go', 'start'], env=ENV, cwd='/', timeout=60, check=True)
 
 
+@contextlib.contextmanager
+def paused_scheduler(cfg):
+    """No new agent cycle starts during a repair; a running one finishes first (state lock).
+
+    OpenRC runs one process, which is never stopped while it may hold a package operation. The
+    schedule is restored if the repair stops; activate() starts it after a completed repair."""
+    timer = 'patchplan-home-agent-go.timer'
+    systemctl = lambda *args: subprocess.run(['systemctl', *args], env=ENV, cwd='/', timeout=60, capture_output=True).returncode == 0
+    paused = cfg['init'] == 'systemd' and systemctl('is-active', '--quiet', timer) and systemctl('stop', timer)
+    try:
+        yield
+    except BaseException:
+        if paused:
+            systemctl('start', timer)
+        raise
+
+
 # --- commands --------------------------------------------------------------------------------
 def cmd_status(_):
     if os.path.lexists(STATE / 'upgrade.json'):
@@ -217,16 +234,17 @@ def cmd_repair(_):
     """Offline: re-verify installed files and policy, then reactivate. Never downloads."""
     with deployment_lock() as lock_fd:
         cfg = init_system()
-        if os.path.lexists(STATE / 'upgrade.json'):
-            # H-11: an upgrade was interrupted. Restore its flushed backup before anything else.
-            with contextlib.ExitStack() as stack:
-                copy = private_copy_unverified(stack)
-                require(py(copy / 'upgrade-linux.py', '--recover', lock_fd=lock_fd) == 0, 'The interrupted upgrade could not be rolled back; see the message above.')
-        manifest = installed()
-        verify_bundle(manifest)
-        require(py(MAINT / 'configure-guard-linux.py', '--resume', lock_fd=lock_fd) == 0,
-                'Repair stopped at local verification. Credentials, policy, journal and hold were left unchanged.')
-        activate(cfg)
+        with paused_scheduler(cfg):
+            if os.path.lexists(STATE / 'upgrade.json'):
+                # H-11: an upgrade was interrupted. Restore its flushed backup before anything else.
+                with contextlib.ExitStack() as stack:
+                    copy = private_copy_unverified(stack)
+                    require(py(copy / 'upgrade-linux.py', '--recover', lock_fd=lock_fd) == 0, 'The interrupted upgrade could not be rolled back; see the message above.')
+            manifest = installed()
+            verify_bundle(manifest)
+            require(py(MAINT / 'configure-guard-linux.py', '--resume', lock_fd=lock_fd) == 0,
+                    'Repair stopped at local verification. Credentials, policy, journal and hold were left unchanged.')
+            activate(cfg)
         print('Home repair completed offline. Verify the next contact in Patchplan.')
 
 

@@ -8,7 +8,9 @@
   3. Files are replaced atomically and verified (manifest, runtime and Guard hashes, Guard check).
   4. On success the marker is removed and the backup becomes the single locally verified
      previous release. On an error the backup is restored at once. After a crash or power loss
-     the marker remains and `patchplan-home-maint repair` restores the backup (--recover).
+     the marker remains and `patchplan-home-maint repair` restores the backup (--recover). A host
+     whose first migration was interrupted may not have that command yet: setup.sh --upgrade and
+     --resume of a verified package run the same recovery first.
   Rollback (--rollback) restores the previous release only if every backed-up file still has
   its recorded hash and the previous manifest is the one that was locally approved.
 """
@@ -35,6 +37,7 @@ WORK=Path('/var/lib/patchplan-home-maint')
 PREVIOUS=WORK/'previous'
 MAINT=Path('/usr/local/lib/patchplan-home-maint')
 SBIN=Path('/usr/local/sbin/patchplan-home-maint')
+TEMP='.patchplan-new-'
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def version(s):return tuple(int(x) for x in s.split('.'))
@@ -45,7 +48,7 @@ def fsync_dir(path):
     try:os.fsync(fd)
     finally:os.close(fd)
 def atomic(path,data,mode):
-    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=path.parent,prefix=TEMP,delete=False) as f:
         temp=Path(f.name)
         try:
             os.fchmod(f.fileno(),mode)
@@ -53,6 +56,23 @@ def atomic(path,data,mode):
             os.replace(temp,path)
             fsync_dir(path.parent)
         finally:temp.unlink(missing_ok=True)
+# Kept here, not imported: during an interrupted upgrade or rollback the installed copy of
+# configure-guard-linux.py may belong to the other release.
+def lock_state(handle, wait=180):
+    """Take the agent state lock. A scheduled cycle holds it briefly: wait for it, never interrupt it."""
+    deadline = time.monotonic() + wait
+    waiting = False
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            require(time.monotonic() < deadline, 'The agent is still running a cycle or a package operation. '
+                    'Never kill it; run the same command again when it is idle.')
+        if not waiting:
+            print('Waiting for the running agent cycle to finish.', flush=True)
+            waiting = True
+        time.sleep(0.5)
 def private_dir(path):
     if not os.path.lexists(path):path.mkdir(mode=0o700)
     protected(path,directory=True,private=True)
@@ -110,7 +130,20 @@ def default_mode(path):
     return 0o600
 
 # --- transactional apply -------------------------------------------------------------------------
-def write_backup(changes,meta):
+def remove_temporary(paths):
+    for parent in {p.parent for p in paths}|{S}:
+        for item in parent.glob(TEMP+'*') if os.path.lexists(parent) else ():
+            if stat.S_ISREG(item.lstat().st_mode):item.unlink()
+
+def remove_leftovers(paths):
+    """Called under both locks without an open transaction: temporary files and backups of a
+    transaction that a power loss ended before its marker was written or after it was removed."""
+    remove_temporary(paths)
+    for item in WORK.glob('upgrade-*') if os.path.lexists(WORK) else ():
+        protected(item,directory=True,private=True)
+        shutil.rmtree(item)
+
+def write_backup(changes,meta,created=()):
     """Copy every path that will change (or record that it did not exist) and flush it."""
     private_dir(WORK)
     backup=WORK/('upgrade-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+os.urandom(4).hex())
@@ -126,7 +159,7 @@ def write_backup(changes,meta):
             records.append(dict(path=str(path),existed=True,sha256=sha(data),mode=stat.S_IMODE(path.stat().st_mode),blob=blob.name))
         else:
             records.append(dict(path=str(path),existed=False))
-    doc=dict(schema=1,created=int(time.time()*1000),files=records,**meta)
+    doc=dict(schema=1,created=int(time.time()*1000),createdDirs=[str(d) for d in created],files=records,**meta)
     fd=os.open(backup/'backup.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'wb') as f:f.write(json.dumps(doc,sort_keys=True).encode());f.flush();os.fsync(f.fileno())
     fsync_dir(backup);fsync_dir(WORK)
@@ -159,9 +192,10 @@ def restore_files(restore,created_dirs=()):
 
 def apply_changes(replacement,meta,verify,systemd):
     """replacement: {path: (bytes or None for delete, mode)}. Crash-safe via backup + marker."""
-    require(not os.path.lexists(MARKER),'An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
-    backup=write_backup(list(replacement),meta)
+    require(not os.path.lexists(MARKER),'An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
+    remove_leftovers(replacement)
     created=[d for d in {p.parent for p in replacement} if not os.path.lexists(d)]
+    backup=write_backup(list(replacement),meta,created)
     atomic(MARKER,json.dumps(dict(schema=1,phase='replacing',backup=str(backup),started=int(time.time()*1000),**meta),sort_keys=True).encode(),0o600)
     try:
         for d in sorted(created,key=lambda p:len(str(p))):d.mkdir(mode=0o755,parents=True)
@@ -196,11 +230,21 @@ def recover_interrupted(systemd):
     require(marker.get('schema')==1 and marker.get('phase')=='replacing','Unknown upgrade marker; local review required')
     backup=Path(marker['backup'])
     require(backup.parent==WORK and backup.name.startswith('upgrade-'),'Unexpected upgrade backup location')
-    _,restore=load_backup(backup)
-    restore_files(restore)
+    if not os.path.lexists(backup):
+        # Earlier 3.3.0 candidates moved the backup of an already verified release before they
+        # removed the marker. Finish only if the complete installed release verifies as the new one.
+        cfg,raw,_,pin=installed_state()
+        require(pin==marker.get('to',{}).get('pin'),'The upgrade backup is missing and the installed release is not the new one; local review required')
+        policy_state(cfg,raw,pin)
+        MARKER.unlink();fsync_dir(S)
+        print('PPH_UPGRADE: the installed release',marker['to'].get('version'),'is complete and verified; the open transaction was closed.')
+        return True
+    doc,restore=load_backup(backup)
+    remove_temporary(restore)  # first, so that a directory the upgrade created can be removed again
+    restore_files(restore,[Path(d) for d in doc.get('createdDirs',[])])
     if systemd:run('systemctl','daemon-reload')
     MARKER.unlink();fsync_dir(S)
-    shutil.rmtree(backup)
+    remove_leftovers(restore)
     print('PPH_UPGRADE: interrupted upgrade from',marker.get('from',{}).get('version'),'to',marker.get('to',{}).get('version'),'rolled back to the backed-up release.')
     return True
 
@@ -213,9 +257,13 @@ def with_paused_agent(cfg,body):
     try:
         if systemd:
             run('systemctl','stop','patchplan-home-agent-go.timer');paused=True
-            require(subprocess.check_output(['systemctl','show','patchplan-home-agent-go.service','--property=ActiveState','--value'],text=True,timeout=60).strip() in ('inactive','failed'),'Agent is active; retry when idle')
+            idle=lambda:subprocess.check_output(['systemctl','show','patchplan-home-agent-go.service','--property=ActiveState','--value'],text=True,timeout=60).strip() in ('inactive','failed')
+            for _ in range(180):
+                if idle():break
+                time.sleep(1)
+            require(idle(),'Agent is active; retry when idle')
         with os.fdopen(os.open(S/'lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as lock:
-            protected(S/'lock',private=True);fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            protected(S/'lock',private=True);lock_state(lock)
             G['recovery_phase'](S)
             if not systemd and was_active:
                 run('rc-service','patchplan-home-agent-go','stop');paused=True
@@ -290,7 +338,7 @@ def rollback():
 def recover():
     cfg=json.loads(read(C/'runner.json',65536))
     with os.fdopen(os.open(S/'lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as lock:
-        protected(S/'lock',private=True);fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        protected(S/'lock',private=True);lock_state(lock)
         recover_interrupted(cfg['init']=='systemd')
 
 def main():
@@ -301,7 +349,7 @@ def main():
     if arg==['--rollback']:return rollback()
     require(not arg,'Usage: upgrade-linux.py [--recover|--rollback]')
     if os.path.lexists(MARKER):
-        raise ValueError('An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
+        raise ValueError('An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
     upgrade()
 
 if __name__=='__main__':

@@ -27,8 +27,12 @@ verify_package() { python3 -I "$package_dir/trust-linux.py" verify-package "$pac
 trust_bootstrap() {
  if [[ -n ${PATCHPLAN_HOME_TRUST_KEY:-} ]]; then python3 -I "$package_dir/trust-linux.py" bootstrap --key "$PATCHPLAN_HOME_TRUST_KEY"; fi
 }
+# An interrupted upgrade can leave the approval of either release in place, so the version order is
+# checked after its recovery below. The signature and every file are verified here in any case.
+upgrade_marker=/var/lib/patchplan-home-agent/upgrade.json
+interrupted() { [[ -e $upgrade_marker || -L $upgrade_marker ]]; }
 case "${1:-}" in
- --upgrade) verify_package upgrade;;
+ --upgrade) if interrupted; then verify_package inspect; else verify_package upgrade; fi;;
  https://*) verify_package install;;
  *) verify_package inspect;;
 esac
@@ -61,6 +65,11 @@ finish_setup() {
  echo 'Home setup completed. Verify the first contact in Patchplan.'
 }
 
+recover_interrupted() {
+ # Works on a host whose first migration to 3.3.0 was interrupted before patchplan-home-maint existed.
+ if interrupted; then python3 -I "$package_dir/upgrade-linux.py" --recover; fi
+}
+
 if [[ $# == 3 && ( $1 == --recover || $1 == --clean ) ]]; then
  read -r -p "Confirm local operation and profile ($1 $3): " confirmation
  [[ $confirmation == "$1 $3" ]] || exit 1
@@ -82,12 +91,14 @@ if [[ $# == 1 && $1 == --uninstall ]]; then
 fi
 if [[ $# == 1 && $1 == --upgrade ]]; then
  trust_bootstrap
+ if interrupted; then recover_interrupted; verify_package upgrade; fi
  python3 -I "$package_dir/upgrade-linux.py"
  finish_setup
  exit
 fi
 if [[ $# == 1 && $1 == --resume ]]; then
  # Uses only the installed, approved manifest and existing local policy.
+ recover_interrupted
  finish_setup
  exit
 fi

@@ -35,6 +35,7 @@ exec(compile(base64.b64decode('@@RELEASE_VERIFY_B64@@'), 'release_verify.py', 'e
 CONFIG = Path('/etc/patchplan-home-agent/runner.json')
 APPROVAL = Path('/etc/patchplan-home-agent/approval.json')
 MAINT = Path('/usr/local/sbin/patchplan-home-maint')
+UPGRADE_MARKER = Path('/var/lib/patchplan-home-agent/upgrade.json')
 LIMIT = 64 * 1024 * 1024
 
 
@@ -151,6 +152,13 @@ def legacy_host(server, target):
     approve_key('approve the migration' if choice == '1' else 'approve this package')
     if choice == '1' and input(f'Type UPGRADE to approve release {VERSION}: ') != 'UPGRADE':
         return
+    # After an interrupted migration the approval may already name the new release. The package is
+    # verified completely; its setup restores the backup first and then checks the version order.
+    interrupted = os.path.lexists(UPGRADE_MARKER)
+    if interrupted:
+        if choice != '1':
+            raise ValueError('An earlier migration was interrupted. Choose 1 to restore it and migrate, then remove the agent locally.')
+        print('An earlier migration was interrupted. Setup first restores the recorded backup, then migrates.')
     operation, stdin = '--upgrade', None
     if choice == '2':
         removal = input('Type REMOVE to uninstall or FULL to also retire active pins: ')
@@ -159,7 +167,8 @@ def legacy_host(server, target):
         operation, stdin = ('--full-remove', 'FULL\n') if removal == 'FULL' else ('--uninstall', None)
     with tempfile.TemporaryDirectory(prefix='patchplan-home-', dir='/root') as tmp:
         directory = stage(download(server, target, token), Path(tmp), target,
-                          'upgrade' if choice == '1' else 'inspect', installed if choice == '1' else None)
+                          'upgrade' if choice == '1' and not interrupted else 'inspect',
+                          installed if choice == '1' and not interrupted else None)
         run_setup(directory, [operation], stdin)
 
 

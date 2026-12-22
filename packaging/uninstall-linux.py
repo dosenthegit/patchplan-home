@@ -57,7 +57,16 @@ def lock_file(stack, path):
     protected(path.parent, directory=True)
     handle = stack.enter_context(os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b'))
     protected(path)
-    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # A scheduled agent cycle holds the lock briefly: wait for it, never interrupt it.
+    deadline = time.monotonic() + 180
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            require(time.monotonic() < deadline, 'The agent is still running a cycle or a package operation. '
+                    'Never kill it; run the same command again when it is idle.')
+            time.sleep(0.5)
 
 
 def runtime_version(binary):
@@ -78,7 +87,7 @@ def journal_gate():
     result and active-job marker. A local mutation hold stays in place and also binds a later
     reinstallation until it is released locally.
     """
-    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
+    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
     require(not exists(S/'go-migration.pending'), 'Pending migration journal: local review required before removal')
     pending = S/'pending.json'
     if not exists(pending):
@@ -155,7 +164,7 @@ def report_uninstalled(credentials):
 
 
 def uninstall(full=False):
-    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair')
+    require(not exists(S/'upgrade.json'), 'An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
     if full:
         # Shared preflight for installed maintenance and independently verified ZIP setup.
         # Neither path may destroy the runtime if an archive conflict is already known.
