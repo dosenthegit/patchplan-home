@@ -365,13 +365,15 @@ def recovery_idle():
     and does not stop the restoration of the program files."""
     if not os.path.lexists(RUNTIME):return
     protected(RUNTIME)
-    try:code=subprocess.run([str(RUNTIME),'--maintenance-check','--lock-held'],capture_output=True,timeout=60,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},cwd='/').returncode
+    try:result=subprocess.run([str(RUNTIME),'--maintenance-check','--lock-held'],capture_output=True,text=True,timeout=60,env={'LC_ALL':'C','PATH':'/usr/sbin:/usr/bin:/sbin:/bin'},cwd='/')
     except OSError:
         # Damaged by the crash. The upgrade began only after this check had passed, and a program that
         # cannot start has started no job and requested no restart since.
         require(os.path.lexists(MARKER),'The installed agent cannot be started; local review required')
         return
-    require(code in (0,5),'A package operation or a requested restart may still be open. Never kill it; run the same command again when it has finished. No changes made.')
+    try:reason=json.loads(result.stdout.strip().splitlines()[-1]).get('reason','unknown')
+    except (ValueError,IndexError,AttributeError):reason='no answer from the agent'
+    require(result.returncode in (0,5),'A package operation or a requested restart may still be open: %s. Never kill it. No changes made.'%reason)
 
 def recover():
     cfg=json.loads(read(C/'runner.json',65536))
