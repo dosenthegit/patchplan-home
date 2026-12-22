@@ -175,7 +175,7 @@ class Lab:
         good = Path(self.c['next_package']); index, sig = good.parent / 'RELEASE-INDEX.json', good.parent / 'RELEASE-INDEX.sig'; path = f'/install/package/{channel}/{good.name}'
         swapped = self.root / 'swapped.zip'; swapped.write_bytes(self.doctored(script, self.TRAP)); doc = json.loads(index.read_bytes())
         next(f for f in doc['files'] if f['name'] == good.name).update(size=swapped.stat().st_size, sha256=hashlib.sha256(swapped.read_bytes()).hexdigest())
-        changed = self.root / 'changed-index.json'; changed.write_text(json.dumps(doc, sort_keys=True, separators=(',', ':')) + '\n')
+        changed = self.root / 'changed-index.json'; changed.write_text(json.dumps(doc, sort_keys=True, separators=(',', ':')))
         files = lambda i, p: {'/install/release-index.json': str(i), '/install/release-index.sig': str(sig), path: str(p)}
         return (('download: package differs from the signed index', files(index, swapped)), ('download: index changed to fit the package', files(changed, swapped)))
 

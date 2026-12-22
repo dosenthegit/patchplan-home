@@ -310,7 +310,7 @@ def patch_bulk(L):
 
 
 def reboot(L):
-    L.install('full'); L.scan(); b = L.boot(); count = lambda: int(L.sh('wc -l < /var/log/pph-lab-boots')); n = count(); jobs = f'ls {GP}/linux | wc -l'; used = int(L.sh(jobs))
+    L.install('full'); L.scan(); b = L.boot(); count = lambda: int(L.sh('wc -l < /var/log/pph-lab-boots')); n = count(); jobs = f"find {GP}/linux -name 'u-*' | wc -l"; used = int(L.sh(jobs))
     L.plan('reboot'); L.cycle(); need(L.result()['state'] == 'running', 'the job stays open while the restart is only requested')
     r = L.maint('--confirm', 'REMOVE', 'uninstall', ok=False); need('requested restart may still happen' in r.stdout + r.stderr, 'local maintenance is refused while the restart may still happen')
     new = L.wait_up(b); booted = (time.time() - float(L.sh('cut -d" " -f1 /proc/uptime'))) * 1000
@@ -319,7 +319,7 @@ def reboot(L):
         s = L.inventory('linux')
         if s['received'] > booted: break
     need(s['received'] > booted and s['updateState'] == 'ok' and not s.get('truncated') and {u['id'] for u in s['updates']} == set(L.pm.updates()), 'complete inventory received after the restart')
-    time.sleep(100); L.cycle(); L.cycle(); need(L.boot() == new and count() == n + 1 and int(L.sh(jobs)) == used + 1, 'the machine booted exactly once, with one Guard authorization')
+    time.sleep(100); L.cycle(); L.cycle(); need(L.boot() == new and count() == n + 1, 'the machine booted exactly once'); need(int(L.sh(jobs)) == used + 1, 'one Guard authorization used')
     need(not L.exists(f'{AG}/pending.json') and 'No local mutation hold' in L.hold(), 'journal closed, no hold')
 
 

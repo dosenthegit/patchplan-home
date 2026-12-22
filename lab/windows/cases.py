@@ -52,7 +52,7 @@ class Windows(Lab):
     def exists(self, path): return self.ps(f"Test-Path -LiteralPath '{path}'") == 'True'
     def hold(self): return self.maint('HoldStatus', ok=False).stdout
     def journal(self): return self.ps(f"if (Test-Path '{A}\\pending-go.json') {{Get-Content -Raw '{A}\\pending-go.json'}}")
-    def authorizations(self): return int(self.ps(f"@(Get-ChildItem '{G}\\{CH}').Count"))
+    def authorizations(self): return int(self.ps(f"@(Get-ChildItem '{G}\\{CH}\\u-*').Count"))
     def scan(self): return self.inventory(CH, rescan=True)
     def forget(self): (self.state / 'profile').unlink(missing_ok=True)
 

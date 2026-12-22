@@ -342,6 +342,14 @@ def extract_zip(archive, staging):
     lying entries. Nothing is executed; verify_release_dir decides what the files are worth.
     """
     import zipfile
+    import zlib
+    try:
+        return _extract(zipfile, archive, staging)
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
+        raise ReleaseError('The package is damaged or incomplete: ' + str(exc)[:120]) from None
+
+
+def _extract(zipfile, archive, staging):
     os.mkdir(staging, 0o700)
     _private_dir(staging)
     with zipfile.ZipFile(archive) as z:

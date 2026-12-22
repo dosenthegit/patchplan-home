@@ -186,6 +186,10 @@ def staged_attacks(work, tool):
         return path
     files = [(n, (good / n).read_bytes(), 0o100600) for n in sorted(os.listdir(good))]
     out = V['extract_zip'](zipped(files, 'ok'), str(work / 'x-ok'))
+    whole = Path(zipped(files, 'whole')).read_bytes(); flipped = bytearray(whole); flipped[len(whole) // 3] ^= 1
+    for name, data in (('flipped', bytes(flipped)), ('truncated', whole[:len(whole) // 2]), ('empty', b'')):
+        (work / name).write_bytes(data)
+        raises(lambda: V['extract_zip'](str(work / name), str(work / ('x-' + name))), 'damaged or incomplete')
     assert run(out)['version'] == '3.2.0'
     for name, entries in (('trav', [('../evil', b'x', 0o100600)]), ('abs', [('/etc/x', b'x', 0o100600)]),
                           ('link', files + [('lnk', b'/etc/shadow', 0o120777)]), ('dir', [('d/', b'', 0o040755)]),
