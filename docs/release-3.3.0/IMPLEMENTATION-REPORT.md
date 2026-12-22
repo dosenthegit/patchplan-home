@@ -35,6 +35,7 @@ Base: commit `94c2e77284646c32b69aedf47295cd9c1f20cbd8` (K38, unchanged and stil
 | Three different CVE rules | A signed waiver could be valid in the gate and refused when publishing; a zlib finding passed without its waiver being read | One rule |
 | Alpine always reported "restart required" after a job; minimal Debian and Ubuntu never did | Wrong status | A kernel image placed after the last boot decides |
 | `.dockerignore` still admitted `drizzle/` and not `database/` (introduced in this work) | The image build would have failed | Corrected; a test compares every `COPY` source with the build context |
+| The Linux executor still asked Guard for the modes `patch` and `bulk` after they were replaced by `status` (introduced in this work) | Every Linux package job was refused (`GUARD_DENIED`). Unit tests and chroot passed; the real VM found it | Corrected; a test compares the modes that callers use with those that Guard has, and another finds PowerShell calls to missing functions |
 | The demo enrolled sample agents with version 3.1.7 (broken by the new minimum in this work) | Every demo page failed | Corrected; `scripts/demo.test.mjs` |
 
 ## F4 in detail
