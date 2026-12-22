@@ -1,6 +1,6 @@
 # Security policy
 
-Patchplan Home 3.2.3 is the current official baseline. The 3.3.0 RC5/K37.4 source is a development candidate, not an approved production release. The Synology lab and future Legacy edition are not production releases. This statement does not promise a support term or response time for any version.
+Patchplan Home 3.3.0 is a release candidate, not an approved production release. Supported versions after its release: the latest 3.3.x. Earlier generations get no fixes.
 
 ## Report a vulnerability
 

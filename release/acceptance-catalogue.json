@@ -201,7 +201,7 @@
     },
     "windows": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "More than 12 hours of real MSI activity needs a prepared installer and a person to judge it."
     }
    }
@@ -322,7 +322,7 @@
     },
     "windows": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Needs a controllable long Windows installation; the logic is unit-tested in agents/windows/go/job."
     }
    }
@@ -564,7 +564,7 @@
     },
     "windows": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Filling the Windows system disk safely needs a prepared volume layout."
     }
    }
@@ -675,7 +675,7 @@
    "automation": {
     "windows": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Needs applications chosen for the lab image and locally accepted WinGet terms."
     }
    }
@@ -781,7 +781,7 @@
    "automation": {
     "server": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Needs the owner's kind of proxy in the lab."
     }
    }
@@ -799,7 +799,7 @@
    "automation": {
     "server": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Needs the network layout of the deployment."
     }
    }
@@ -817,7 +817,7 @@
    "automation": {
     "server": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Restore on the deployed volume; the logic is covered by scripts/operations-health.test.mjs and scripts/schedule-claim.test.mjs."
     }
    }
@@ -851,7 +851,7 @@
    "automation": {
     "server": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Visual check; the timing logic is covered by scripts/auto-refresh.test.mjs."
     }
    }
@@ -868,7 +868,7 @@
    "automation": {
     "server": {
      "coverage": "manual",
-     "implementation": "docs/release-3.3.0/REMAINING-MANUAL-ACTIONS.md",
+     "implementation": "ACCEPTANCE-TEST-PLAN.md",
      "missing": "Real browsers and a real mail server."
     }
    }

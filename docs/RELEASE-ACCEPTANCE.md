@@ -1,8 +1,6 @@
-# Patchplan Home – release acceptance and evidence (K-01, K-03, K-06, K-12, K-13)
+# Release acceptance and evidence
 
-K38: see [risk-based release acceptance](RISK-BASED-RELEASE.md) for the conditional reuse of original signed native documents and automated candidate observations. The complete catalogue remains mandatory for the first baseline.
-
-Applies only to Patchplan Home Edition. This document describes what `scripts/release-gate.py` requires before approving a release and how evidence is produced and verified. **3.3.0 is still NOT RELEASE-APPROVED.** K37 pins the Dockerfile and adds a protected GitHub production workflow. Actual production signing, digest-bound build/scan and signed native evidence remain outstanding. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md). The full gate below remains mandatory and unchanged.
+What `scripts/release-gate.py` requires before it approves a release, and how evidence is made and verified. The way through a release: [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md).
 
 ## 1. Two gate levels
 
@@ -13,7 +11,7 @@ Applies only to Patchplan Home Edition. This document describes what `scripts/re
 
 Every full-scope argument is mandatory. Missing items cause rejection; the gate cannot approve without evidence.
 
-## 2. Complete release set (K-06)
+## 2. Complete release set
 
 `packaging/release-contents.json` (schema `patchplan-home-release-contents-v1`) is the sole definition of a complete Home release:
 
@@ -34,25 +32,16 @@ The definition is copied verbatim to Guard (`guard/release-contents.json`, embed
 
 Installed verifiers require the minimum set instead of the exact set so that older tools can install later releases adding files. The gate enforces exact contents at release time.
 
-## 3. Base-image digest pinning (K-03)
+## 3. Base-image digest pinning
 
-The gate interprets Dockerfiles as BuildKit does (K-12): arbitrary spaces and tabs, case-insensitive instructions, line continuations interspersed with comments and blank lines, JSON-form COPY/ADD, parser directives, global and local ARG, FROM --platform=…, named and numbered stages and scratch. Syntax it cannot interpret safely is rejected: unknown flags, heredocs, escape characters other than backslash, unreadable JSON form, unreadable --mount and annotations, unknown instructions and unfinished continuations. Every external image must be pinned by full digest (`name[:tag]@sha256:<64 lowercase hex characters>`). This applies to:
+The gate reads the small part of the Dockerfile language that this repository uses and refuses everything else. It does not try to understand what it does not know.
 
-- `FROM`;
-- `COPY --from` and `ADD --from`;
-- `RUN --mount=…from=`;
-- parser directive `# syntax=`.
+- Allowed instructions: `FROM`, `RUN`, `COPY`, `ARG`, `ENV`, `WORKDIR`, `USER`, `EXPOSE`, `HEALTHCHECK`, `CMD`. Uppercase, one instruction per logical line, `\` as the only continuation.
+- `FROM` is `scratch`, an earlier named stage, or `image:tag@sha256:<64 hex>`. The only variable is `packages-${PATCHPLAN_PACKAGES}`, whose two values are both checked.
+- `COPY --from` names an earlier stage. No other option except `--chown`.
+- Refused: `ADD`, `ONBUILD`, `SHELL`, options on `RUN`, parser directives, heredocs, other variables in references.
 
-The gate rejects:
-
-- References to stages not previously defined, including numbered stages.
-- `RUN --network` other than default/none and `RUN --security` other than sandbox.
-- Unresolvable variables.
-- Build arguments in image references without an allowlist (`# release-gate: arg NAME=a|b`) or with an allowed value resulting in an unpinned image.
-- `ADD` from a URL.
-- `ONBUILD`.
-
-`PATCHPLAN_PACKAGES` is the only allowed variable (values build and prebuilt). The build-args stage additionally refuses all other values.
+What BuildKit really resolved is checked separately against the build provenance (section 4.4).
 
 To update a base image:
 
@@ -61,9 +50,9 @@ To update a base image:
 3. Build twice and check reproducibility (`scripts/reproducible-build.test.py`).
 4. Include resolved digests in server-image evidence (`build.baseImages`). The gate requires exact agreement with Dockerfile and the digests actually resolved by BuildKit according to build provenance (section 4.4).
 
-Never invent a digest. The 3.3.0 development environment lacks registry access, so base images remain unpinned (BLOCKED).
+Never invent a digest.
 
-## 4. Evidence (K-01)
+## 4. Evidence
 
 ### 4.1 Requirements
 
@@ -71,7 +60,7 @@ Never invent a digest. The 3.3.0 development environment lacks registry access, 
 
 - Debian 12 and 13, Ubuntu 24.04 (amd64 and arm64), Rocky Linux, Fedora, Alpine Linux and openSUSE Leap.
 - Windows 11, Windows Server 2022 and 2025.
-- `server-image`, covering Docker build, CVE scan, reproducible build, Linux and Windows CI, Synology proxy, direct backend denial, backup/restore during jobs and browser testing.
+- `server-image`: supply chain, server and GUI. The cases are listed in [ACCEPTANCE-MATRIX.md](../ACCEPTANCE-MATRIX.md).
 
 Linux and Windows platforms must be tested in `vm` or `physical`. Cross-compilation, mocks, chroot and containers are not native. Arm64 is required because a linux-arm64 package is distributed.
 
@@ -86,7 +75,7 @@ logs/<platform>/<test>.log raw log for each test case
 attestations/<file>        attestation bundle for CI evidence
 build/<file>.json          server-image: buildx --metadata-file with BuildKit provenance
 image/<file>.json          server-image: OCI manifest and, if pushed, OCI index (raw bytes)
-image/config-verification.json  K37.3: config and local pull verification receipt (not raw config)
+image/config-verification.json  config and local pull verification receipt (not raw config)
 scan/<file>.json           server-image: Trivy report (JSON) for exact approved image
 ```
 
@@ -131,7 +120,7 @@ Document must be canonical: sorted keys, no spaces, no trailing newline. Otherwi
 
 If the acceptance key is compromised, generate a new key, publish the new key ID and re-sign all evidence. Old signatures are rejected because only the key specified by --evidence-pubkey is trusted.
 
-### 4.4 Binding commit → Dockerfile → build → image → scan (K-13)
+### 4.4 Binding commit → Dockerfile → build → image → scan
 
 The gate approves a server image only when the entire chain appears in one signed document and matches the commit.
 
@@ -144,16 +133,14 @@ The gate approves a server image only when the entire chain appears in one signe
 | Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (OCI config digest, not necessarily Docker local .Id) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); a present containerimage.config.digest must exactly equal imageId. If absent, only a verified OCI index with matching output descriptor, linked BuildKit attestation descriptors and the signed config verification receipt is accepted (K37.3). Present invalid/mismatched values fail. |
 | Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
 | Config verification | Production candidates include image.configVerification, the SHA-256 file reference to image/config-verification.json. The receipt binds commit, immutable reference, index, manifest, actual raw registry config digest/size, platform and verified local identity. Production promotion independently repeats the registry config and local pull checks. No raw registry config is needed in evidence. |
-| Image → scan | scan.target is the exact repository and @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = config digest, exact scan target in Metadata.RepoDigests. CreatedAt within evidence period. Every CRITICAL finding requires a written exception in scan.exceptions with exactly `id`, `package`, `installedVersion`, `reason` (at least 20 characters), `approver`, `approvedAt` and `expiresAt` (RFC 3339 UTC, at most 30 days apart). It covers that CVE in that package version only. Expired, general and unapproved exceptions, and exceptions for nonexistent findings, are rejected. Pass them to `assemble` with `--scan-exceptions <file>.json`. |
+| Image → scan | scan.target is the exact repository and @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = config digest, exact scan target in Metadata.RepoDigests. CreatedAt within evidence period. The CVE rule and the ten fields of a waiver: [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md). |
 | Build → tests | Every server-image log contains IMAGE &lt;digest&gt; for approved image. |
 
 Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
 
 Owner procedure: use the protected [production candidate workflow](PRODUCTION-RELEASE.md). Do not build or push a production candidate to a public tag manually. The workflow supplies the signed package directory from outside the clean checkout via `--build-context release-input=<runner-local signed package directory>` and records its signed index SHA-256 in the build. The Dockerfile verifies the signatures and index hash; the actual pulled candidate's index is checked again. The acceptance assembler derives the expected context binding and index build argument from the actual signed package set. The gate rejects additional inputs or a mismatched release index; the separate production workflow independently verifies the same candidate and signed evidence before promotion.
 
-For production use the protected [K37.4 candidate workflow](PRODUCTION-RELEASE.md) and its unchanged evidence files, rather than a manual build. Include `image/config-verification.json` (auto-detected by `assemble`, or explicitly `--image-config-verification image/config-verification.json`). The missing metadata config digest path requires the receipt. Production promotion requires it even when the metadata config digest is present. With containerd image storage, Docker may report a manifest or index digest as its local ID; `imageId` is always the OCI config digest. K37.3 hashes config bytes retrieved with Skopeo and validates the actual pulled manifest reference; only the config or exact selected manifest is accepted as local `.Id`, never the index. The receipt is independently rechecked at promotion, not treated as an unsigned approval. A Trivy report exported by the production workflow excludes only `Metadata.ImageConfig` to avoid exposing environment/history; all results and other fields remain intact.
-
-Limitation: K37.2 real diagnostics established the missing-field shape; K37.3 regression tests reconstruct it with synthetic bytes and exercise the full offline gate. K37.3 actual registry/config fetch and runtime smoke passed, but provenance and CRITICAL scan review blocked the candidate. K37.4 must be tested on a new CI and production candidate run. The gate fails closed for any unexpected structure; do not remove checks.
+Include `image/config-verification.json` (found automatically by `assemble`). The publication repeats the registry and pull checks even when the build metadata names a config digest.
 
 ### 4.5 Synthetic fixtures
 

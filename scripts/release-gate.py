@@ -17,11 +17,8 @@ Checks (release scope runs all of them; signing scope runs 1-3):
      name, has the index version and component versions of package.json, and contains exactly
      the required files of its platform.
   3. Launchers embed the pinned release key.
-  4. Dockerfile (K-03): every external image (FROM, COPY --from, RUN --mount from=, # syntax=)
-     is pinned by a full sha256 digest; stage references must name an earlier stage; variables
-     must resolve, and a build argument used in an image reference must carry a
-     "# release-gate: arg NAME=a|b" allowlist whose every value resolves to a stage or a
-     pinned image.
+  4. Dockerfile: only the syntax this repository uses; every external image is pinned by a full
+     sha256 digest and every stage reference names an earlier stage. Anything else is refused.
   5. Acceptance evidence (K-01, K-13): one signed document per required platform of
      release/acceptance-requirements.json, see verify_evidence() and docs/RELEASE-ACCEPTANCE.md.
      Schema v2 binds the server image to the chain commit -> Dockerfile -> build configuration

@@ -1,6 +1,6 @@
-# Patchplan Home 3.3.0 – security model
+# Security model
 
-Applies only to Patchplan Home Edition. This document describes what Home protects against, what local Guard actually guarantees (N-07) and commands agents execute per package manager (H-12).
+What Home protects against, what the local Guard guarantees, and which commands agents run.
 
 ## Threat model and protection boundary
 
@@ -11,7 +11,7 @@ Applies only to Patchplan Home Edition. This document describes what Home protec
 | Local root / SYSTEM | Outside protection boundary | Local root can modify or remove Guard, policy and trust store. Home does not protect against local administrators. |
 | Release builder private key | Exists only with release builder | Must never reside in repository, server image or agent package. Server distributes releases but does not establish trust. |
 
-## Local Guard: guarantees (N-07)
+## Local Guard: guarantees
 
 Guard (`patchplan-guard`) is a locally installed program. It has no network access, runs no commands and uses no paths or keys selected by the server. The agent consults Guard before each job; only `admitted` (0) allows execution.
 
@@ -34,7 +34,7 @@ Guard checks the following in order:
 - **Local root.** Local root/SYSTEM can change Guard, outside the model.
 - **Inventory.** Agent inventory and reports rely on agent token and are not independent proof. Server-side release of an ambiguous job therefore requires explicit administrator attestation of local host inspection.
 
-## Commands per package manager (H-12)
+## Commands per package manager
 
 Agents only execute the listed commands. Linux checks each command against an allowlist (`authorizedCommand` in `agents/go/main.go`) before startup; Runner.ps1 does the same for WinGet (`Invoke-WinGet`). Commands run without a shell and with `LC_ALL=C`. Package operations run in a separate transient systemd unit (`systemd-run`); Linux sets `DEBIAN_FRONTEND=noninteractive`. Once a transaction starts it is not interrupted by a time limit.
 
@@ -59,10 +59,18 @@ Properties applying to all managers:
 | Channel | Mechanism | Arguments |
 |---|---|---|
 | Windows Update | Windows Update Agent (COM: `Microsoft.Update.Session`) in SYSTEM context, no command-line arguments | Search for uninstalled software updates. KB exclusions compared uppercase. Reboot only via separate `reboot` job with `allowReboot`. |
-| WinGet (user) | `winget.exe` in user's session | `upgrade --silent --disable-interactivity --id <id> --exact` per package, or `--all` without exclusions. With exclusions, expand `--all` into installed IDs not excluded. Inventory uses `export --output <file> --include-versions --disable-interactivity`. |
-| WinGet (system) | Administrator must locally accept agreements (`acceptWinget`) | Same arguments as user variant |
+| WinGet | `winget.exe` as SYSTEM. An administrator must accept the agreements locally (`acceptWinget`). | `upgrade --silent --disable-interactivity --id <id> --exact` per package. Without exclusions `--all`; with exclusions one command per installed ID that is not excluded. Inventory uses `export --output <file> --include-versions --disable-interactivity`. |
 
-A Windows channel scheduled task has no execution limit (K-04): `ExecutionTimeLimit` PT0S and `MultipleInstances IgnoreNew`, so a second instance never starts while one runs. Older 12-hour tasks are normalized during install, upgrade, resume and repair without changing enabled state and never while running. Nothing in Home stops or kills a running task. Upgrade, repair, rollback and uninstall are refused while `executor.lock` is held or MSI activity persists. Deadlines can only prevent mutation startup.
+A Windows channel scheduled task has no execution limit: `ExecutionTimeLimit` PT0S and `MultipleInstances IgnoreNew`, so a second instance never starts while one runs. Nothing in Home stops or kills a running task. Upgrade, repair, rollback and uninstall are refused while `executor.lock` is held or MSI activity persists. Deadlines can only prevent mutation startup.
+
+## Exposure and deployment conditions
+
+- The administrator login is a password with limits per source and in total, without a second factor. It must not be reachable from the internet (README, *What the login protects*).
+- Whoever controls the server or an administrator session can order everything that hosts have allowed locally: with Full, all updates and restarts. Choose Managed or Inventory only where that is too much.
+- In `loopback-proxy` and `isolated-http` mode the path between proxy and container is not encrypted. Use end-to-end TLS when the proxy is on another machine.
+- A client address in the log is only as good as the proxy configuration.
+- Only one local maintenance operation runs at a time (Linux: agent and deployment locks; Windows: the `PatchplanHomeDeployment` mutex and the channel locks). Installation, restart, upgrade and removal therefore cannot overlap.
+- Restart detection sees new kernels and the hints of the distribution. A host without such hints does not report that, for example, an updated C library wants a restart.
 
 ## Release trust
 

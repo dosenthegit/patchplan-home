@@ -1,59 +1,33 @@
-# Patchplan Home 3.3.0 – compatibility (H-09)
+# Versions and compatibility
 
-Applies only to Patchplan Home Edition.
+Applies to Patchplan Home Edition 3.3.0, the first release of the supported generation.
 
-## Versions in this release
+## What each version means
 
-| Component | Version | Location |
-|---|---|---|
-| Server (container) | 3.3.0 | `package.json` `version` |
-| Agent packages (release) | 3.2.3 | `package.json` `agentVersion`, `release.json` |
-| Linux agent (Go) | 3.2.0 | `components.linux` and binary (`--version`) |
-| Windows agent (Runner.ps1 + Go engine) | 3.2.0 | `components.windows` |
-| Local Guard | 3.2.0 | `components.guard`, `patchplan-guard version`. `build.py` checks `guard/main.go` matches |
-| Agent API | 1 | `components.api`, sent by agent as `agentApi` |
-| Release schema | `patchplan-home-release-v2` | `release.json`, verified by launcher, `setup.sh`/`Setup.ps1`, maint and Guard |
-| Trust store schema | `patchplan-home-trust-v1` | `/etc/patchplan-home-release-trust/release-keys.json` and `C:\Program Files\Patchplan Home Release Trust\release-keys.json` |
-| Job journal | schema 2 (`mutationStarted`, `executorLaunched`) | Agent state directories. Schema 1 is read and migrated. |
-| Release contents | `patchplan-home-release-contents-v1` | `packaging/release-contents.json`. Installed verifiers require minimum contents, permitting additions in future releases; the gate requires exact contents. |
-| Acceptance evidence | `patchplan-home-acceptance-evidence-v2` (requirements `patchplan-home-acceptance-requirements-v2`); v1 explicitly rejected and must be recorded again (K-13) | `release/acceptance-requirements.json`, `docs/RELEASE-ACCEPTANCE.md` |
-| Windows task | no execution limit (PT0S), IgnoreNew | Pre-3.3.0 tasks normalized during upgrade and repair. |
+| Identity | Source | Changes when | Rule |
+|---|---|---|---|
+| Product and server version | `package.json` `version`, image tag, GUI | every release | Never reused. A server-only release raises only this number. |
+| Package (agent release) version | `package.json` `agentVersion`, `release.json`, `RELEASE-INDEX.json` | any byte in an agent package changes | One number is one set of bytes: an agent installs only a strictly newer number, and the release gate and the publication refuse an existing one. |
+| Linux agent, Windows agent, Guard | `package.json` `components`, reported by the programs | that program changes | Bound to the source by `packaging/build.py`. Agent and Guard are always installed together from one signed package. |
+| Agent protocol | `components.api` (1) | an incompatible message change | Another number is refused with 426. |
+| Database schema | `PRAGMA user_version` (1), identity `PRAGMA application_id` | a migration is added in `database.mjs` | Older supported schema: verified copy, then migration. Newer or unknown: refused, unchanged. |
+| Release identity | commit + SHA-256 of `RELEASE-INDEX.json` + image manifest digest | every build of a candidate | What the evidence is signed for and what is published. Tags are never an identity. |
 
-The RC5 package version increments independently because the signed deployment and maintenance tool bytes changed to correct full removal. The actual runtime and Guard component versions remain 3.2.0.
+All numbers are 3.3.0 in this release, on purpose: the first release of a generation starts with one number. Later they move independently. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
 
-## Server 3.3.0 with agents
+## Supported combinations
 
-| Agent version | Status | Behaviour |
-|---|---|---|
-| 3.2.0 (this release) | **Supported, minimum version for maintenance jobs** | All 3.3.0 protections apply: local holds, journal schema 2, no killing package operations, delivery classes, local release verification, offline maintenance. |
-| 2.2.0–3.1.x (including 3.1.9/3.1.10 from 3.2.3) | **Inventory only until the host is upgraded** | Server accepts polling, inventory and reports (API 1). It offers no maintenance jobs (patch/reboot); claims are rejected with 403. Agent status displays *Update required* and *Inventory only*. Older agents lack 3.3.0 protections (H-10, H-04, H-07, N-03, N-13 and N-14) and must not bypass them. Jobs already active during server upgrade may still report. Upgrade via the verifying launcher; scheduled jobs resume with existing enrollment. Minimum maintenance agent version is `minimumMutatingAgent` in `schedule.mjs`. |
-| 2.0.158–2.1.x | Migration only | Server returns 403 for claim, Trivy data and removal. Local upgrade required. |
-| Older than 2.0.158 or unknown version | Blocked | 426 `Agent 2.0.158 or later required`. |
-| `agentApi` other than 1 | Blocked | 426 `Unsupported agent API`. |
-
-The server can never remotely upgrade an agent. `agent-update`, `agent-check`, `go-stage` and runner download return 410. Upgrades are local: via launcher (3.2.3 hosts) or `patchplan-home-maint upgrade` / `Maint-Windows.ps1 -Operation Upgrade` (hosts with 3.3.0 tools).
-
-## Agent with local Guard
-
-| Combination | Status | Comment |
-|---|---|---|
-| Agent 3.2.0 + Guard 3.2.0 | **Supported** | Always installed and upgraded together from the same signed release. |
-| Agent 3.2.0 + Guard 3.1.x | Unsupported | Can only occur after interrupted upgrade. Agent reports `GUARD_VERSION_UNKNOWN`; `patchplan-home-maint repair` (or `Maint-Windows -Operation Repair`) restores a consistent release. Guard 3.1.x lacks `release-verify`, `rotation-verify` and persistent replay boundary. |
-| Agent 3.1.x + Guard 3.2.0 | Unsupported | Does not arise during normal installation. |
-
-Local maintenance never passes unknown flags to runtimes older than 3.2.0. `--maintenance-check` is used only with agents reporting 3.2.0 or later; the launcher legacy path handles older hosts.
-
-## Server 3.2.3 with agents 3.2.0
-
-Unsupported and untested. Upgrade the server first, then hosts. Between steps hosts receive inventory only, no maintenance jobs. If the server is rolled back to 3.2.3, agents 3.2.0 retain local holds. However, the old server does not understand `localHold`, `deliveryDiagnostic` or `lateReport`, and its unsigned packages are refused by verifying tools.
-
-## Database and configuration
-
-- 3.3.0 schema changes are additive only: `schedule_result.late_report` and `schedule_runner.local_hold`. Created automatically on startup. Existing data, profiles and schedules retained.
-- A 3.2.3 server ignores new columns. Safe server rollback nevertheless restores the pre-upgrade backup (see MIGRATION-ROLLBACK).
-- New mandatory configuration: `PATCHPLAN_BACKEND_TRANSPORT` (`tls`, `loopback-proxy` or `isolated-http`; Compose defaults to `loopback-proxy`) and, for `isolated-http`, `PATCHPLAN_TRUSTED_PROXIES`. Without a valid choice or TLS certificate, the server refuses startup. No silent plaintext fallback.
-- Restore requires explicit `--tokens=revoke|keep`. `keep` retains only tokens still valid in the current database and is rejected if the database is unavailable.
+| Combination | Behaviour |
+|---|---|
+| Server 3.3.x with agent 3.3.0 or later, protocol 1 | Supported. A newer agent than the server's own packages is accepted. |
+| Agent before 3.3.0 | Refused with 426. It keeps running nothing: no jobs, no inventory. Remove it locally and enroll the host again. |
+| Package 3.3.x on a host with an installation from before 3.3.0 | Refused, nothing is changed. A verified local removal is offered. |
+| Rollback on a host | One step, to the previous signed release of this generation that was installed there. |
+| Database from before 3.3.0 | Refused, not one byte is changed. Start with an empty volume and keep the old one. |
+| Older 3.3 server on a database that a newer one migrated | Refused, unchanged. Use the copy `before-schema-N-….sqlite` or a snapshot. |
 
 ## Platforms
 
-Agent packages are built for `linux-amd64`, `linux-arm64` and `windows-amd64`. apt, dnf/dnf5, zypper and apk are supported (see SECURITY-MODEL.md). Native verification on individual distributions and Windows was not conducted in the 3.3.0 development environment (see TEST-MATRIX).
+Agent packages exist for `linux-amd64`, `linux-arm64` and `windows-amd64`. The supported systems are the platforms in `release/acceptance-requirements.json`: Debian 12 and 13, Ubuntu 24.04 (amd64, arm64), Rocky Linux 9/10, Fedora, Alpine, openSUSE Leap 15/16, Windows 11, Windows Server 2022 and 2025. A platform counts as verified only when the release has signed evidence for it.
+
+The server image is `linux/amd64` on Alpine 3.25 with Node.js 26.15.1 or a later 26.x.

@@ -140,7 +140,7 @@
    "id": "native-tests-shared",
    "paths": [
     "lab/.+",
-    "scripts/(native-acceptance|acceptance-evidence)\\.py"
+    "scripts/(native-acceptance|acceptance-evidence|acceptance-catalogue)\\.py"
    ],
    "families": [
     "linux",

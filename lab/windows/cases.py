@@ -89,7 +89,7 @@ class Windows(Lab):
         self.upstream('stub', poll={'json': {'inventoryDue': False, 'job': job}}, claim={'json': {'accepted': True}}, report={'json': {'ok': True}})
 
     def denied(self, what, code, **k):
-        self.offer(**k); self.cycle(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
+        self.offer(**k); self.meet(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
         need(r and r[-1]['state'] == 'action' and r[-1].get('code') == code, f'{what}: refused locally with {code} ({r and r[-1].get("code")})')
 
 
@@ -165,8 +165,8 @@ def power_loss(L):
 
 
 def claim_abandoned(L):
-    L.install('managed'); L.offer(packages=['KB5000001']); plan = json.loads((L.root / 'stub.json').read_text()); L.upstream('stub', **dict(plan, claim={'hangup': True})); L.cycle(); need('"claiming"' in L.journal(), 'journal is in phase claiming')
-    L.upstream('stub', poll={'json': {'inventoryDue': False, 'job': None}}, report={'json': {'ok': True}}); L.cycle(); r = [x['body'] for x in L.stub_log() if x['kind'] == 'report']; need(r and r[-1]['code'] == 'CLAIM_ABANDONED', 'reported CLAIM_ABANDONED'); need(L.journal() == '', 'journal closed'); L.upstream('real')
+    L.install('managed'); L.offer(packages=['KB5000001']); plan = json.loads((L.root / 'stub.json').read_text()); L.upstream('stub', **dict(plan, claim={'hangup': True})); L.meet(); need('"claiming"' in L.journal(), 'journal is in phase claiming')
+    L.upstream('stub', poll={'json': {'inventoryDue': False, 'job': None}}, report={'json': {'ok': True}}); L.meet(); r = [x['body'] for x in L.stub_log() if x['kind'] == 'report']; need(r and r[-1]['code'] == 'CLAIM_ABANDONED', 'reported CLAIM_ABANDONED'); need(L.journal() == '', 'journal closed'); L.upstream('real')
 
 
 def offline_repair(L):
@@ -220,7 +220,7 @@ def tampered_package(L):
 def compromised_server(L):
     L.install('managed'); files = f"Get-FileHash '{G}\\{CH}.json','{A}\\runner.json','C:\\Program Files\\Patchplan Home Release Trust\\release-keys.json' | % Hash"; pol = L.ps(files); have = L.updates(True)
     for label, k in (('option injection', dict(packages=['--force'])), ('command text', dict(packages=['KB1;calc'])), ('unknown action', dict(action='shell')), ('expired deadline', dict(packages=['KB5000001'], deadline=1)), ('bulk without right', {})):
-        L.offer(**k); L.cycle(); need(not [x for x in L.stub_log() if x['kind'] == 'report' and x['body']['state'] not in ('action', 'failed')], label + ': nothing executed')
+        L.offer(**k); L.meet(); need(not [x for x in L.stub_log() if x['kind'] == 'report' and x['body']['state'] not in ('action', 'failed')], label + ': nothing executed')
     rel = Path(L.c['foreign_release']); L.upstream('stub', files={'/install/release-index.json': str(rel / 'RELEASE-INDEX.json'), '/install/release-index.sig': str(rel / 'RELEASE-INDEX.sig')})
     need(L.maint('Upgrade', '-Download', '-Confirm UPGRADE', ok=False).returncode != 0, "release signed with the server's own key refused"); need(L.ps(files) == pol and L.updates(True) == have, 'policy, trust store and installed updates unchanged'); L.upstream('real')
 

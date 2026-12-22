@@ -1,0 +1,47 @@
+# Acceptance lab
+
+Runs the native acceptance cases on disposable virtual machines, with any hypervisor. Nothing here creates, clones or deletes a machine, connects to production, signs, or publishes.
+
+```
+lab.py          check, try, run, summary
+driver.py       Proxmox, QEMU, or your own commands: reset to snapshot, start, power cut
+switchboard.py  one HTTPS address for the guests: real server, hostile server or no server
+releases.py     controlled newer and foreign releases, signed with new lab keys
+linux/          prepare.sh for the guest, cases.py (apt, dnf, zypper, apk; systemd and OpenRC)
+windows/        prepare.ps1 for the guest, cases.py (over OpenSSH)
+server/         upgrade.py: the server upgraded to a controlled newer release
+```
+
+## Safety
+
+- Machine names and the lab name must start with `pph-lab-`.
+- Proxmox: before every operation the VM must have exactly that name, the tag `pph-lab`, no template flag, and only the configured lab bridge.
+- The guest must carry the lab name in `/etc/patchplan-lab` or `C:\ProgramData\patchplan-lab.txt`. `prepare` writes it and refuses a machine with an installed agent.
+- Lab keys are created outside the repository and must differ from the committed trust roots. Production packages are tested as they are; only the newer lab release needs a local `trust add-local` on the disposable guest.
+
+## Set up once
+
+1. **Controller:** a Linux machine or VM with Python 3.12, Go 1.27.5, git, OpenSSH client and this commit.
+2. **Network:** a bridge without uplink to your own network. Guests need the controller and their distribution mirrors (a proxy or NAT that blocks private ranges).
+3. **Certificate:** a lab CA and a certificate for the lab server name.
+4. **Guests:** install each platform from its official image, as `pph-lab-<platform>`. Leave updates pending: at least three packages and one kernel, or two Windows updates. Add the lab CA and server address, run `prepare`, shut down, take the snapshot `clean`.
+   Proxmox: `qm set <id> --tags pph-lab --net0 virtio,bridge=vmbr99`, `qm snapshot <id> clean`.
+5. **Server:** the candidate image with an empty volume, port reachable only from the controller.
+6. **Releases:** `python3 -I lab/releases.py --work /lab/releases`.
+7. **Configuration:** copy `lab.example.json` outside the repository and fill it in.
+
+## Run
+
+```bash
+python3 lab/switchboard.py serve --lab /lab/lab.json &
+python3 -I lab/lab.py check --lab /lab/lab.json
+python3 -I lab/lab.py try   --lab /lab/lab.json --platform debian-12 --tests install-clean,reboot    # no evidence
+python3 -I lab/lab.py run   --lab /lab/lab.json --evidence /lab/evidence --candidate /lab/candidate.json
+python3 -I lab/lab.py summary --evidence /lab/evidence
+```
+
+One lab runs one machine at a time, because the switchboard has one role. For speed, start a second controller with its own state directory, port and guests.
+
+A case ends with 0 (whole criterion shown), 1 (failed), 3 (not implemented) or 4 (partial). Only 0 becomes a PASS. `run` stops at the first failure of a platform and keeps the log; move a failed attempt aside before you repeat it.
+
+`slowness` stretches all time limits, for emulated guests. `long_seconds` must be at least 5400 for evidence.

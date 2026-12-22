@@ -83,6 +83,15 @@ class Lab:
 
     def stub_log(self): return [json.loads(x) for x in (self.root / 'stub.log').read_text().splitlines()]
 
+    def meet(self):
+        """Run agent cycles until one has talked to the stub: a cycle that was already running when the
+        network role changed belongs to the earlier server."""
+        for _ in range(6):
+            self.cycle()
+            if self.stub_log(): return
+            time.sleep(5)
+        print('note: the agent did not contact the server')
+
     # --- real server
     def http(self, method, path, body=None, form=False):
         u = urllib.parse.urlsplit(self.c['server']); ch, cp = self.c['real'].rsplit(':', 1)

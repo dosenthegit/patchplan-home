@@ -209,7 +209,7 @@ class Linux(Lab):
         self.upstream('stub', poll={'json': {'inventoryDue': False, 'job': job}}, claim={'json': {'accepted': True}}, report={'json': {'ok': True}})
 
     def denied(self, what, code, **k):
-        self.offer(**k); self.cycle(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
+        self.offer(**k); self.meet(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
         need(r and r[-1]['state'] == 'action' and r[-1].get('code') == code, f'{what}: refused locally with {code} ({r and r[-1].get("code")})')
 
 
@@ -324,8 +324,8 @@ def power_loss(L):
 def claim_abandoned(L):
     L.install('full'); v = L.pm.packages()
     L.offer(packages=['tzdata']); plan = json.loads((L.root / 'stub.json').read_text()); L.upstream('stub', **dict(plan, claim={'hangup': True}))
-    L.cycle(); need('"claiming"' in L.sh(f'cat {AG}/pending.json'), 'journal is in phase claiming after the connection was lost')
-    L.upstream('stub', poll={'json': {'inventoryDue': False, 'job': None}}, report={'json': {'ok': True}}); L.cycle()
+    L.meet(); need('"claiming"' in L.sh(f'cat {AG}/pending.json'), 'journal is in phase claiming after the connection was lost')
+    L.upstream('stub', poll={'json': {'inventoryDue': False, 'job': None}}, report={'json': {'ok': True}}); L.meet()
     r = [x['body'] for x in L.stub_log() if x['kind'] == 'report']; need(r and r[-1]['code'] == 'CLAIM_ABANDONED' and r[-1]['state'] == 'action', 'reported CLAIM_ABANDONED (action)')
     need(L.pm.packages() == v and not L.exists(f'{AG}/pending.json'), 'nothing installed, journal closed'); L.upstream('real')
 
@@ -337,7 +337,7 @@ def outcome_unknown(L):
     L.wait_result('unknown'); need('OUTCOME_UNKNOWN' in L.hold(), 'lost outcome becomes unknown with a persistent hold')
     # A result file that turns up later is kept for the administrator but never lifts the hold.
     L.cycle(); L.cycle(); need('OUTCOME_UNKNOWN' in L.hold() and L.sh('wc -l < ' + SLOW_RUNS) == '1', 'the hold stays and nothing is run again')
-    L.offer(packages=['tzdata']); L.cycle(); need(not [x for x in L.stub_log() if x['kind'] == 'claim'], 'no new job is claimed while the hold is active'); L.upstream('real')
+    L.offer(packages=['tzdata']); L.meet(); need(not [x for x in L.stub_log() if x['kind'] == 'claim'], 'no new job is claimed while the hold is active'); L.upstream('real')
 
 
 def offline_repair(L):
@@ -434,8 +434,8 @@ def compromised_server(L):
     L.install('managed'); files = f'sha256sum {GP}/linux.json {CONF}/runner.json /etc/patchplan-home-release-trust/release-keys.json'; pol = L.sh(files); pk = L.pm.packages()
     for label, k in (('option injection', dict(packages=['--allow-downgrades'])), ('shell metacharacters', dict(packages=['tzdata;id>/root/pwn'])), ('path as package', dict(packages=['/tmp/x.deb'])),
                      ('unknown action', dict(action='shell')), ('expired deadline', dict(packages=['tzdata'], deadline=1)), ('51 packages', dict(packages=['p%d' % i for i in range(51)])), ('bulk without right', {})):
-        L.offer(**k); L.cycle(); need(not [x for x in L.stub_log() if x['kind'] == 'report' and x['body']['state'] not in ('action', 'failed')], label + ': nothing executed')
-    L.upstream('stub', poll={'json': {'job': None, 'removal': {'id': '@UUID@'}}}); L.cycle(); need(L.exists(f'{BIN}/patchplan-agent'), 'remote removal refused')
+        L.offer(**k); L.meet(); need(not [x for x in L.stub_log() if x['kind'] == 'report' and x['body']['state'] not in ('action', 'failed')], label + ': nothing executed')
+    L.upstream('stub', poll={'json': {'job': None, 'removal': {'id': '@UUID@'}}}); L.meet(); need(L.exists(f'{BIN}/patchplan-agent'), 'remote removal refused')
     rel = Path(L.c['foreign_release']); L.upstream('stub', files={'/install/release-index.json': str(rel / 'RELEASE-INDEX.json'), '/install/release-index.sig': str(rel / 'RELEASE-INDEX.sig')})
     r = L.maint('--confirm', 'UPGRADE', 'upgrade', '--download', ok=False); need(r.returncode != 0 and 'does not trust' in r.stdout + r.stderr, "release signed with the server's own key refused")
     # A manipulated launcher: the administrator compares its hash with the independent release sheet.
