@@ -151,7 +151,7 @@ class Linux(Lab):
         if self.openrc:
             return {'stop': f'rc-service {name} stop', 'kill': "pkill -KILL -f '[p]atchplan-agent --loop'", 'start': f'rc-service {name} start',
                     'disable': f'rc-service {name} stop; rc-update del {name}', 'active': f'rc-service {name} status >/dev/null && echo active'}[op]
-        return {'stop': f'systemctl stop {name}.service', 'kill': f'systemctl kill -s KILL {name}.service', 'start': f'systemctl start --no-block {name}.service',
+        return {'stop': f'systemctl stop {name}.service', 'kill': f'kill -KILL $(systemctl show -p MainPID --value {name}.service)', 'start': f'systemctl start --no-block {name}.service',
                 'disable': f'systemctl disable --now {name}.timer', 'active': f'systemctl is-active {name}.timer'}[op]
 
     def cycle(self):
