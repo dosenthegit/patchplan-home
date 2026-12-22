@@ -56,7 +56,18 @@ class Host:
         u['apply_changes'](restore, meta, lambda: None, False)
 
     def recover(self):
-        self.code()['recover_interrupted'](False)
+        u = self.code()  # as recover() does
+        if (self.root / 'state/upgrade.json').exists():
+            u['recover_interrupted'](False)
+        u['keep_rollback']((self.root / 'etc/manifest.json').read_bytes().split()[0].decode())
+
+    def kept(self):
+        """Version that a rollback would restore, from a complete copy; None if there is none."""
+        try:
+            doc, _ = self.code()['load_backup'](self.root / 'work/previous')
+        except OSError:
+            return None
+        return doc['from']['version'] if doc['operation'] == 'upgrade' and doc['to']['version'] == self.version() else None
 
     def version(self):
         """The one release that is completely installed; fails on any mixture."""
@@ -104,7 +115,7 @@ def powered(step, action):
         os._exit(1)
 
 
-def scenario(prepare, action, before, after):
+def scenario(prepare, action, before, after, kept=None):
     """Interrupt `action` at every step; interrupt the recovery of each at every step as well."""
     points = nested = 0
     outcomes = set()
@@ -137,6 +148,12 @@ def scenario(prepare, action, before, after):
                 host.clean()
                 assert v in (before, after), v
                 outcomes.add(v)
+                # G4: wherever the power went, a finished upgrade can be rolled back, and a restored
+                # release can still go back to the one before it, if there was one.
+                assert host.kept() == kept[v == after], (step, again, v, host.kept())
+                if complete and v == after and kept[1]:
+                    assert powered(0, host.rollback) and host.version() == before
+                    shutil.rmtree(base); shutil.copytree(snapshot, base, symlinks=True); assert powered(0, host.recover) and host.version() == v
                 if complete:  # the installation stays usable
                     assert powered(0, lambda: host.upgrade(v, 'v9')) and host.version() == 'v9'
                     leftovers = [p for p in base.rglob('*') if p.name.startswith(('.patchplan-new-', 'upgrade-'))]
@@ -148,16 +165,16 @@ def scenario(prepare, action, before, after):
 
 
 def main():
-    first = scenario(lambda h: None, lambda h: h.upgrade('v1', 'v2'), 'v1', 'v2')
-    second = scenario(lambda h: h.upgrade('v1', 'v2'), lambda h: h.upgrade('v2', 'v3'), 'v2', 'v3')
+    first = scenario(lambda h: None, lambda h: h.upgrade('v1', 'v2'), 'v1', 'v2', (None, 'v1'))
+    second = scenario(lambda h: h.upgrade('v1', 'v2'), lambda h: h.upgrade('v2', 'v3'), 'v2', 'v3', ('v1', 'v2'))
 
     def two(h):
         h.upgrade('v1', 'v2')
         h.upgrade('v2', 'v3')
-    back = scenario(two, lambda h: h.rollback(), 'v3', 'v2')
+    back = scenario(two, lambda h: h.rollback(), 'v3', 'v2', ('v2', None))
     for name, (points, nested, outcomes) in (('first migration', first), ('upgrade', second), ('rollback', back)):
         assert points > 40 and nested > 150 and len(outcomes) == 2, (name, points, nested, outcomes)
-        print('PASS: %s interrupted at each of %d file operations, recovery interrupted at %d further points: always one complete release' % (name, points, nested))
+        print('PASS: %s interrupted at each of %d file operations, recovery interrupted at %d further points: always one complete release, and its rollback copy' % (name, points, nested))
 
     # A marker without its backup (written by earlier 3.3.0 candidates): closed only when the
     # installed release verifies completely as the new one.

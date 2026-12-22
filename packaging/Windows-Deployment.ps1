@@ -204,4 +204,29 @@ function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]
  Write-Host "PPH_UPGRADE: interrupted $($doc.operation) to $($doc.to) rolled back to $($doc.from)."
  return $true
 }
+# Finishes an archive step that a power loss or an error interrupted: a closed upgrade whose
+# result is the installed release ($Pin) left its complete backup under its working name.
+# That is the previous release. The caller holds the deployment mutex; $Check tests protection.
+function Complete-HomeRollbackCopy([string]$Root,[string]$Pin,[scriptblock]$Check) {
+ if (Test-Path -LiteralPath (Join-Path $Root 'upgrade-transaction.json')) {return $false}
+ $found=$null
+ foreach ($dir in @(Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object {$_.Name -cmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$'} | Sort-Object Name)) {
+  if ($Check) {& $Check $dir.FullName}
+  $json=Join-Path $dir.FullName 'backup.json'
+  if (!(Test-Path -LiteralPath $json)) {continue}
+  try {$doc=[IO.File]::ReadAllText($json) | ConvertFrom-Json} catch {continue}
+  if ($doc.schema -ne 1 -or [string]$doc.operation -cne 'upgrade' -or ([string]$doc.toPin).ToLowerInvariant() -cne $Pin.ToLowerInvariant()) {continue}
+  $whole=$true
+  foreach ($r in @($doc.files)) {
+   if ($r.existed) {$blob=Join-Path $dir.FullName ([string]$r.blob);if (!(Test-Path -LiteralPath $blob) -or (Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash -ne [string]$r.sha256) {$whole=$false}}
+  }
+  if ($whole) {$found=$dir.FullName}
+ }
+ if (!$found) {return $false}
+ $previous=Join-Path $Root 'previous-release'
+ if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
+ [IO.Directory]::Move($found,$previous)
+ Write-Host 'PPH_UPGRADE: the previous release was kept for rollback; an interruption had left that step open.'
+ return $true
+}
 # END HOME RECOVERY

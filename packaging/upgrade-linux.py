@@ -142,6 +142,24 @@ def remove_leftovers(paths):
         protected(item,directory=True,private=True)
         shutil.rmtree(item)
 
+def archive_backup(backup):
+    if os.path.lexists(PREVIOUS):shutil.rmtree(PREVIOUS)
+    os.rename(backup,PREVIOUS);fsync_dir(WORK)
+
+def keep_rollback(pin):
+    """Finish an archive step that a power loss or an error interrupted. A closed transaction whose
+    result is the installed release (pin) left its complete backup under its working name: that is
+    the previous release. Called under both locks without an open transaction."""
+    if os.path.lexists(MARKER) or not os.path.lexists(WORK):return
+    found=[]
+    for item in WORK.glob('upgrade-*'):
+        try:doc,_=load_backup(item)
+        except (OSError,ValueError,KeyError,TypeError):continue  # never completed: an ordinary leftover
+        if doc.get('to',{}).get('pin')==pin and doc.get('operation') in ('upgrade','rollback'):found.append((doc.get('created',0),item))
+    if found:
+        archive_backup(max(found)[1])
+        print('PPH_UPGRADE: the previous release was kept for rollback; an interruption had left that step open.')
+
 def write_backup(changes,meta,created=()):
     """Copy every path that will change (or record that it did not exist) and flush it."""
     private_dir(WORK)
@@ -192,6 +210,7 @@ def restore_files(restore,created_dirs=()):
 def apply_changes(replacement,meta,verify,systemd):
     """replacement: {path: (bytes or None for delete, mode)}. Crash-safe via backup + marker."""
     require(not os.path.lexists(MARKER),'An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
+    keep_rollback(meta['from']['pin'])
     remove_leftovers(replacement)
     created=[d for d in {p.parent for p in replacement} if not os.path.lexists(d)]
     backup=write_backup(list(replacement),meta,created)
@@ -219,11 +238,11 @@ def apply_changes(replacement,meta,verify,systemd):
     MARKER.unlink();fsync_dir(S)
     # The previous release stays available for a locally verified rollback.
     try:
-        if os.path.lexists(PREVIOUS):shutil.rmtree(PREVIOUS)
-        os.rename(backup,PREVIOUS);fsync_dir(WORK)
+        archive_backup(backup)
     except OSError as exc:
-        # The new release is verified and active; say plainly that this host has no rollback copy.
-        print('PPH_ROLLBACK_UNAVAILABLE: the previous release could not be kept for rollback:',exc.strerror,file=sys.stderr)
+        # The new release is verified and active. The backup stays; repair, rollback and the next
+        # upgrade try again, and status shows until then that no copy is ready.
+        print('PPH_ROLLBACK_UNAVAILABLE: the previous release could not be kept for rollback:',exc.strerror+'. Correct the cause and run patchplan-home-maint repair.',file=sys.stderr)
         return False
     return True
 
@@ -304,11 +323,12 @@ def upgrade():
     meta={'from':dict(version=old['version'],pin=oldpin),'to':dict(version=new['version'],pin=newpin),'operation':'upgrade'}
     kept=with_paused_agent(cfg,lambda systemd:apply_changes(replacement,meta,verify,systemd))
     print('Local runtime upgraded. Credentials, policy, identity and replay state retained.',
-          'Previous release kept for rollback.' if kept else 'WARNING: no previous release is kept; rollback is not possible for this upgrade.')
+          'Previous release kept for rollback.' if kept else 'WARNING: no previous release is ready for rollback yet; see the message above.')
 
 def rollback():
     """Restore the locally verified previous release kept by the last upgrade."""
     cfg,raw,current,pin=installed_state()
+    with_paused_agent(cfg,lambda systemd:keep_rollback(pin))
     require(os.path.lexists(PREVIOUS),'No previous release is kept on this host.')
     doc,restore=load_backup(PREVIOUS)
     require(doc.get('operation')=='upgrade' and doc.get('to',{}).get('pin')==pin,'The kept release does not belong to the installed upgrade; rollback refused.')
@@ -343,7 +363,19 @@ def recover():
     cfg=json.loads(read(C/'runner.json',65536))
     with os.fdopen(os.open(S/'lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600),'r+b') as lock:
         protected(S/'lock',private=True);lock_state(lock)
-        recover_interrupted(cfg['init']=='systemd')
+        if os.path.lexists(MARKER):recover_interrupted(cfg['init']=='systemd')
+        keep_rollback(installed_state()[3])
+
+def rollback_state():
+    """One line for status. Reads only."""
+    pin=installed_state()[3]
+    try:
+        doc,_=load_backup(PREVIOUS)
+        if doc.get('operation')=='upgrade' and doc.get('to',{}).get('pin')==pin:
+            print('Rollback: release',doc['from']['version'],'is kept and verified');return
+    except (OSError,ValueError,KeyError,TypeError):pass
+    waiting=any(WORK.glob('upgrade-*')) if os.path.lexists(WORK) else False
+    print('Rollback: PPH_ROLLBACK_UNAVAILABLE - the copy of the previous release is not in place. Run patchplan-home-maint repair.' if waiting else 'Rollback: no previous release is kept on this host')
 
 def main():
     require(os.geteuid()==0,'Root required')
@@ -351,7 +383,8 @@ def main():
     arg=sys.argv[1:]
     if arg==['--recover']:return recover()
     if arg==['--rollback']:return rollback()
-    require(not arg,'Usage: upgrade-linux.py [--recover|--rollback]')
+    if arg==['--rollback-state']:return rollback_state()
+    require(not arg,'Usage: upgrade-linux.py [--recover|--rollback|--rollback-state]')
     if os.path.lexists(MARKER):
         raise ValueError('An interrupted upgrade needs local recovery first: patchplan-home-maint repair (or bash setup.sh --resume from a verified package)')
     upgrade()

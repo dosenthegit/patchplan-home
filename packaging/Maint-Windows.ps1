@@ -80,6 +80,31 @@ function Restore-HomeUpgrade([string]$Root,[string[]]$RuntimeRoots,[scriptblock]
  Write-Host "PPH_UPGRADE: interrupted $($doc.operation) to $($doc.to) rolled back to $($doc.from)."
  return $true
 }
+# Finishes an archive step that a power loss or an error interrupted: a closed upgrade whose
+# result is the installed release ($Pin) left its complete backup under its working name.
+# That is the previous release. The caller holds the deployment mutex; $Check tests protection.
+function Complete-HomeRollbackCopy([string]$Root,[string]$Pin,[scriptblock]$Check) {
+ if (Test-Path -LiteralPath (Join-Path $Root 'upgrade-transaction.json')) {return $false}
+ $found=$null
+ foreach ($dir in @(Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object {$_.Name -cmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$'} | Sort-Object Name)) {
+  if ($Check) {& $Check $dir.FullName}
+  $json=Join-Path $dir.FullName 'backup.json'
+  if (!(Test-Path -LiteralPath $json)) {continue}
+  try {$doc=[IO.File]::ReadAllText($json) | ConvertFrom-Json} catch {continue}
+  if ($doc.schema -ne 1 -or [string]$doc.operation -cne 'upgrade' -or ([string]$doc.toPin).ToLowerInvariant() -cne $Pin.ToLowerInvariant()) {continue}
+  $whole=$true
+  foreach ($r in @($doc.files)) {
+   if ($r.existed) {$blob=Join-Path $dir.FullName ([string]$r.blob);if (!(Test-Path -LiteralPath $blob) -or (Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash -ne [string]$r.sha256) {$whole=$false}}
+  }
+  if ($whole) {$found=$dir.FullName}
+ }
+ if (!$found) {return $false}
+ $previous=Join-Path $Root 'previous-release'
+ if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
+ [IO.Directory]::Move($found,$previous)
+ Write-Host 'PPH_UPGRADE: the previous release was kept for rollback; an interruption had left that step open.'
+ return $true
+}
 # END HOME RECOVERY
 $upgradeMarker=Join-Path $guard 'upgrade-transaction.json'
 if ($Operation -eq 'RecoverUpgrade') {
@@ -177,6 +202,13 @@ function Invoke-Status {
  foreach ($k in @(Get-PatchplanTrustKeys)) {Write-Host "Trusted release key $($k.id) ($($k.source))"}
  $guardVersion=& (Join-Path $guard 'patchplan-guard.exe') version
  Write-Host "Guard: $guardVersion"
+ # Persistent answer to: can this host go back? (read only)
+ $keptFile=Join-Path $guard 'previous-release\backup.json'
+ $kept=if (Test-Path -LiteralPath $keptFile) {[IO.File]::ReadAllText($keptFile) | ConvertFrom-Json} else {$null}
+ $waiting=@(Get-ChildItem -LiteralPath $guard -Directory -Force | Where-Object {$_.Name -cmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$'}).Count
+ if ($kept -and ([string]$kept.toPin).ToLowerInvariant() -ceq (Get-FileHash -LiteralPath $manifestFile).Hash.ToLowerInvariant()) {Write-Host "Rollback: release $($kept.from) is kept"}
+ elseif ($waiting) {Write-Host 'Rollback: PPH_ROLLBACK_UNAVAILABLE - the copy of the previous release is not in place. Run -Operation Repair.'}
+ else {Write-Host 'Rollback: no previous release is kept on this host'}
  if (Test-Path -LiteralPath $runtime) {
   $state=Get-MaintenanceState
   Write-Host ("Channel {0}: maintenance check exit {1} {2}" -f $Channel,$state.code,($state.info | ConvertTo-Json -Compress))
@@ -208,6 +240,7 @@ function Invoke-Repair {
  Assert-NoActiveMutation
  $deployment=Enter-HomeDeployment
  try {
+  [void](Complete-HomeRollbackCopy $guard (Get-FileHash -LiteralPath $manifestFile).Hash {param($p) Assert-Private $p})
   $current=Get-HomeTask $task
   if (!$current) {New-HomeDisabledTask $task $runtime $Channel}
   else {
@@ -410,6 +443,8 @@ function Get-Sha256Hex([byte[]]$Bytes) {
  try {return ([BitConverter]::ToString($h.ComputeHash($Bytes))).Replace('-','').ToLowerInvariant()} finally {$h.Dispose()}
 }
 function Invoke-Rollback {
+ $deployment=Enter-HomeDeployment
+ try {[void](Complete-HomeRollbackCopy $guard (Get-FileHash -LiteralPath $manifestFile).Hash {param($p) Assert-Private $p})} finally {Exit-HomeDeployment $deployment}
  $previous=Join-Path $guard 'previous-release'
  if (!(Test-Path -LiteralPath $previous)) {throw 'No previous release is kept on this host.'}
  Assert-Private $previous

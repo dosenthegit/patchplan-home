@@ -176,6 +176,7 @@ try {
  if (Test-Path -LiteralPath $marker) {throw 'An interrupted upgrade needs local recovery first: Maint-Windows.ps1 -Operation RecoverUpgrade'}
  # Without a marker, a backup directory is a leftover of an operation that ended before the
  # marker was written or after it was removed.
+ [void](Complete-HomeRollbackCopy $base $oldPin {param($p) Assert-Protected $p})
  foreach ($orphan in @(Get-ChildItem -LiteralPath $base -Directory -Force | Where-Object {$_.Name -cmatch '^upgrade-backup-[0-9TZ]+(-[a-f0-9]{8})?$'})) {Assert-Protected $orphan.FullName;Remove-Item -LiteralPath $orphan.FullName -Recurse -Force}
  $txDir=Join-Path $base ('upgrade-backup-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
  New-Item -ItemType Directory -Path $txDir -ErrorAction Stop | Out-Null
@@ -227,7 +228,7 @@ try {
   try {
    if (Test-Path -LiteralPath $previous) {Remove-Item -LiteralPath $previous -Recurse -Force}
    [IO.Directory]::Move($txDir,$previous)
-  } catch {$rollbackCopy=$false;Write-Warning 'The new release is verified and active, but the previous release could not be kept for rollback.'}
+  } catch {$rollbackCopy=$false;Write-Warning 'The new release is verified and active, but the previous release could not be kept for rollback. Its copy stays; correct the cause and run -Operation Repair.'}
  } catch {
   foreach ($path in $written) {
    try {
@@ -252,7 +253,7 @@ try {
 if ($complete) {
  Write-Host 'Home build verified for all installed Windows channels; credentials, Guard permissions and replay history retained.'
  # A failed archive is part of the result, never hidden behind the success message.
- if (!$rollbackCopy) {Write-Warning 'PPH_ROLLBACK_UNAVAILABLE: no previous release is kept on this host; -Operation Rollback is not possible for this upgrade.'}
+ if (!$rollbackCopy) {Write-Warning 'PPH_ROLLBACK_UNAVAILABLE: no previous release is ready for rollback yet. -Operation Status shows it until -Operation Repair has kept the copy.'}
  foreach ($c in $channels) {if ($c.repair) {Write-Warning ('PPH_REPAIR_REQUIRED: '+$c.name+' remains inactive. Choose Repair to finish local setup.')}}
 }
 

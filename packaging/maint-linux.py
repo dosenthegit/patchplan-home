@@ -224,6 +224,7 @@ def cmd_status(_):
         out = subprocess.run([str(GUARD), 'version'], capture_output=True, text=True, timeout=10, env=ENV, cwd='/')
         print('Guard:', out.stdout.strip() or 'version unknown (exit %d)' % out.returncode)
     py(MAINT / 'trust-linux.py', 'show')
+    py(MAINT / 'upgrade-linux.py', '--rollback-state')
     if os.path.lexists(RUNTIME):
         protected(RUNTIME)
         subprocess.run([str(RUNTIME), '--hold-status'], env=ENV, cwd='/', timeout=30)
@@ -242,6 +243,8 @@ def cmd_repair(_):
                     require(py(copy / 'upgrade-linux.py', '--recover', lock_fd=lock_fd) == 0, 'The interrupted upgrade could not be rolled back; see the message above.')
             manifest = installed()
             verify_bundle(manifest)
+            # Finish an interrupted archive of the previous release, if there is one.
+            require(py(MAINT / 'upgrade-linux.py', '--recover', lock_fd=lock_fd) == 0, 'Repair stopped; see the message above.')
             require(py(MAINT / 'configure-guard-linux.py', '--resume', lock_fd=lock_fd) == 0,
                     'Repair stopped at local verification. Credentials, policy, journal and hold were left unchanged.')
             activate(cfg)

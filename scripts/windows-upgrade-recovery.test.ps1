@@ -119,6 +119,24 @@ try {
   $r=Invoke-Child 'recover' $dir
   if (!$r.code -or [IO.File]::ReadAllText($state.files[0]) -cne 'new 0' -or !(Test-Path -LiteralPath $marker) -or (Test-Path -LiteralPath (Join-Path $dir 'outside.txt'))) {throw "Accepted $attack"}
  }
+ # G4: the power fails between the removed marker and the kept rollback copy. The copy is found
+ # again; an incomplete, altered or foreign one never takes its place.
+ & ([scriptblock]::Create((Get-Block $maint '# Finishes an archive step' '# END HOME RECOVERY')+"`nSet-Item function:global:Complete-HomeRollbackCopy `${function:Complete-HomeRollbackCopy}"))
+ foreach ($case in 'complete','both','altered','missing','foreign','open') {
+  $dir=Join-Path $work "keep-$case";$state=New-Interrupted $dir 4;$guard=$state.guard;$previous=Join-Path $guard 'previous-release'
+  $json=Join-Path $state.tx 'backup.json';$d=[IO.File]::ReadAllText($json) | ConvertFrom-Json
+  $d | Add-Member toPin $(if ($case -eq 'foreign') {'b'*64} else {'A'*64});[IO.File]::WriteAllText($json,($d | ConvertTo-Json -Depth 5))
+  if ($case -ne 'open') {Remove-Item -LiteralPath (Join-Path $guard 'upgrade-transaction.json') -Force}
+  if ($case -eq 'both') {[void][IO.Directory]::CreateDirectory($previous);[IO.File]::WriteAllText((Join-Path $previous 'older'),'x')}
+  if ($case -eq 'altered') {[IO.File]::WriteAllText((Join-Path $state.tx '001.bin'),'evil')}
+  if ($case -eq 'missing') {Remove-Item -LiteralPath (Join-Path $state.tx '001.bin') -Force}
+  $kept=Complete-HomeRollbackCopy $guard ('a'*64)
+  $want=$case -in 'complete','both'
+  if ($kept -ne $want -or (Test-Path -LiteralPath (Join-Path $previous 'backup.json')) -ne $want -or (Test-Path -LiteralPath $state.tx) -eq $want -or (Test-Path -LiteralPath (Join-Path $previous 'older'))) {throw "Rollback copy, case ${case}: $kept"}
+ }
+ $upgrade=[IO.File]::ReadAllText((Join-Path $root 'packaging/Upgrade-Windows.ps1'))
+ if ($upgrade.IndexOf('Complete-HomeRollbackCopy $base $oldPin') -lt 0 -or $upgrade.IndexOf('Complete-HomeRollbackCopy $base $oldPin') -gt $upgrade.IndexOf('foreach ($orphan in')) {throw 'The next upgrade must keep the copy before it removes leftovers'}
+ Write-Output 'PASS: an interrupted archive step keeps the previous release for rollback; altered, incomplete and foreign copies are refused'
  Write-Output "PASS: interrupted Windows upgrade restored after 0-4 replaced files and after $points interruptions of the recovery itself; deployment mutex respected; altered backups refused"
 } finally {
  if ($holder -and !$holder.HasExited) {$holder.Kill()}
