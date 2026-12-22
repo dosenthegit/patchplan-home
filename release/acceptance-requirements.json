@@ -496,7 +496,26 @@
   "logBinding": "IMAGE <manifestDigest or indexDigest>",
   "platform": "linux/amd64",
   "scanner": "trivy",
-  "target": null
+  "target": null,
+  "scan": {
+   "osType": "alpine",
+   "requiredTypes": [
+    "node-pkg"
+   ],
+   "scannerTarget": "usr/local/bin/trivy",
+   "scannerModules": {
+    "golang.org/x/net": "0.64.0",
+    "stdlib": "1.27.5"
+   },
+   "refusedFindings": [
+    "CVE-2026-97044",
+    "CVE-2026-97047",
+    "CVE-2026-97048",
+    "CVE-2026-97049",
+    "CVE-2026-97050",
+    "CVE-2026-97053"
+   ]
+  }
  },
  "sourceKinds": [
   "ci",

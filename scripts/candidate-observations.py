@@ -30,7 +30,7 @@ def emit(evidence, ci_dir, out, started, run_id, ci_id):
     ci=read(ci_dir/'ci-results.json')
     need(c['releaseApproved'] is False and c['configVerified'] is True
          and diag['checkpoint']=='scan-verified' and diag['scanIdentityVerified'] is True
-         and diag['comparisonK3771']['passed'] is True and diag['comparisonK3771']['archiveRequirementMet'] is True
+         and diag['scanDecision']['passed'] is True and diag['scanDecision']['reviewRequired'] is c['criticalReviewRequired']
          and diag['candidateGate']['blocked'] is False and diag['commit']==c['commit']
          and diag['selectedManifestDigest']==c['manifestDigest'])
     need(ci['commit']==c['commit'] and ci['jobs']=={'linux':'PASS','windows':'PASS','migration-323':'PASS'}

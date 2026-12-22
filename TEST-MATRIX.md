@@ -43,7 +43,7 @@ Online uninstall and adaptive refresh are added to the release gate matrix.
 | Item | Value |
 |---|---|
 | OS | Ubuntu 24.04.5 LTS (container), kernel 6.18.44, no systemd as PID 1 |
-| Node.js | v22.23.5; image uses node:26-bookworm-slim |
+| Node.js | v22.23.5; image uses node:26.15.1-alpine3.25 (K38; earlier 26-bookworm-slim) |
 | Go | go1.24.7; image and CI use golang:1.27.5. Go 1.27 unavailable because proxy.golang.org is unreachable. |
 | Python | 3.13.18; image package stage uses python:3.12-slim |
 | OpenSSL | 3.0.13 |

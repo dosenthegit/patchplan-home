@@ -249,7 +249,7 @@ def dockerfile_tests():
     real = (ROOT / 'Dockerfile').read_text()
     f, ext = check(real)
     assert not f and len(ext) == 4 and all('@sha256:' in x for x in ext), f
-    assert any(x.startswith('node:26-bookworm-slim@sha256:') for x in ext)
+    assert any(x.startswith('node:26.15.1-alpine3.25@sha256:') for x in ext)
     unpinned = re.sub(r'@sha256:[a-f0-9]{64}(?=\s|$)', '', real)
     f, _ = check(unpinned)
     assert f and all('not pinned by a full sha256 digest' in x for x in f), f
@@ -543,6 +543,13 @@ def evidence_tests(rel, good):
     refused('malformed vulnerabilities', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0].__setitem__('Vulnerabilities', {})))
     refused('invalid severity', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0]['Vulnerabilities'][0].__setitem__('Severity', 'critical')))
     refused('missing OS scan', 'missing OS package scan result', docs=report(lambda r: r['Results'][0].__setitem__('Class', 'lang-pkgs')))
+    refused('another distribution', 'missing OS package scan result for alpine', docs=report(lambda r: r['Results'][0].__setitem__('Type', 'debian')))
+    refused('no scanned packages', 'missing node-pkg package scan result', docs=report(lambda r: r['Results'][1].pop('Packages')))
+    refused('unsupported distribution', 'out of security support', docs=report(lambda r: r['Metadata'].__setitem__('OS', {'Family': 'alpine', 'EOSL': True})))
+    refused('scanner not covered', 'bundled scanner binary missing', docs=report(lambda r: r['Results'].pop()))
+    refused('older scanner module', 'below the reviewed module versions', docs=report(lambda r: r['Results'][2]['Packages'][0].__setitem__('Version', 'v1.27.4')))
+    refused('fixed finding is back', 'previously fixed findings are back: CVE-2026-97044',
+            docs=report(lambda r: r['Results'][2].__setitem__('Vulnerabilities', [{'VulnerabilityID': 'CVE-2026-97044', 'Severity': 'LOW'}])))
     critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0'}))
     refused('critical finding', 'findings without a written exception: CVE-0000-0002', docs=critical)
     # K38: a waiver is scoped, approved and time-limited; anything else blocks the release.

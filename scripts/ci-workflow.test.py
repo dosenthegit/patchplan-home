@@ -34,11 +34,11 @@ def main():
     dockerfile = (ROOT / 'Dockerfile').read_text()
     node_stage = dockerfile.split('FROM build AS test-node\n', 1)[1].split('\nFROM ', 1)[0]
     for package in ('openssl', 'curl', 'python3', 'ca-certificates', 'bash', 'coreutils'):
-        assert re.search(r'apt-get install[^\n]*\b' + package + r'\b', node_stage), 'Node test stage needs ' + package
+        assert re.search(r'(?:apt-get install|apk add)[^\n]*\b' + package + r'\b', node_stage), 'Node test stage needs ' + package
     assert 'command -v "$tool" || exit 1' in node_stage
     # K-22: the cross-language Guard test needs Python and the actual bootstrap verifier.
     go_stage = dockerfile.split(' AS go-agent\n', 1)[1].split('\nFROM ', 1)[0]
-    assert re.search(r'apt-get install[^\n]*\bpython3\b', go_stage)
+    assert re.search(r'(?:apt-get install|apk add)[^\n]*\bpython3\b', go_stage)
     assert 'COPY packaging/release_verify.py ./packaging/release_verify.py' in go_stage
     assert 'command -v python3; test -r packaging/release_verify.py;' in go_stage
     # K-23: the analyzer accepts one directory at a time; errors and findings must fail CI.

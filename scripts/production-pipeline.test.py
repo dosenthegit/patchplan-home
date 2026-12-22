@@ -225,53 +225,6 @@ def frontend_diagnostics(work):
     print('PASS: K37.5 frontend diagnostic projection, both SLSA forms, redaction, bounded output and shared strict classification')
 
 
-def minizip_review(work):
-    mini = P['MINIZIP']
-    raw = io.BytesIO()
-    zipped = io.BytesIO()
-    marker = 'fixture-private-name.invalid'
-    with zipfile.ZipFile(zipped,'w') as z:
-        z.writestr(marker+'/pyminizip.so', b'unzOpenCurrentFile')
-        z.writestr('nested.zip', b'PKfixture')
-    with tarfile.open(fileobj=raw,mode='w') as t:
-        for name,data in ((marker+'/minizip.so',b'zipOpenNewFileInZip'),
-                          ('library',b'x'*(mini['CHUNK']-8)+b'zipOpenNewFileInZip'),
-                          ('package.zip',zipped.getvalue()),('compressed.gz',b'fixture')):
-            m=tarfile.TarInfo(name);m.size=len(data);t.addfile(m,io.BytesIO(data))
-    raw.seek(0)
-    r=mini['inspect_tar'](raw)
-    assert r['status']=='partial' and r['regularFilesChecked']==4
-    assert r['fileNameIndicators']==1 and r['fileContentIndicators']>=2
-    assert r['zipArchivesChecked']==1 and r['zipNameIndicators']==1
-    assert r['zipContentIndicators']==1 and r['unexaminedArchives']==2
-    assert not r['absenceProven'] and not r['automaticException']
-    assert marker not in json.dumps(r)
-    cid='e'*64
-    calls=[]
-    def mock_run(args, **kw):
-        calls.append(args)
-        assert args[0]=='docker' and args[1] not in ('run','start')
-        if args[1]=='create':
-            assert '--pull' in args and 'never' in args and '--network' in args and 'none' in args
-            assert '--read-only' in args and '--cap-drop' in args
-            out=cid.encode()
-        elif args[1]=='container':
-            out=json.dumps({'image':D1,'mounts':[]}).encode()
-        elif args[1]=='export':
-            kw['stdout'].write(raw.getvalue());out=b''
-        elif args[1]=='rm':
-            assert args[-1]==cid;out=b''
-        else:
-            raise AssertionError(args)
-        return subprocess.CompletedProcess(args,0,stdout=out)
-    assert mini['review_image']('fixture.invalid/image@'+D2,D1,work,mock_run)==r
-    assert [a[1] for a in calls]==['create','container','export','rm']
-    calls.clear()
-    assert mini['review_image']('fixture.invalid/image@'+D2,D3,work,mock_run)['status']=='failed'
-    assert [a[1] for a in calls]==['create','container','rm']
-    print('PASS: MiniZip indicators, chunk boundaries, bundled ZIP detection, bounded no-execution exact identity review and redaction')
-
-
 def digest_diagnostics(work):
     cfg_raw, cfg, manifest, index, meta, image, marker = oci_fixture()
     ref = image['ref'].split('@')[0]
@@ -418,7 +371,7 @@ def digest_diagnostics(work):
     started=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
     rep={'SchemaVersion':2,'CreatedAt':started,'ArtifactName':image['ref'],'ArtifactType':'container_image',
          'Metadata':{'ImageID':image['imageId'],'RepoDigests':[image['ref']],'ImageConfig':{'Env':[marker]}},
-         'Results':[{'Target':'fixture','Class':'os-pkgs','Type':'alpine','Vulnerabilities':[{'VulnerabilityID':'CVE-0000-0001','Severity':'HIGH'}]}]}
+         'Results':[{'Target':'fixture','Class':'os-pkgs','Type':'alpine','Packages':[{'Name':'musl'}],'Vulnerabilities':[{'VulnerabilityID':'CVE-0000-0001','Severity':'HIGH'}]}]+covered()[1:]}
     scan_dir=absent/'scan';scan_dir.mkdir(); (scan_dir/'version.txt').write_text('fixture')
     src=work/'raw-scan.json';dst=scan_dir/'server-image.trivy.json'
     src.write_text(json.dumps(rep));P['export_scan'](src,dst)
@@ -473,17 +426,17 @@ def digest_diagnostics(work):
         assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
         dst.write_text(json.dumps(dict(exported,Results=covered())))
         P['scan_diagnostics'](absent)
-        critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib1g',InstalledVersion='1:1.2.13.dfsg-1',Title=marker)
-        critical['Results'].extend(covered())
+        # Every CRITICAL finding is treated alike: kept for review, exactly the fields a signed
+        # exception must name are exported, and no free text from the report.
+        critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib',InstalledVersion='1.3.2-r0',Title=marker)
         dst.write_text(json.dumps(critical))
-        with patch.dict(M,{'cmd':lambda *args,**kwargs: subprocess.CompletedProcess(args,0,stdout=b'zlib1g\t1:1.2.13.dfsg-1\tii \n'), 'MINIZIP':dict(P['MINIZIP'],review_image=lambda *a,**kw:P['MINIZIP']['result']('completed'))}):
-            reject(lambda:P['scan_diagnostics'](absent),'K37.10 candidate review failed')
+        P['scan_diagnostics'](absent)
         diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
-        diag=json.loads(diag_raw)['scanReview']
-        assert marker not in diag_raw and diag['identityMatches'] and diag['debianInventoryVerified']
-        assert diag['criticalFindings'][0]['PkgName']=='zlib1g'
-        assert diag['relevantInstalledPackages']['minizip'] is None
-        assert diag['miniZipReview']['status']=='completed' and not diag['miniZipReview']['automaticException']
+        diag=json.loads(diag_raw)['scanDecision']
+        assert marker not in diag_raw and diag['identityMatches'] and diag['passed'] and diag['reviewRequired']
+        assert diag['unresolved']==[{'id':'CVE-2023-45853','package':'zlib','installedVersion':'1.3.2-r0'}] and diag['counts']['CRITICAL']==1
+        dst.write_text(json.dumps(dict(exported,Results=covered()[:2])))
+        reject(lambda:P['scan_diagnostics'](absent),'refused by the CVE decision rule')
 
         assert json.loads((absent/'candidate.json').read_text())['releaseApproved'] is False
         dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
@@ -493,8 +446,8 @@ def digest_diagnostics(work):
 
 
 def covered():
-    return [{'Type':'debian','Class':'os-pkgs','Packages':[{'Name':'zlib1g'}]},
-            {'Type':'node-pkg','Packages':[{'Name':'pdf-lib'}]},
+    return [{'Target':'fixture (alpine 3.25)','Type':'alpine','Class':'os-pkgs','Packages':[{'Name':'musl'}]},
+            {'Target':'Node.js','Type':'node-pkg','Class':'lang-pkgs','Packages':[{'Name':'pdf-lib'}]},
             {'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
              'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}]}]
 
@@ -506,7 +459,7 @@ def promotion(work):
     meta.pop('containerimage.config.digest')
     img['configVerification']={'file':P['G']['CONFIG_VERIFICATION_FILE'],'sha256':'0'*64}  # mocked full gate below
     now=dt.datetime.now(dt.timezone.utc)
-    doc={'build':{'metadata':{'file':'build/metadata.json'}},'image':img,'scan':{'target':img['ref'],'report':{'file':'scan/report.json'}}}
+    doc={'build':{'metadata':{'file':'build/metadata.json'}},'image':img,'scan':{'target':img['ref'],'report':{'file':'scan/report.json'},'exceptions':[]}}
     (evidence/'build').mkdir(); (evidence/'build/metadata.json').write_text(json.dumps(meta))
     (evidence/'scan').mkdir()
     (evidence/'server-image.json').write_text(json.dumps(doc))
@@ -529,6 +482,20 @@ def promotion(work):
             report.write_text(json.dumps({'CreatedAt':(now-dt.timedelta(days=8)).isoformat()}))
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'older than seven')
             report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
+            # K38: publication repeats the gate's rule, including the expiry of signed exceptions.
+            found=covered();found[0]['Vulnerabilities']=[{'VulnerabilityID':'CVE-0000-0002','Severity':'CRITICAL','PkgName':'fixture','InstalledVersion':'1.0'}]
+            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':found}))
+            z=lambda t:t.strftime('%Y-%m-%dT%H:%M:%SZ')
+            waiver=dict(id='CVE-0000-0002',package='fixture',installedVersion='1.0',reason='Synthetic waiver, fixture only',approver='Fixture Owner',
+                        approvedAt=z(now-dt.timedelta(days=5)),expiresAt=z(now+dt.timedelta(days=5)))
+            for exceptions,accepted in (([],False),([waiver],True),([dict(waiver,expiresAt=z(now-dt.timedelta(minutes=1)))],False)):
+                doc['scan']['exceptions']=exceptions
+                (evidence/'server-image.json').write_text(json.dumps(doc))
+                run=lambda:P['promotion_preflight'](evidence,packages,img['indexDigest'])
+                run() if accepted else reject(run,'CVE decision rule refused')
+            doc['scan']['exceptions']=[]
+            (evidence/'server-image.json').write_text(json.dumps(doc))
+            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
             with patch.dict(M,{'verify_config_and_local':lambda *a: (_ for _ in ()).throw(ValueError('config blob differs'))}):
                 reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'config blob differs')
             no_receipt=json.loads(json.dumps(doc));no_receipt['image'].pop('configVerification')
@@ -536,7 +503,7 @@ def promotion(work):
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'requires signed config verification receipt')
         with patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,b'private gate diagnostic',b'')):
             reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'Full release gate refused')
-    assert len(calls)==5 and checks==[img['ref']]
+    assert len(calls)==8 and checks==[img['ref']]*2
     print('PASS: full gate and independent config verification required before candidate approval; wrong digest, stale scan and gate failure refused')
 
 
@@ -646,6 +613,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,frontend_diagnostics,minizip_review,digest_diagnostics,promotion,publication_order):
+        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,publication_order):
             d=root/func.__name__;d.mkdir();func(d)
     static()

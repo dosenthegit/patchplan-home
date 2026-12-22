@@ -88,9 +88,19 @@ If the job blocks on BuildKit provenance shape, registry privacy, scan identity 
 
 K37.6 adds `namedInputOptions` to the frontend diagnostic: fixed option names and match states only. The reviewed pair is the exact capability `moby.buildkit.frontend.contexts+forward` and the literal key `sharedkey:localdir:release-input` with a value of `release-input:` plus 16 lowercase hex digits. Both must accompany the exact local context if either appears. The second name was inferred from upstream metadata, not observed in the K37.5 artifact. The new synthetic BuildKit probe in ordinary CI and in the protected job before signing establishes whether the actual runner matches those constraints; unexpected metadata remains a blocker. Production signing stages packages in a runner-local directory named `release-input`, never the Git checkout. See [VERIFICATION-K37.6.md](../VERIFICATION-K37.6.md).
 
-### Investigate CVE-2023-45853 before release
+### CVE decision rule (one rule in all three places)
 
-The K37.3 scan reported this CVE as CRITICAL on the Debian Bookworm based image. The [Debian security tracker](https://security-tracker.debian.org/tracker/CVE-2023-45853) identifies affected MiniZip code and explains why older Debian zlib source versions may be recorded as vulnerable even though the affected contrib/minizip code was not built by that source package; the separate Bookworm minizip package is fixed in 1.1-8+deb12u1. This is not a blanket exception. Review the exact Trivy finding and installed package versions from the new diagnostic, check whether affected MiniZip code is actually shipped (including bundled/static copies, not just dpkg package names), and retain the complete scan. If affected, fix the dependency or use a reviewed patched digest, rebuild and retest. If proven inapplicable, document specific package/version, image digest, evidence and rationale in the independently signed acceptance exception for that CVE. Never suppress the finding or automatically grant an exception. Production promotion remains blocked by any unresolved CRITICAL finding. K37.6 also supplies `scanReview.miniZipReview`: fixed counts/status from a stopped, digest-bound, unmounted image export, regular files and bounded ZIP members. An incomplete or negative indicator review is not proof of absence. Do not infer an automatic exception; a separate signed adjudication is still required if the finding is inapplicable.
+`scan_decision` in `scripts/release-gate.py` is the only code that decides about scan findings. The candidate workflow, the full release gate and the publication preflight call the same function with the same policy (`serverImage` in `release/acceptance-requirements.json`):
+
+- The report must cover the exact image, the Alpine packages, the Node packages and the bundled scanner binary. An empty or partial scan, a distribution without security support, a scanner module below the reviewed version or the return of a previously fixed finding is an error and cannot be waived.
+- Each CRITICAL finding (CVE + package + installed version) needs an exception that is signed as part of the server-image evidence, names those three values, a reason and an approver, and is valid for at most 30 days.
+- No CVE, package or base image has a rule of its own. The former Debian zlib/MiniZip (CVE-2023-45853) review is removed together with the Debian base image.
+
+The candidate is evaluated without exceptions, because none can be signed before the exact image exists. If CRITICAL findings remain, the candidate is kept with `reviewRequired: true`, no `image-scan` PASS is generated, and `scanDecision.unresolved` in the diagnostics lists exactly the fields an exception must name. Prefer a new base image digest over an exception. At publication the rule is evaluated again at that moment, so an exception that has expired since signing stops the publication.
+
+### Server base image
+
+The server image is based on `node:26.15.1-alpine3.25`, pinned by digest. The image build refuses Node.js 26 below 26.15.1 (CVE-2026-143945). `trivy-review.yml` compares the pinned digest with the current upstream `node:26-alpine`. Update both `FROM` lines (and `integrations/Dockerfile`) in one commit; `scripts/risk-release.py` treats a digest-only change of the same image family as a server-only change.
 
 ## 4. Collect actual acceptance evidence
 

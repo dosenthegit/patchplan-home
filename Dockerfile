@@ -15,7 +15,7 @@
 # Base images (K-03): a release requires every external image to be pinned by its registry
 # digest (name:tag@sha256:<64 hex>); scripts/release-gate.py refuses anything else. To update a
 # base image, resolve the digest of the reviewed tag with
-#   docker buildx imagetools inspect node:26-bookworm-slim --format '{{json .Manifest.Digest}}'
+#   docker buildx imagetools inspect node:26.15.1-alpine3.25 --format '{{json .Manifest.Digest}}'
 # replace the reference in one commit, rebuild twice (reproducible-build test) and record the
 # resolved digests in the server-image acceptance evidence. Never invent a digest.
 #
@@ -30,7 +30,7 @@ ARG PATCHPLAN_PACKAGES
 RUN case "$PATCHPLAN_PACKAGES" in build|prebuilt) mkdir -p /ok && echo "$PATCHPLAN_PACKAGES" > /ok/packages-mode ;; \
       *) echo "PATCHPLAN_PACKAGES must be build or prebuilt" >&2; exit 1 ;; esac
 
-FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 AS build
+FROM node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 COPY package*.json ./
 COPY public/ public/
@@ -68,7 +68,7 @@ RUN set -e; command -v python3; test -r packaging/release_verify.py; mkdir -p /o
 # Node test suite (server, scheduler, network boundary, login limits, packages).
 FROM build AS test-node
 # Node regression tests invoke OpenSSL, Python and the HTTPS launcher shell tools.
-RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl curl ca-certificates bash coreutils && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache python3 openssl curl ca-certificates bash coreutils
 RUN for tool in python3 openssl curl bash sha256sum mktemp cp rm; do command -v "$tool" || exit 1; done
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY *.mjs ./
@@ -144,9 +144,12 @@ RUN bash /tmp/build-scanner.sh
 FROM scratch AS scanner-export
 COPY --from=patched-scanner /out/trivy /trivy
 
-FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+FROM node:26.15.1-alpine3.25@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 WORKDIR /app
 ENV NODE_ENV=production
+# K38: Node.js 26 before 26.15.1 has a remotely reachable JSON.parse memory corruption
+# (CVE-2026-143945). A later base image update must never fall below the fixed release.
+RUN node -e "const [a,b,c]=process.versions.node.split('.').map(Number); if (a!==26 || b<15 || (b===15 && c<1)) throw new Error('Node.js 26.15.1 or later 26.x required')"
 COPY --from=patched-scanner /out/trivy /usr/local/bin/trivy
 COPY LICENSE /app/LICENSE
 COPY licenses/trivy/ /app/licenses/trivy/

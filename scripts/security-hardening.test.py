@@ -1,43 +1,11 @@
-"""K37.7 security regression tests using synthetic archives only."""
-import bz2, gzip, io, lzma, runpy, tarfile, zipfile
+"""K37.7 security regression tests using synthetic data only."""
+import runpy
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-mini = runpy.run_path(str(root/'scripts/minizip-review.py'))
 pipeline = runpy.run_path(str(root/'scripts/production-pipeline.py'))
-buf = io.BytesIO()
-with tarfile.open(fileobj=buf, mode='w') as archive:
-    item = tarfile.TarInfo('private-fixture/pyminizip.so')
-    value = b'zipOpenNewFileInZip'
-    item.size = len(value)
-    archive.addfile(item, io.BytesIO(value))
-for kind, compress in [('gzip',gzip.compress),('bzip2',bz2.compress),('xz',lzma.compress)]:
-    zbuf = io.BytesIO()
-    with zipfile.ZipFile(zbuf,'w') as z:
-        z.writestr('nested', compress(buf.getvalue()))
-    r = mini['result']('completed')
-    mini['review_archive']('zip', zbuf.getvalue(), r)
-    assert r['archivesChecked'][kind] == r['archivesChecked']['tar'] == 1
-    assert r['archiveNameIndicators'] and r['archiveContentIndicators']
-    assert not r['unexaminedArchives'] and 'private-fixture' not in str(r)
-    assert not r['automaticException'] and not r['absenceProven']
-for kind,data in [('gzip',b'broken'),('unsupported',b'bad'),('zip',b'PK')]:
-    r = mini['result']('completed')
-    mini['review_archive'](kind,data,r)
-    assert r['unexaminedArchives'] and r['archiveFailures'][kind]
-r = mini['result']('completed')
-mini['review_archive']('gzip',gzip.compress(b'x'),r,5)
-assert r['limitReached']
-r = mini['result']('completed')
-r['expandedBytes'] = mini['MAX_EXPANDED'] - 1
-mini['review_archive']('gzip',gzip.compress(b'xx'),r)
-assert r['limitReached']
-d = pipeline['compare_scan']({'Results':[{'Target':'usr/local/bin/trivy','Vulnerabilities':[
-    {'Severity':'CRITICAL'}, {'Severity':'HIGH','FixedVersion':'2'}]}]})
-assert d['delta']['HIGH']==-36 and d['delta']['CRITICAL']==0
-assert d['trivyHigh']==d['highWithFix']==1 and d['npmTarHigh']==0
 docker = (root/'Dockerfile').read_text().split('ENV NODE_ENV=production')[-1]
 assert docker.index('npm ci --omit=dev') < docker.index('rm -rf /usr/local/lib/node_modules/npm') < docker.index('USER 1000')
-print('PASS: K37.7 nested archives, bounds, redaction, scan comparison and runtime packaging')
+print('PASS: K37.7 runtime packaging')
 
 # Execute the actual post-removal check with a primed shell command cache.
 import subprocess
@@ -63,56 +31,53 @@ with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp)/name).unlink(missing_ok=True)
 print('PASS: cached tool paths cleared and residual npm or npx rejected')
 
-policy=pipeline['POLICY']
-scanner={'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
-         'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}]}
-base=[{'Type':'debian','Class':'os-pkgs','Packages':[{'Name':'zlib1g'}]},
-      {'Type':'node-pkg','Packages':[{'Name':'pdf-lib'}]}]
-def passes(rows):
-    return policy['compare']({'Results':rows})['passed']
-assert passes(base+[scanner]) and not passes(base) and not passes([scanner])
-assert not passes(base+[scanner,scanner])
-for pkg in scanner['Packages']:
-    assert not passes(base+[dict(scanner,Packages=[pkg])])
-for key in policy['IDS']:
-    assert not passes(base+[dict(scanner,Vulnerabilities=[dict(Severity='LOW',VulnerabilityID=key)])])
-crit=dict(Severity='CRITICAL',VulnerabilityID='CVE-2023-45853',PkgName='zlib1g',InstalledVersion='1:1.2.13.dfsg-1+deb12u1')
-base[0]['Vulnerabilities']=[crit]
-assert passes(base+[scanner])
-assert not policy['review_ok'](mini['result']('completed'),{})
-for k in ('VulnerabilityID','PkgName','InstalledVersion'):
-    base[0]['Vulnerabilities']=[dict(crit,**{k:'other'})]
-    assert not passes(base+[scanner])
-print('PASS: K37.10 coverage, pinned scanner modules, targeted findings and critical regression rejection')
+# K38: one CVE decision rule. No second rule, CVE or package name may appear in any other script.
+import json
+gate=pipeline['G']
+rule=json.loads((root/'release/acceptance-requirements.json').read_text())['serverImage']
+for name in ('production-pipeline.py','candidate-observations.py','production-candidate.sh','production-publish.sh','acceptance-evidence.py'):
+    text=(root/'scripts'/name).read_text()
+    assert 'zlib' not in text and "'CRITICAL'" not in text and not __import__('re').search(r'CVE-\d{4}-\d{4,}',text), name
+text=(root/'scripts/production-pipeline.py').read_text()
+assert text.count("G['scan_decision'](")==2 and "G['verify_server_image'](" in text
+assert (root/'scripts/release-gate.py').read_text().count('scan_decision(report')==2  # definition and the gate's own call
 
-# The K37.8.1 observation is scoped to the exact byte pair and metadata profile.
-from unittest.mock import patch
-import hashlib
-name='var/lib/dpkg/alternatives/fixture.gz'
-payload=b'auto\n'+b'a'*78
-def inspect(entries):
-    stream=io.BytesIO()
-    with tarfile.open(fileobj=stream,mode='w') as archive:
-        for path,raw in entries:
-            info=tarfile.TarInfo(path)
-            info.size=len(raw)
-            archive.addfile(info,io.BytesIO(raw))
-    stream.seek(0)
-    with patch.dict(policy['inspect_frozen'].__globals__,PATH_HASH=hashlib.sha256(name.encode()).hexdigest(),
-                    DATA_HASH=hashlib.sha256(payload).hexdigest()):
-        return policy['inspect_frozen'](stream)
-entries=[(name,payload),('var/lib/dpkg/info/fixture.list',b'/usr/bin/example\n')]
-test=inspect(entries)
-assert test['status']=='completed' and test['archivesChecked']['gzip']==0
-test.update(zipArchivesChecked=3,zipMembersChecked=61)
-test['archivesChecked']['xz']=1
-inventory={'zlib1g':'1:1.2.13.dfsg-1+deb12u1'}
-assert policy['review_ok'](test,inventory)
-assert not policy['review_ok'](test,dict(inventory,minizip='1'))
-for extra in [(name,payload),('other.gz',payload),(name,b'x'*83)]:
-    assert inspect(entries+[extra])['status']=='partial'
-assert not policy['review_ok'](dict(test,fileContentIndicators=1),inventory)
-print('PASS: bounded metadata classification, duplicate, changed file and MiniZip refusal')
+
+def rows(vulnerabilities=(), modules=(('stdlib','v1.27.5'),('golang.org/x/net','v0.64.0'))):
+    return {'Results':[{'Target':'fixture','Type':'alpine','Class':'os-pkgs','Packages':[{'Name':'musl'}],'Vulnerabilities':list(vulnerabilities)},
+                       {'Target':'Node.js','Type':'node-pkg','Class':'lang-pkgs','Packages':[{'Name':'pdf-lib'}]},
+                       {'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
+                        'Packages':[{'Name':n,'Version':v} for n,v in modules]}]}
+
+
+def decide(report):
+    return gate['scan_decision'](report,[],rule)
+
+
+clean=decide(rows())
+assert not clean['errors'] and not clean['unresolved']
+assert not decide(rows(modules=(('stdlib','v1.28.0'),('golang.org/x/net','v0.70.1'))))['errors']  # newer is accepted
+for modules in ((('stdlib','v1.27.5'),),(('stdlib','v1.27.4'),('golang.org/x/net','v0.64.0')),
+                (('stdlib','devel'),('golang.org/x/net','v0.64.0')),(('stdlib','v1.27.5'),)*2+(('golang.org/x/net','v0.64.0'),)):
+    assert decide(rows(modules=modules))['errors'], modules
+for missing in range(3):
+    report=rows();del report['Results'][missing]
+    assert decide(report)['errors']
+for finding in rule['scan']['refusedFindings']:
+    assert decide(rows([dict(Severity='LOW',VulnerabilityID=finding)]))['errors']
+for package in ('zlib','zlib1g','openssl'):  # the former Debian zlib special case is an ordinary finding
+    found=decide(rows([dict(Severity='CRITICAL',VulnerabilityID='CVE-2023-45853',PkgName=package,InstalledVersion='1')]))
+    assert not found['errors'] and found['unresolved']==[('CVE-2023-45853',package,'1')]
+for bad in (None,{},{'Results':[]},{'Results':{}}):
+    assert decide(bad)['errors']
+print('PASS: K38 single CVE decision rule: coverage, scanner modules, regressed findings, no special cases')
+
+# K38: the Node.js floor really runs in the image build and refuses the vulnerable releases.
+floor=docker.split('RUN node -e "',1)[1].split('"\n',1)[0]
+for version,accepted in (('26.15.1',True),('26.16.0',True),('26.15.0',False),('26.2.9',False),('27.0.0',False),('24.19.0',False)):
+    code=floor.replace('process.versions.node',repr(version))
+    assert (subprocess.run(['node','-e',code],capture_output=True).returncode==0) is accepted, version
+print('PASS: K38 Node.js security floor in the server image')
 
 
 def upgrade_commit_order():

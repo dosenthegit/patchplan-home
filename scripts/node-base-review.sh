@@ -4,8 +4,8 @@ set -euo pipefail
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-base=node:26-bookworm-slim
-current=$(sed -n 's/^FROM node:26-bookworm-slim@\(sha256:[0-9a-f]*\)$/\1/p' Dockerfile)
+base=node:26-alpine
+current=$(sed -n 's/^FROM node:26\.[0-9.]*-alpine[0-9.]*@\(sha256:[0-9a-f]*\)$/\1/p' Dockerfile)
 proposed=$(docker buildx imagetools inspect "$base" --format '{{json .Manifest.Digest}}' |
   python3 -I -c 'import json,sys; print(json.load(sys.stdin))')
 [[ $current =~ ^sha256:[a-f0-9]{64}$ && $proposed =~ ^sha256:[a-f0-9]{64}$ ]]
@@ -28,7 +28,7 @@ import json
 for variant in ('current','proposed'):
     with open(variant+'.json') as f:
         results=json.load(f)['Results']
-    assert any(t['Type']=='debian' for t in results)
+    assert any(t['Type']=='alpine' for t in results)
     counts=dict.fromkeys(('CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'),0)
     for t in results:
         for v in t.get('Vulnerabilities') or []:

@@ -16,8 +16,6 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 G = runpy.run_path(str(ROOT / 'scripts/release-gate.py'))
 V = G['load_verifier']()
-MINIZIP = runpy.run_path(str(ROOT / 'scripts/minizip-review.py'))
-POLICY = runpy.run_path(str(ROOT / 'scripts/scanner-policy.py'))
 REQ = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())
 DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
 COMMIT = re.compile(r'[a-f0-9]{40}')
@@ -290,98 +288,35 @@ def print_frontend_diagnostic(projection):
           + json.dumps(projection['frontendParameters'], sort_keys=True), file=sys.stderr)
 
 
-def compare_scan(report):
-    baseline = {'CRITICAL':1, 'HIGH':37, 'MEDIUM':117, 'LOW':91, 'UNKNOWN':10}
-    counts = dict.fromkeys(baseline, 0)
-    npm_tar = trivy_high = fixed_high = 0
-    for target in report.get('Results') or []:
-        for v in target.get('Vulnerabilities') or []:
-            severity = v.get('Severity')
-            require(severity in counts, 'Unknown scan severity')
-            counts[severity] += 1
-            if severity == 'HIGH':
-                fixed_high += bool(v.get('FixedVersion'))
-                npm_tar += v.get('PkgPath') == 'usr/local/lib/node_modules/npm/node_modules/tar/package.json'
-                trivy_high += target.get('Target') == 'usr/local/bin/trivy'
-    return {'baseline':baseline, 'current':counts,
-            'delta':{k:counts[k]-baseline[k] for k in baseline},
-            'npmTarHigh':npm_tar, 'trivyHigh':trivy_high, 'highWithFix':fixed_high,
-            'baselineNpmTarHigh':22, 'baselineTrivyHigh':6, 'baselineHighWithFix':28,
-            'baselineScanSha256':'07f3a3b5baf264c5fb46508e11b194cc4fd537ee735c8bc94b5107a2018cd376'}
-
-
 def scan_diagnostics(directory):
-    """Export a bounded CVE/package projection even when provenance blocks approval.
-    Neither raw image config, registry credentials, nor full scanner output is exported.
-    """
-    info, image, config = candidate_image(directory)
+    """Apply the release gate's CVE decision rule to the candidate, before any exception exists.
+
+    Exports a bounded CVE/package projection even when provenance blocks approval. Neither raw
+    image config, registry credentials, nor full scanner output is exported. Unresolved CRITICAL
+    findings keep the candidate for review; the gate refuses them without a signed exception."""
+    info, image, _ = candidate_image(directory)
     report = G['strict_json']((directory / 'scan/server-image.trivy.json').read_bytes())
     md = report.get('Metadata') or {}
     identity = (report.get('ArtifactName') == image['ref'] and md.get('ImageID') == image['imageId']
                 and image['ref'] in (md.get('RepoDigests') or []))
-    findings = []
-    # Only public vulnerability IDs and the affected dependency fields for the
-    # specific MiniZip CVE. Unknown/free-text values are not copied.
+    decision = G['scan_decision'](report, [], REQ['serverImage'])
+
     def field(value, pattern):
-        return value if isinstance(value,str) and re.fullmatch(pattern,value) else None
-    for result in report.get('Results') or []:
-        for vuln in result.get('Vulnerabilities') or []:
-            if vuln.get('Severity') != 'CRITICAL':
-                continue
-            cve = field(vuln.get('VulnerabilityID'), r'CVE-[0-9]{4}-[0-9]{4,12}')
-            item = {'id': cve, 'severity':'CRITICAL',
-                    'osPackage': result.get('Class') == 'os-pkgs'}
-            if cve == 'CVE-2023-45853' and item['osPackage']:
-                for key in ('PkgName','SrcName'):
-                    item[key] = field(vuln.get(key), r'[a-z0-9][a-z0-9+.-]{0,79}')
-                for key in ('InstalledVersion','FixedVersion','SrcVersion'):
-                    item[key] = field(vuln.get(key), r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')
-                item['debian'] = result.get('Type') == 'debian'
-                item['status'] = field(vuln.get('Status'),r'[a-z_]{1,30}')
-            findings.append(item)
-    # Query the exact immutable, independently verified pulled image with no
-    # network, write access or capabilities. Missing packages are explicit.
-    packages = ('zlib1g','zlib1g-dev','minizip','libminizip1','libminizip-dev','python3-pyminizip')
-    installed = {name:None for name in packages}
-    inventory_ok = False
-    if identity and info.get('configVerified') is True:
-        try:
-            raw = cmd('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',
-                      '--security-opt','no-new-privileges:true','--entrypoint','/usr/bin/dpkg-query',
-                      image['ref'],'-W','-f=${Package}\t${Version}\t${db:Status-Abbrev}\n',
-                      capture=True,stderr=subprocess.PIPE,timeout=60).stdout
-            for line in raw.decode('utf-8').splitlines():
-                cols=line.split('\t')
-                if len(cols)==3 and cols[0] in installed and cols[2].startswith('ii'):
-                    installed[cols[0]]=field(cols[1], r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')
-            inventory_ok = True
-        except (OSError,ValueError,subprocess.SubprocessError):
-            pass
-    review = MINIZIP['result']('not-required')
-    if any(f['id'] == 'CVE-2023-45853' for f in findings):
-        review = MINIZIP['result']('identity-not-verified')
-        if identity and info.get('configVerified') is True:
-            try:
-                receipt = G['strict_json']((directory / G['CONFIG_VERIFICATION_FILE']).read_bytes())
-                if G['verify_config_receipt'](receipt, image, info['commit'], config['size']):
-                    review = MINIZIP['review_image'](image['ref'], receipt['localId'], directory.parent, inspector=POLICY['inspect_frozen'])
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+        return value if re.fullmatch(pattern, value) else None
+    # Exactly the three fields a signed exception must name. Other report text is not copied.
+    unresolved = [{'id': field(cve, r'CVE-[0-9]{4}-[0-9]{4,12}'),
+                   'package': field(package, r'[A-Za-z0-9@][A-Za-z0-9@/_.+-]{0,99}'),
+                   'installedVersion': field(version, r'[A-Za-z0-9][A-Za-z0-9.+:~_-]{0,79}')}
+                  for cve, package, version in decision['unresolved']]
     path = directory.parent / 'candidate-digest-diagnostics.json'
     diag = G['strict_json'](path.read_bytes())
-    if identity and info.get('configVerified') is True:
-        diag['comparisonK376'] = compare_scan(report)
-    diag['scanReview']={'identityMatches':identity,'criticalCount':len(findings),
-        'criticalFindings':findings[:64],'truncated':len(findings)>64,
-        'debianInventoryVerified':inventory_ok,'relevantInstalledPackages':installed if inventory_ok else {},
-        'miniZipReview':review}
-    comparison = POLICY['compare'](report)
-    diag['comparisonK3771'] = comparison
-    comparison['archiveRequirementMet'] = (not comparison['requiresIndependentReview'] or
-        (inventory_ok and POLICY['review_ok'](review,installed)))
-    write_candidate_diagnostics(directory,diag)
-    require(identity and info.get('configVerified') is True and comparison['passed']
-            and comparison['archiveRequirementMet'], 'K37.10 candidate review failed. Inspect comparisonK3771.')
+    diag['scanDecision'] = {'identityMatches': identity, 'passed': not decision['errors'],
+                            'errors': [e.split(':')[0] for e in decision['errors']],
+                            'counts': decision['counts'], 'reviewRequired': bool(unresolved),
+                            'unresolved': unresolved[:64], 'truncated': len(unresolved) > 64}
+    write_candidate_diagnostics(directory, diag)
+    require(identity and info.get('configVerified') is True and not decision['errors'],
+            'Candidate scan refused by the CVE decision rule. Inspect scanDecision.')
 
 
 def candidate_manifest(directory):
@@ -557,9 +492,9 @@ def inspect_candidate(directory, started, index_sha):
         return bool(ok)
     G['verify_server_image'](doc, directory, 'Candidate', {'dockerfileSha256': df, 'sourceTree': tree,
         'gitCommit': commit, 'releasePubkey': pub, 'releaseIndexSha256': index_sha}, images, REQ['serverImage'], V, check)
-    # An unapproved candidate can be retained for review of CRITICAL findings. The
-    # real release gate below has no such filtering and requires signed exceptions.
-    review = [e for e in errors if e.startswith('Candidate: unresolved CRITICAL findings without a written exception:')]
+    # Same rule as the gate, evaluated without exceptions (none can be signed before the candidate
+    # exists). Unresolved CRITICAL findings mark the candidate for review; everything else blocks.
+    review = [e for e in errors if e.startswith('Candidate: ' + G['UNRESOLVED'])]
     blockers = [e for e in errors if e not in review]
     # Do not echo arbitrary provenance/scan fields into public job logs.
     # The first diagnostic clause describes the failed check without its value.
@@ -655,7 +590,10 @@ def promotion_preflight(evidence, packages, candidate_index):
     report = json.loads((evidence / doc['scan']['report']['file']).read_text())
     age = dt.datetime.now(dt.timezone.utc) - G['_report_time'](report['CreatedAt'])
     require(dt.timedelta(minutes=-5) <= age <= dt.timedelta(days=7), 'Scan older than seven days or future-dated; rescan and re-sign')
-    require(POLICY['compare'](report)['passed'], 'K37.10 scanner policy failed at promotion')
+    # The gate already decided this; repeat the same rule now, so an exception that expired between
+    # signing and publication stops the publication.
+    decision = G['scan_decision'](report, doc['scan']['exceptions'], REQ['serverImage'])
+    require(not decision['errors'] and not decision['unresolved'], 'CVE decision rule refused the scan at promotion')
     # Bind packages extracted from the private candidate AND its frozen index.
     top = raw_manifest(staging + '@' + candidate_index, candidate_index)
     require(select_manifest(top) == img['manifestDigest'], 'Registry candidate differs from accepted manifest')

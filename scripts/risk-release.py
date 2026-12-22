@@ -61,7 +61,7 @@ def server_base_only(repo, old, new):
     # Only digest-pinned, same-family Node and scanner stages may change here.
     # No new commands, stage names, COPY paths or other build inputs are allowed.
     patterns = (
-        (r'^FROM node:26-bookworm-slim@sha256:[a-f0-9]{64}( AS build)?$', r'FROM node:26-bookworm-slim@DIGEST\1'),
+        (r'^FROM node:26\.\d+\.\d+-alpine3\.\d+@sha256:[a-f0-9]{64}( AS build)?$', r'FROM node:26-alpine@DIGEST\1'),
         (r'^FROM ghcr.io/aquasecurity/trivy:\d+\.\d+\.\d+@sha256:[a-f0-9]{64} AS trivy$', 'FROM scanner-source@DIGEST AS trivy'),
         (r'^FROM golang:\d+\.\d+\.\d+-bookworm@sha256:[a-f0-9]{64} AS patched-scanner$', 'FROM scanner-builder@DIGEST AS patched-scanner'),
     )

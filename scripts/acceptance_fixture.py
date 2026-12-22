@@ -65,8 +65,11 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
     ref = 'registry.invalid/patchplan-home@' + manifest_digest
     report = _canon({'SchemaVersion': 2, 'CreatedAt': '2026-12-01T12:00:00.123456789Z', 'ArtifactName': ref, 'ArtifactType': 'container_image',
                      'Metadata': {'ImageID': image_id, 'RepoDigests': [ref], 'RepoTags': [], 'SYNTHETIC': 'TEST FIXTURE report'},
-                     'Results': [{'Target': 'synthetic (debian 12)', 'Class': 'os-pkgs', 'Type': 'debian',
-                                  'Vulnerabilities': [{'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'HIGH'}]}]})
+                     'Results': [{'Target': 'synthetic (alpine 3.25)', 'Class': 'os-pkgs', 'Type': 'alpine', 'Packages': [{'Name': 'musl'}],
+                                  'Vulnerabilities': [{'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'HIGH'}]},
+                                 {'Target': 'Node.js', 'Class': 'lang-pkgs', 'Type': 'node-pkg', 'Packages': [{'Name': 'pdf-lib'}]},
+                                 {'Target': 'usr/local/bin/trivy', 'Class': 'lang-pkgs', 'Type': 'gobinary',
+                                  'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}]}]})
     files = {'build/server-image.metadata.json': metadata, 'image/manifest.json': manifest, 'image/index.json': index,
              'scan/server-image.trivy.json': report}
     build = {'dockerfile': 'Dockerfile', 'dockerfileSha256': None, 'sourceTree': None, 'target': None, 'platform': platform,

@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as work:
            releaseApproved=False,configVerified=True,criticalReviewRequired=True)
     (e/'candidate.json').write_text(json.dumps(c))
     d=dict(commit=c['commit'],checkpoint='scan-verified',scanIdentityVerified=True,selectedManifestDigest=c['manifestDigest'],
-           candidateGate={'blocked':False},comparisonK3771={'passed':True,'archiveRequirementMet':True})
+           candidateGate={'blocked':False},scanDecision={'passed':True,'reviewRequired':True})
     (w/'candidate-digest-diagnostics.json').write_text(json.dumps(d))
     ci=w/'ci';ci.mkdir()
     (ci/'ci-verification.json').write_text('fixture')
