@@ -1,31 +1,31 @@
-# Change report: corrections after the final delivery
+# Change report: CI corrections
 
-Base: commit `11da1c9102bd225e07ef05d92ab6d70848ee7e30`. Version 3.3.0 is unchanged. Only the five requested corrections, the faults found while testing them, and their tests. Nothing was signed for production or published.
+Base: commit `0e65e5195eb8b435a6fdfbca2c124659dd10af23` (branch `review-3.3.0`). Evidence: CI run `138229672076`. Version 3.3.0 is unchanged.
 
-| # | Confirmed fault | Correction | Regression test |
-|---|---|---|---|
-| 1 | Both engines wrote the result of an unobserved restart first and the local hold second. A stop in between left a finished job on an open host | The hold is written first, for every unknown outcome (`saveResult` on Linux, `finish` on Windows). After a stop the earlier phase remains, with the hold | `TestHoldIsWrittenBeforeUnknownResult` in both engines |
-| 2 | `Upgrade-Windows.ps1`, `Setup.ps1`, `Uninstall-Runner.ps1` and `Configure-Guard.ps1` judged the job journal by their own rules and did not see an open restart. The upgrade also sent job results itself | One function, `Lock-HomeChannel`: task paused, both locks taken, then the Go engine is asked. Every entry point uses it. The PowerShell journal reader, result sender and result file are removed. Recovery of an interrupted upgrade asks too, on Windows and Linux | `windows-maintenance-entry.test.ps1`, `windows-upgrade-recovery.test.ps1`, `upgrade-recovery.test.py` |
-| 3 | The database check used one fixed folder name. It deleted a folder with that name even if it was not its own, and two processes could delete each other's copy | A new private folder for each check; only that one is removed. Copies of a killed process are removed after an hour, and only if nothing else is in them. A full disk is reported as `PPH_DATABASE_NOT_CHECKED`, not as a damaged database | `database.test.mjs` |
-| 4 | Any writable disk was accepted on Proxmox and other hypervisors. QEMU disks were recognized by one spelling only. A damaged process check could be ignored before the disk was deleted | Every writable disk must belong to the machine. QEMU arguments are a closed list, and its directory names the machine. Images and processes are verified before they are changed; what matches only in part stops the run. The guest identifies itself after every start | `lab-driver.test.py` |
-| 5 | The tester typed the operating system, version and architecture. The vulnerability result passed when a field was filled in | The guest reports them; recording, assembly and the gate compare. The vulnerability result must be newer than the inventory, for this system, for exactly the installed packages, and its findings must name installed versions | `lab-observations.test.py`, `release-gate.test.py`, `risk-release.test.py` |
+Only CI and test code changed. No file of the server, the agents, the Guard, the installers or the release gate is different, because none of the three failures was a fault of the product. Nothing was signed for production or published.
 
-## Found while testing
+| # | Cause, as shown by the log | Correction |
+|---|---|---|
+| CI-01 | The runner's package index named `qemu-utils` 0ubuntu1.18, which the archive no longer has (404). The Linux job stopped there; the rest of that step and the nine after it never ran | `scripts/ci-apt-install.sh`: reads the index, then installs, at most three attempts with 15 and 30 seconds between them. After the last one the step ends with the exit code of `apt-get`. Every message stays visible, and the package database must confirm the installation. The step also starts `qemu-img` |
+| CI-02 | `windows-maintenance-entry.test.ps1` pointed `SystemRoot` of its own process to a test directory. Windows PowerShell 5.1 finds its cryptographic provider through that variable, so the first `Get-FileHash` failed | The variable is no longer changed. The scripts under test get their Windows directory by substitution in the test copy, so that no test can reach the real `shutdown.exe`; a reference that is left stops the test. All 34 refusals are kept, and the number is now required |
+| CI-03 | `windows-upgrade-recovery.test.ps1` replaced `Test-Path` for the whole process by a version without `-PathType`. In 5.1 `Get-FileHash` is itself a script that calls `Test-Path -PathType` | The replacements hand on every parameter that is used and count only the commands of the recovery code, not those that a command runs itself. Both shells therefore stop at the same 39 points |
+| Skipped test | The database test for a folder without write permission needed root. The GitHub runner is not root, so it was skipped there | It runs under every account. CI runs it as the ordinary user and again as root, as in the image build. A skipped Node test now fails CI |
 
-| Fault | Correction |
-|---|---|
-| A hold that the administrator had released came back when the waiting result was sent again (both engines) | Delivery never writes a hold. `TestReleasedHoldStaysReleasedWhileResultWaits` |
-| Windows: the hold of a late restart was not lifted automatically, because the runner started the engine only for an open journal | The runner starts it for a hold too |
-| An unreadable journal was moved aside before the hold was written: the same window as in 1 | The hold is written first |
-| Windows: a refusal during repair could leave the agent paused | It is started again |
-| Linux: a state file read in the moment of its replacement could be refused after 21 attempts (one failed test run) | The complete earlier version is read. Previously I had only changed the test |
+## Unexpected faults are no longer taken for a power loss
+
+Before, the upgrade test counted every exit code other than 0 as a simulated interruption, and every such code as a correct refusal. Now a child process has exactly three accepted ends:
+
+- **Done:** exit code 0 and a note with the number of commands.
+- **Refused:** a `PPH_` message of the recovery code, compared with the reason that the case expects.
+- **Power loss:** the exit code of the kill, and a note with the requested position that is written only immediately before it.
+
+Anything else stops the test with the output of the child. The test proves this on itself with an unrequested kill and an unrelated exception. The number of interruptions must equal the number of commands of a complete recovery. New: the same recovery is interrupted nine times in a row in one directory.
+
+`scripts/ci-workflow.test.py` guards the corrections: it runs the installation script against a simulated `apt-get` (success, one and two failures, permanent failure, nothing installed), and refuses skipped Node tests and changes of `SystemRoot`.
 
 ## Limits
 
-- **Windows:** the changes are parsed, vetted and run on Linux with a simulated host. They have not run on Windows.
-- **Vulnerability findings:** the rule was tested with fixtures. The lab server has no Trivy database here, so the case `inventory` stays NOT RUN. System and package list were compared in the real VM.
-- **Proxmox:** simulated. None was contacted.
-- Unchanged on purpose: a refused removal on Linux leaves the timer disabled and says so. Run `patchplan-home-maint repair` if the agent is to stay.
-- A half-written Linux agent, damaged by a power loss during an upgrade, cannot be asked. Recovery then continues, because the upgrade itself began only after the agent had answered.
+- Windows PowerShell 5.1 does not exist on Linux. Both faults were reproduced, with the same messages as in the log, in PowerShell 7.0 with the two properties of 5.1 copied: `Get-FileHash` as a script function, and a provider that depends on `SystemRoot`. That is a reproduction of the cause, not a run on 5.1.
+- The corrected workflow has not run on GitHub.
 
-Results: `TEST-RESULTS.md`. Raw logs: `patchplan-home-3.3.0-vm-logs.zip`, delivered beside the source.
+Results: `TEST-RESULTS.md`.
