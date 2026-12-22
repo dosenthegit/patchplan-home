@@ -10,11 +10,11 @@ The first release of a generation needs complete, current evidence. Later releas
 |---|---|
 | Documentation | server image only |
 | GUI, reports | server image, with the GUI cases |
-| Server operation, dependencies, base image of the same family | server image |
+| Server version alone, server operation, base image of the same family | server image |
 | Server parts that agents talk to, database | everything |
 | Linux agent or its packaging | server image and all Linux platforms |
 | Windows agent or its packaging | server image and all Windows platforms |
-| Guard, packaging, signing, trust roots, requirements, gate, risk policy | everything |
+| Dependencies, Guard, packaging, signing, trust roots, requirements, gate, risk policy | everything |
 | Lab cases of a family | that family |
 | Workflows, regression tests | server image (it contains the CI results of the new commit) |
 

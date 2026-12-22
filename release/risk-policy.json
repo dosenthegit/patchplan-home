@@ -16,7 +16,8 @@
   {
    "id": "release-identity",
    "paths": [
-    "package\\.json"
+    "package\\.json",
+    "package-lock\\.json"
    ],
    "families": [
     "linux",
@@ -51,8 +52,7 @@
    "paths": [
     "(backup|server-lock|healthcheck|home-https)\\.mjs",
     "compose(\\.[a-z-]+)?\\.yaml",
-    "\\.env\\.example",
-    "package-lock\\.json"
+    "\\.env\\.example"
    ],
    "families": [
     "server"

@@ -54,10 +54,11 @@ def component(path):
 
 def content(repo, commit, path, blob_id):
     """The bytes that count. Two files change in every release without changing what was tested."""
-    if path == 'package.json':
+    if path in ('package.json', 'package-lock.json'):
         doc = json.loads(blob(repo, commit, path))
-        for key in ('version', 'dependencies', 'devDependencies'):  # server only; the lockfile is a component of its own
-            doc.pop(key, None)
+        doc.pop('version', None)  # the server version; dependencies and every other version count
+        if path == 'package-lock.json':
+            doc['packages'][''].pop('version', None)
         return json.dumps(doc, sort_keys=True)
     if path == 'Dockerfile':
         # Only digest-pinned images of the same family may move. Commands, stages, COPY paths and

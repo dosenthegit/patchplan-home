@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory() as work:
     def dockerfile(node='1',command='true'):
         put('Dockerfile',f'FROM node:26.15.{node}-alpine3.25@sha256:{node*64} AS build\nRUN {command}\n')
     put('package.json','{"version":"3.3.0","agentVersion":"3.3.0","dependencies":{"a":"1"}}');dockerfile()
+    put('package-lock.json','{"version":"3.3.0","packages":{"":{"version":"3.3.0"},"node_modules/a":{"version":"1"}}}')
     for name in ('README.md','public/styles.css','schedule.mjs','agents/go/main.go','agents/windows/Runner.ps1','guard/main.go',
                  'release/trust-roots.json','scripts/release-gate.py','lab/linux/cases.py','lab/windows/Cases.ps1','lab/driver.py'):put(name,'fixture')
     old=commit(r)
@@ -34,7 +35,11 @@ with tempfile.TemporaryDirectory() as work:
         return new
     change(lambda:put('README.md','x'),'documentation',['server'],['documentation'])
     change(lambda:put('public/styles.css','x'),'targeted',['server'],['interface'])
-    change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.0","dependencies":{"a":"2"}}'),'targeted',['server'],['release-identity'])
+    change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.0","dependencies":{"a":"1"}}'),'targeted',['server'],['release-identity'])
+    change(lambda:put('package.json','{"version":"3.3.0","agentVersion":"3.3.0","dependencies":{"a":"2"}}'),'full',ALL)
+    lock='{"version":"%s","packages":{"":{"version":"%s"},"node_modules/a":{"version":"%s"}}}'
+    change(lambda:put('package-lock.json',lock%('3.3.1','3.3.1','1')),'targeted',['server'])
+    change(lambda:put('package-lock.json',lock%('3.3.0','3.3.0','2')),'full',ALL)
     change(lambda:put('package.json','{"version":"3.3.1","agentVersion":"3.3.1","dependencies":{"a":"1"}}'),'full',ALL)
     change(lambda:dockerfile('2'),'targeted',['server'])
     change(lambda:dockerfile(command='false'),'full',ALL)
