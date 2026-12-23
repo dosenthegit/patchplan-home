@@ -52,7 +52,9 @@ To update a base image:
 
 Never invent a digest.
 
-The runtime stage also installs exact versions of three BusyBox packages, because the pinned base image has uncorrected ones. Alpine keeps only the newest revision, so a later correction makes the build stop. Then either pin a base image that has the correction and remove the step, or commit the new version after reviewing it, and scan the image again.
+The runtime stage, and `integrations/Dockerfile` in the same way, also installs exact versions of three BusyBox packages, because the pinned base image has uncorrected ones. Alpine keeps only the newest revision, so a later correction makes the build stop. Then either pin a base image that has the correction and remove the step, or commit the new version after reviewing it, and scan the image again.
+
+The optional integration service has an image of its own (`integrations/Dockerfile`, `compose.integrations.yaml`). `scripts/integration-image.sh` builds, runs, scans and compares it in CI and refuses a finding of any severity. The artifact `integration-image-evidence` is separate: it is neither part of the server evidence nor an approval.
 
 ## 4. Evidence
 

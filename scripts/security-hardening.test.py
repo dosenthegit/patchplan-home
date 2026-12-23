@@ -79,43 +79,66 @@ for version,accepted in (('26.15.1',True),('26.16.0',True),('26.15.0',False),('2
     assert (subprocess.run(['node','-e',code],capture_output=True).returncode==0) is accepted, version
 print('PASS: Node.js security floor in the server image')
 
-# the BusyBox packages of the server image: exact versions, never below the corrected one, from the
-# signed repositories of the base image. The command itself runs here against a simulated apk; the
-# real installation is part of every image build in CI.
+# the BusyBox packages of the server image and of the separate integration image: exact versions,
+# never below the corrected one, from the signed repositories of the base image. The commands run here
+# against a simulated apk; the real installation is part of every image build in CI.
 import os
 import re
-runtime=docker.split('USER 1000')[0].replace('\\\n',' ')
-steps=[line[4:] for line in runtime.splitlines() if line.startswith('RUN ') and re.search(r'\bapk\b',line)]
-assert len(steps)==1 and steps[0].count('apk add ')==1, 'one package step in the runtime stage'
-step=steps[0]
-revision=re.search(r'\bfixed=(\d+)\.(\d+)\.(\d+)-r(\d+);',step)
-assert revision and tuple(map(int,revision.groups()))>=(1,38,0,13), 'BusyBox below the corrected version'
-version=revision.group(0)[6:-1]
-assert 'apk add --no-cache "busybox=$fixed" "busybox-binsh=$fixed" "ssl_client=$fixed";' in step
-for refused in ('--allow-untrusted','--repository','-X ','edge','apk upgrade','--force','--no-verify','http','|| '):
-    assert refused not in step, refused
-others=['alpine-release-3.25.1-r0','libssl3-3.5.10-r0','musl-1.2.6-r7']
-family=['busybox','busybox-binsh','ssl_client']
-old=others+[name+'-1.38.0-r9' for name in family]
-new=others+[name+'-'+version for name in family]
-cases={'corrected':(new,0,True),'version not offered':(old,1,False),'nothing changed':(old,0,False),
-       'one package left':(new[:-1]+old[-1:],0,False),'one package missing':(new[:-1],0,False),
-       'other package changed':(['alpine-release-3.25.1-r0','libssl3-3.5.11-r0','musl-1.2.6-r7']+new[3:],0,False),
-       'other package added':(new+['curl-8.24.0-r0'],0,False),'other package removed':(new[1:],0,False),
-       'longer revision':(others+[name+'-'+version+'0' for name in family],0,False)}
-for name,(result,code,accepted) in cases.items():
-    with tempfile.TemporaryDirectory() as tmp:
-        (Path(tmp)/'installed').write_text('\n'.join(old)+'\n');(Path(tmp)/'result').write_text('\n'.join(result)+'\n')
-        (Path(tmp)/'apk').write_text(f'''#!/bin/sh
+
+
+def busybox_step(runtime):
+    steps=[line[4:] for line in runtime.replace('\\\n',' ').splitlines() if line.startswith('RUN ') and re.search(r'\bapk\b',line)]
+    assert len(steps)==1 and steps[0].count('apk add ')==1, 'one package step in the runtime stage'
+    step=steps[0]
+    revision=re.search(r'\bfixed=(\d+)\.(\d+)\.(\d+)-r(\d+);',step)
+    assert revision and tuple(map(int,revision.groups()))>=(1,38,0,13), 'BusyBox below the corrected version'
+    version=revision.group(0)[6:-1]
+    assert 'apk add --no-cache "busybox=$fixed" "busybox-binsh=$fixed" "ssl_client=$fixed";' in step
+    for refused in ('--allow-untrusted','--repository','-X ','edge','apk upgrade','--force','--no-verify','http','|| '):
+        assert refused not in step, refused
+    others=['alpine-release-3.25.1-r0','libssl3-3.5.10-r0','musl-1.2.6-r7']
+    family=['busybox','busybox-binsh','ssl_client']
+    old=others+[name+'-1.38.0-r9' for name in family]
+    new=others+[name+'-'+version for name in family]
+    cases={'corrected':(new,0,True),'version not offered':(old,1,False),'nothing changed':(old,0,False),
+           'one package left':(new[:-1]+old[-1:],0,False),'one package missing':(new[:-1],0,False),
+           'other package changed':(['alpine-release-3.25.1-r0','libssl3-3.5.11-r0','musl-1.2.6-r7']+new[3:],0,False),
+           'other package added':(new+['curl-8.24.0-r0'],0,False),'other package removed':(new[1:],0,False),
+           'longer revision':(others+[name+'-'+version+'0' for name in family],0,False)}
+    for name,(result,code,accepted) in cases.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/'installed').write_text('\n'.join(old)+'\n');(Path(tmp)/'result').write_text('\n'.join(result)+'\n')
+            (Path(tmp)/'apk').write_text(f'''#!/bin/sh
 case "$*" in
  'info -v') cat "{tmp}/installed" ;;
  'add --no-cache busybox={version} busybox-binsh={version} ssl_client={version}') cp "{tmp}/result" "{tmp}/installed"; exit {code} ;;
  *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 ''');(Path(tmp)/'apk').chmod(0o755)
-        run=subprocess.run(['/bin/sh','-c',step],capture_output=True,env={'PATH':tmp+':'+os.environ['PATH'],'TMPDIR':tmp})
-        assert (run.returncode==0) is accepted, (name,run)
+            run=subprocess.run(['/bin/sh','-c',step],capture_output=True,env={'PATH':tmp+':'+os.environ['PATH'],'TMPDIR':tmp})
+            assert (run.returncode==0) is accepted, (name,run)
+    return step
+
+
+server_step=busybox_step(docker.split('USER 1000')[0])
 print('PASS: BusyBox packages of the server image: exact corrected version, no other package changes (apk simulated)')
+
+# the integration image has the same steps with its own pins, and stays as small as it was.
+sidecar=(root/'integrations/Dockerfile').read_text()
+failures,bases=gate['check_dockerfile'](sidecar)
+assert not failures and len(bases)==1 and re.fullmatch(r'node:26\.\d+\.\d+-alpine3\.\d+@sha256:[0-9a-f]{64}',bases[0]), (failures,bases)
+sidecar_step=busybox_step(sidecar.split('USER node')[0])
+pin=re.compile(r'fixed=[^;]+;')
+assert pin.sub('',sidecar_step)==pin.sub('',server_step), 'the package steps of the two images must check the same things'
+assert sidecar.split('RUN node -e "',1)[1].split('"\n',1)[0]==floor, 'the Node.js floors of the two images differ'
+assert sidecar.rstrip().endswith('WORKDIR /app\nCOPY sbom.mjs service.mjs ./\nRUN install -d -o node -g node /state /feedback /exports\nUSER node\nCMD ["node","service.mjs"]')
+assert sidecar.count('COPY ')==1 and sidecar.count('RUN ')==4 and not re.search(r'^(ENV|ARG|EXPOSE|VOLUME|ADD|ENTRYPOINT)\b',sidecar,re.M)
+assert 'rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm' in sidecar
+assert '! command -v npm && ! command -v npx' in sidecar and 'test -z "$(ls -A /usr/local/lib/node_modules)"' in sidecar
+for name in ('service.mjs','sbom.mjs'):  # why npm is not needed: the service imports only Node.js itself and its own file
+    imports=re.findall(r"^import .* from '([^']+)'",(root/'integrations'/name).read_text(),re.M)
+    assert imports and all(x.startswith('node:') or x=='./sbom.mjs' for x in imports) and 'child_process' not in str(imports), (name,imports)
+print('PASS: integration image: pinned base, Node.js floor, corrected BusyBox, no npm, unchanged service, user and command')
 
 
 def upgrade_commit_order():

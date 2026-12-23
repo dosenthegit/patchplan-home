@@ -181,6 +181,22 @@ def main():
         assert linux.count('run: ' + command) == 1, command
     assert linux.index(dev_smoke) < linux.index(signed_build) < linux.index(signed_smoke)
     assert 'name: signed-test-image-metadata' in linux and 'path: signed-test-image-metadata.json' in linux
+    # The integration image is built, run, scanned and compared by every run, in this order.
+    steps = [f'run: bash scripts/integration-image.sh {part} "$RUNNER_TEMP/integration-image"' for part in ('build', 'runtime', 'scan', 'compare')]
+    assert all(linux.count(step) == 1 for step in steps), 'mandatory integration image steps'
+    positions = [linux.index(signed_smoke), *map(linux.index, steps), linux.index('name: integration-image-evidence')]
+    assert positions == sorted(positions)
+    assert 'agent-menu integration-scan image-packages production-pipeline; do' in linux
+    integration = (ROOT / 'scripts/integration-image.sh').read_text()
+    for required in ('set -euo pipefail', 'baseline=819c72a39187480c3591392c6bd750b6cf901819', '--platform linux/amd64', '--no-cache', '--target scanner-export',
+                     'env -i ', '--scanners vuln --list-all-pkgs --ignorefile /dev/null', 'docker save', '--format cyclonedx',
+                     'verify "$work/corrected.trivy.json" "$out/corrected" "$out/scanner.json" || failed=1', 'return "$failed"',
+                     'runtime.test.py "$(tag corrected)"', 'runtime.test.py "$(tag baseline)"'):
+        assert required in integration, 'integration image check: ' + required
+    assert integration.count('--record-findings') == 1 and '/baseline" "$out/scanner.json" --record-findings' in integration
+    for forbidden in ('--severity', '--ignore-unfixed', '--vex', '--ignore-policy', '--skip-files', '--skip-dirs', '--push', 'docker push', 'docker login',
+                      '|| true', '|| :', 'set +e', '--allow-untrusted'):
+        assert forbidden not in integration, 'integration image check: ' + forbidden
     build_script = (ROOT / 'scripts/build-lab-image.sh').read_text()
     smoke = (ROOT / 'scripts/image-runtime-smoke.sh').read_text()
     for source in (wf, build_script, smoke):

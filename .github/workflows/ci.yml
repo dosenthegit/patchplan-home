@@ -51,7 +51,7 @@ jobs:
       - name: Bash release script syntax
         run: |
           set -euo pipefail
-          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh scripts/ci-apt-install.sh; do
+          for script in scripts/production-sign.sh scripts/production-candidate.sh scripts/production-publish.sh scripts/build-lab-image.sh scripts/check-buildkit-provenance.sh scripts/ci-apt-install.sh scripts/integration-image.sh; do
             bash -n "$script"
           done
       - name: qemu-img for the lab driver test (fresh package index, at most three attempts)
@@ -73,7 +73,7 @@ jobs:
       - name: Python suites
         run: |
           set -e
-          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-workflow windows-task-policy agent-menu image-packages production-pipeline; do python3 -I scripts/$t.test.py; done
+          for t in release-verify release-gate home-build home-online home-enrollment uninstall-receipt local-guard-policy reproducible-build ci-workflow windows-task-policy agent-menu integration-scan image-packages production-pipeline; do python3 -I scripts/$t.test.py; done
           python3 -I scripts/check-shared-sources.py
           python3 -I scripts/check-git-files.py
           python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
@@ -101,6 +101,19 @@ jobs:
       - name: Keep the signed regression image metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: signed-test-image-metadata, path: signed-test-image-metadata.json, if-no-files-found: error}
+      # The separate integration image. Its results are no release evidence for the server image.
+      - name: Integration image, unchanged baseline and two builds of this commit
+        run: bash scripts/integration-image.sh build "$RUNNER_TEMP/integration-image"
+      - name: Integration image, service, TLS and delivery in real containers
+        run: bash scripts/integration-image.sh runtime "$RUNNER_TEMP/integration-image"
+      - name: Integration image, scan with a current database and zero findings
+        run: bash scripts/integration-image.sh scan "$RUNNER_TEMP/integration-image"
+      - name: Integration image, only the planned differences
+        run: bash scripts/integration-image.sh compare "$RUNNER_TEMP/integration-image"
+      - name: Keep the integration image results, also of a failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: integration-image-evidence, path: "${{ runner.temp }}/integration-image", if-no-files-found: error}
   windows:
     runs-on: windows-latest
     steps:
