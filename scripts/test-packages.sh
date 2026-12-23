@@ -13,4 +13,5 @@ for name in base next foreign; do
   echo "PASS: $name: $(find "$out/$name" -name '*.zip' | wc -l) packages, signed with a disposable key"
 done
 rm -rf -- "$out/bin" "$out/release-sign" "$out"/*.pem
-test -z "$(grep -rl 'PRIVATE KEY' "$out")"
+# The programs contain the words themselves; a key file is a line of its own.
+if grep -rqaE -- '^-----BEGIN [A-Z ]*PRIVATE KEY-----$' "$out"; then echo 'A private key is left' >&2; exit 1; fi
