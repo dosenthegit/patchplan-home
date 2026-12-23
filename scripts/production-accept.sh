@@ -15,7 +15,9 @@ pipeline verify-ci "$work/ci"
 docker pull --quiet --platform linux/amd64 "$ref"
 container=$(docker create "$ref")
 trap 'docker rm "$container" >/dev/null' EXIT
-docker cp "$container":/app/home-packages "$work/packages"
+# The directory in the image is read-only; docker cp could not fill its own copy without root.
+mkdir "$work/packages"
+docker cp "$container":/app/home-packages - | tar -x -C "$work/packages" --strip-components=1
 docker rm "$container" >/dev/null
 trap - EXIT
 cases=$(python3 -I -c 'import json; print(",".join(json.load(open("release/ci-contract.json"))["candidateCases"]))')

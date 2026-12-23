@@ -100,7 +100,9 @@ jobs:
           set -euo pipefail
           container=$(docker create patchplan-home:ci-signed)
           sudo mkdir /app
-          docker cp "$container":/app/home-packages "$RUNNER_TEMP/home-packages"
+          # The directory in the image is read-only; docker cp could not fill its own copy without root.
+          mkdir "$RUNNER_TEMP/home-packages"
+          docker cp "$container":/app/home-packages - | tar -x -C "$RUNNER_TEMP/home-packages" --strip-components=1
           docker rm "$container" > /dev/null
           sudo mv "$RUNNER_TEMP/home-packages" /app/home-packages
           PATCHPLAN_TIMEZONE=Europe/Stockholm node scripts/build.mjs

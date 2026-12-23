@@ -15,7 +15,9 @@ read -r ref index version < <(python3 -I -c 'import json, sys; d = json.load(ope
 docker pull --quiet --platform linux/amd64 "$ref"
 cid=$(docker create "$ref")
 trap 'docker rm "$cid" >/dev/null' EXIT
-docker cp "$cid":/app/home-packages "$work/packages"
+# The directory in the image is read-only; docker cp could not fill its own copy without root.
+mkdir "$work/packages"
+docker cp "$cid":/app/home-packages - | tar -x -C "$work/packages" --strip-components=1
 docker rm "$cid" >/dev/null
 trap - EXIT
 bash scripts/scan-image.sh remote "$ref" "$work/scan"

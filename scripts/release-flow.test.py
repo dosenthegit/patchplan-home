@@ -68,7 +68,12 @@ if tool == 'docker':
         put({'localId': config, 'os': 'linux', 'architecture': 'amd64', 'repoDigests': [a[-1]]})
     elif a[0] == 'create': digest(a[1]); print(a[1].split('sha256:')[1])
     elif a[0] == 'cp':
-        i, path = a[1].split(':'); assert path == '/app/home-packages'; shutil.copytree(S / 'images' / i, a[2])
+        i, path = a[1].split(':'); assert path == '/app/home-packages'
+        # Like the real one: the directory is read-only (0555), so a copy to a path fails without root.
+        if a[2] != '-': sys.exit('open ' + a[2] + '/INSTALL-SHA256SUMS: permission denied')
+        import tarfile
+        def mode(t): t.mode = 0o555 if t.isdir() else 0o444; return t
+        with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as t: t.add(S / 'images' / i, 'home-packages', filter=mode)
     elif a[0] == 'run':
         ref, path = a[-2:]; i = digest(ref).split(':')[1]
         print(sha((S / 'trivy').read_bytes() if path == '/usr/local/bin/trivy' else (S / 'images' / i / 'RELEASE-INDEX.json').read_bytes()), path)
