@@ -80,6 +80,14 @@ def guest(cases, work, lab):
             # A clean machine: also what the product keeps after a full removal (history, trust, results).
             self.ps(r"Get-ChildItem 'C:\Program Files' -Force | ? Name -match '^Patchplan' | Remove-Item -Recurse -Force")
 
+        def maint(self, operation, *more, ok=True, **k):
+            for _ in range(8):  # the tool refuses while the task of this minute runs, as it should
+                r = super().maint(operation, *more, ok=False, **k)
+                if not r.returncode or not re.search('PPH_TASK_BUSY|task is running|Task became active|when (it is )?idle', r.stdout + r.stderr): break
+                time.sleep(15)
+            if ok and r.returncode: raise SystemExit(f'{operation} FAILED ({r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
+            return r if not ok else r.stdout.strip()
+
         def remove_all(self): return self.maint('Uninstall', '-Full', '-Confirm FULL')
 
         def tty(self, cmd, answers, timeout=900):
@@ -112,9 +120,9 @@ def guest(cases, work, lab):
         L.ps(f"Enable-ScheduledTask -TaskName '{task}' | Out-Null"); L.cycle(); need(L.agent(), 'enabled again')
 
     def policy(L):
-        pol = L.ps(f"(Get-FileHash '{cases['G']}\\{cases['CH']}.json').Hash")
+        mine = "(Get-FileHash '" + cases['A'] + "\\runner.json').Hash;Test-Path '" + cases['G'] + "\\" + cases['CH'] + ".json'"; pol = L.ps(mine)
         for what, k in (('bulk', {}), ('selected', {'packages': ['KB5000001']}), ('restart', {'action': 'reboot'})): L.denied('Inventory only, ' + what, 'LOCAL_POLICY_DENIED', **k)
-        need(L.ps(f"(Get-FileHash '{cases['G']}\\{cases['CH']}.json').Hash") == pol, 'local policy unchanged')
+        need(L.ps(mine) == pol and pol.endswith('False'), 'local rights unchanged, and still no Guard policy that would allow a change')
         L.install('managed'); pol = L.ps(f"(Get-FileHash '{cases['G']}\\{cases['CH']}.json').Hash")
         L.denied('Managed, bulk', 'BULK_PATCH_NOT_ALLOWED'); L.denied('Managed, restart', 'REBOOT_NOT_ALLOWED', action='reboot'); L.denied('Managed, expired', 'START_WINDOW_EXPIRED', packages=['KB5000001'], deadline=1)
         need(L.ps(f"(Get-FileHash '{cases['G']}\\{cases['CH']}.json').Hash") == pol and L.authorizations() == 0, 'local policy unchanged, Guard authorized nothing'); L.upstream('real')

@@ -71,7 +71,7 @@ class Windows(Lab):
 
     def enroll(self, profile, code, retained=None):
         self.tested_server()
-        cmd = self.api('GET', '/api/security')['installCommands']['windows']
+        cmd = self.api('GET', '/api/security')['installCommands'][CH]
         sums = (Path(self.c['packages']) / 'INSTALL-SHA256SUMS').read_text()
         need(any(l.split()[0].lower() in cmd.lower() for l in sums.splitlines() if '-windows-install.ps1' in l), 'the command shown by the server carries the launcher hash of the approved release sheet')
         choice = {'inventory': '1', 'managed': '2', 'full': '3'}[profile]
