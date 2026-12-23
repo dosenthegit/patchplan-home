@@ -118,7 +118,10 @@ def scenario(work, old, new):
     sqlite3.connect(db).execute('PRAGMA wal_checkpoint(TRUNCATE)'); before = digest(); old.start(); code = old.p.wait(60)
     need(code != 0 and digest() == before and 'PPH_DATABASE_NEWER' in (work / 'current.log').read_text(), 'the older release refuses the newer database and changes nothing')
     for f in work.glob('data/patchplan-home.sqlite*'): f.unlink()
-    shutil.copy2(copies()[0], db)
+    # A power cut can leave an unfinished copy under its final name. The finished migration made and checked
+    # the newest one (docs/MAINTENANCE.md).
+    newest = copies()[-1]; need(schema(newest) == 1 and sqlite3.connect(newest).execute('PRAGMA integrity_check').fetchone()[0] == 'ok', 'the copy of the finished migration is complete, with schema 1')
+    shutil.copy2(newest, db)
     if os.geteuid() == 0 and old.image: os.chown(db, 1000, 1000)
     old.start(); need(old.ready() and [h['id'] for h in data(old)] == [host], 'return to the older release through the copy: the host is there'); old.stop()
     for f in work.glob('data/patchplan-home.sqlite*'): f.unlink()

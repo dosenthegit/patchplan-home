@@ -904,12 +904,68 @@ def recent(value, now, check, where):
         return check(False, where + ' has no valid time')
 
 
+COUNTS = ('tap', 'go', 'unittest', 'marks', 'case', 'exit')
+UNFINISHED = re.compile(r'^\W*(SKIP|SKIPPED|BLOCKED|NOT RUN|TODO|PARTIAL)\b', re.M)
+
+
+def count_results(kind, text):
+    """How many checks a test log proves: (passed, reason to refuse or None). An exit status of zero says
+    only that a program ended. Only "exit" is judged by it, for the tools whose own contract that is."""
+    if kind == 'exit':
+        return None, None
+    text = text.replace('\r\n', '\n')
+    halted = UNFINISHED.search(text)
+    if halted:
+        return 0, 'a skipped or unfinished check: ' + halted[0].strip()[:40]
+    if kind == 'tap':
+        rows = re.findall(r'^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$', text, re.M)
+        n = {k: int(v) for k, v in rows}
+        if len(rows) != 6 or len(n) != 6:
+            return 0, 'no summary, or not exactly one'
+        if n['tests'] != n['pass'] or n['fail'] or n['cancelled'] or n['skipped'] or n['todo'] or re.search(r'^\s*not ok\b|^\s*ok\b.* # (SKIP|TODO)\b', text, re.M | re.I):
+            return n['pass'], 'not every test passed, or the summary contradicts itself: ' + ', '.join(f'{k} {v}' for k, v in n.items())
+        return n['pass'], None
+    if kind == 'go':
+        passed, begun = (len(re.findall(p, text, re.M)) for p in (r'^\s*--- PASS: ', r'^=== RUN '))
+        bad = re.search(r'^\s*--- (FAIL|SKIP): .*|^(FAIL|panic:)\b.*', text, re.M)
+        ended = re.search(r'^ok\s+\S+\s+[0-9.]+s', text, re.M)
+        return passed, bad[0].strip()[:80] if bad else None if ended and begun == passed else f'{begun} tests began, {passed} passed, ' + ('' if ended else 'no ') + 'package result'
+    if kind == 'unittest':
+        ran, verdicts = re.findall(r'^Ran (\d+) tests? in [0-9.]+s$', text, re.M), re.findall(r'^(OK|FAILED)\b(.*)$', text, re.M)
+        return int(ran[0]) if len(ran) == 1 else 0, None if len(ran) == 1 and verdicts == [('OK', '')] else 'no complete unittest result'
+    lines = text.rstrip().split('\n')
+    if kind == 'case':
+        return len(re.findall(r'^ok   \S', text, re.M)), None if re.fullmatch(r'CASE PASSED [a-z0-9-]+', lines[-1]) else 'the case did not reach its end'
+    if kind == 'marks':
+        bad = re.search(r'^FAIL(ED)?\b.*', text, re.M)
+        return len(re.findall(r'^PASS\b', text, re.M)), bad[0][:80] if bad else None
+    return 0, 'unknown way of counting'
+
+
+def enough(test, kind, minimum, text):
+    """(passed, problem) of one mandatory test."""
+    passed, problem = count_results(kind, text)
+    if not problem and kind != 'exit' and passed < minimum:
+        problem = f'{passed} results, at least {minimum} are required'
+    return passed, problem and f'{test}: {problem}'
+
+
+def check_contract(contract, check, where):
+    """Every test says how it proves that it ran, and how many results it must have."""
+    ok = isinstance(contract, dict) and contract.get('schema') == 'patchplan-home-ci-contract-v2' and bool(contract.get('jobs'))
+    for job in (contract['jobs'].values() if ok else ()):
+        for test, w in job['tests'].items():
+            exact = {'kind', 'groups', 'count', *(('reason',) if w.get('count') == 'exit' else ('minimum',))}
+            ok &= bool(check(set(w) == exact and w['count'] in COUNTS and (w['count'] == 'exit' and bool(w['reason']) or type(w.get('minimum')) is int and w['minimum'] > 0), where + test + ' has no rule for its results'))
+    return ok
+
+
 def check_ci(doc, contract, expected, check, now=None):
     """The results of one complete CI run against release/ci-contract.json. Every test, no unknown one."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     where = 'CI results: '
     fields = {'schema', 'repository', 'commit', 'run', 'attempt', 'event', 'ref', 'contractSha256', 'jobs', 'tests', 'reproducedFiles', 'scans', 'finishedAt'}
-    if not check(isinstance(contract, dict) and contract.get('schema') == 'patchplan-home-ci-contract-v1' and isinstance(doc, dict) and set(doc) == fields
+    if not check(check_contract(contract, check, where) and isinstance(doc, dict) and set(doc) == fields
                  and doc['schema'] == contract['resultSchema'] and isinstance(doc['jobs'], dict) and isinstance(doc['tests'], dict) and isinstance(doc['scans'], dict), where + 'unknown format'):
         return
     for k, v in expected.items():
@@ -929,7 +985,7 @@ def check_ci(doc, contract, expected, check, now=None):
             continue
         check(r['result'] == 'PASS', where + test + ': ' + str(r['result']) + ' is not PASS')
         check(r['job'] == w['job'], where + test + ' ran in another job')
-        check('minimum' not in w or type(r['passed']) is int and r['passed'] >= w['minimum'], where + f"{test}: {r['passed']} cases, at least {w.get('minimum')} are required")
+        check(r['passed'] is None if w['count'] == 'exit' else type(r['passed']) is int and r['passed'] >= w['minimum'], where + f"{test}: {r['passed']} results, at least {w.get('minimum')} are required")
         try:
             check(_parse_time(r['startedAt']) <= _parse_time(r['finishedAt']) <= now + datetime.timedelta(minutes=5) and HEX64.fullmatch(r['logSha256']), where + test + ': no log or an impossible time')
         except (ValueError, TypeError):
@@ -939,7 +995,9 @@ def check_ci(doc, contract, expected, check, now=None):
         for name, scan in doc['scans'].items():
             check(scan.get('severities') == dict.fromkeys(SEVERITIES, 0) and scan.get('accepted') is True and SHA256_REF.fullmatch(str(scan.get('imageId'))) and scan.get('files'), where + name + ' image: findings or no accepted scan')
             recent(scan.get('scannedAt'), now, check, where + 'scan of the ' + name + ' image')
-        compared = doc['scans']['integration'].get('comparison') or {}
+        exact = doc['scans']['integration']
+        check(HEX64.fullmatch(str(exact.get('archive'))) and {'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt'} <= set(exact.get('files') or {}), where + 'the integration image cannot be identified for a later scan')
+        compared = exact.get('comparison') or {}
         check(compared.get('accepted') is True and HEX64.fullmatch(str(compared.get('sha256'))), where + 'the integration image has unplanned differences')
 
 
@@ -949,7 +1007,7 @@ def verify_release_evidence(directory, V, expected, entries, index_raw, external
     where = 'Release evidence'
     contract = json.loads((ROOT / 'release/ci-contract.json').read_text())
     policy = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['serverImage']
-    if not check(contract.get('schema') == 'patchplan-home-ci-contract-v1' and contract.get('jobs') and contract.get('candidateCases'), 'release/ci-contract.json has an unknown format'):
+    if not check(check_contract(contract, check, where + ': ') and contract.get('candidateCases'), 'release/ci-contract.json has an unknown format'):
         return []
     path = directory / 'release-evidence.json'
     if not check(path.is_file() and not path.is_symlink(), where + ': no release-evidence.json'):
@@ -987,7 +1045,7 @@ def verify_release_evidence(directory, V, expected, entries, index_raw, external
     if ci is not None:
         check(ci.get('contractSha256') == hashlib.sha256((ROOT / 'release/ci-contract.json').read_bytes()).hexdigest(), where + ': CI used another contract')
         check_ci(ci, contract, dict(repository=flow.get('repository'), commit=expected['gitCommit'], ref='refs/heads/main'), check, now)
-        check(ci.get('event') in ('push', 'workflow_dispatch'), where + ': CI was not started by a push or by hand')
+        check(ci.get('event') in ('push', 'workflow_dispatch', 'schedule'), where + ': CI was not started by a push, by hand or by its schedule')
         check(doc['ci'] == {k: ci.get(k) for k in ('run', 'attempt')}, where + ': another CI run')
     # Risk: calculated again from Git with the policy of this checkout.
     risk = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))
@@ -998,8 +1056,8 @@ def verify_release_evidence(directory, V, expected, entries, index_raw, external
     check(plan is not None and doc['plan'] == plan, where + ': the risk plan is not the one calculated from Git')
     try:
         # Which policy is approved is decided outside this commit, by the protected environment.
-        check(doc['policy'] == {'protectedSha256': risk['policy_digest'](ROOT, expected['gitCommit'])}, where + ': made with another release policy')
-    except (ValueError, OSError, subprocess.SubprocessError):
+        check(set(doc['policy']) == {'revision', 'protectedSha256'} and doc['policy']['protectedSha256'] == risk['approved_policy'](ROOT, doc['policy']['revision'], expected['gitCommit']), where + ': made with another release policy')
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
         check(False, where + ': the release policy cannot be read')
     tests = [t for job in contract['jobs'].values() for t in job['tests'].values()]
     for group in (plan or {}).get('groups', []):

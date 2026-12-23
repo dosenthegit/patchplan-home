@@ -13,7 +13,7 @@
 | R-SECURITY | Boundaries and refusals |
 | R-POLICY | The release chain itself |
 
-**The plan never skips a test.** CI runs all groups for every commit, because that takes less than an hour and no selection can then be wrong. The plan tells you what the change touches, whether the release chain needs a new approval, and whether package inputs changed. The gate calculates it again from Git and refuses evidence with another plan or a group without a mandatory test.
+**The plan never skips a test.** CI runs all groups for every commit, because that takes less than an hour and no selection can then be wrong. The plan tells you what the change touches, whether the control chain needs a new approval ([PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md), *The approved policy*), and whether package inputs changed. The gate calculates it again from Git and refuses evidence with another plan or a group without a mandatory test.
 
 Every group, whatever the change is, when
 

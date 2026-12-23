@@ -8,9 +8,11 @@ by commit messages or free text.
 plan: a deterministic list. CI runs every group for every commit, so a plan cannot leave out a test;
 the gate calculates the plan again and refuses a release in which a named group has no result.
 
-policy: run it from a checkout of the approved revision, never from the commit that is judged. Every
-file named by "protected" in release/risk-policy.json (workflows, gate, policy, contract, harness)
-must be the same in the release commit as in the revision that the owner approved.
+policy: run it from a checkout of the approved revision, never from the commit that is judged. The
+control chain must be the same in the release commit as in the revision that the owner approved: every
+file that "protected" in release/risk-policy.json matches (workflows, gate, contract, all tests and
+their helpers, signer, package builder and verifiers), every file that no component knows, and every
+stage of the Dockerfile that is not listed as product, above all the scanner.
 """
 import argparse
 import hashlib
@@ -97,22 +99,59 @@ def plan(repo, commit, base=None, rules=None):
         names.update(ids)
         groups.update(g for c in found for g in c['groups']) if found else groups.update(everything)
         changes.append(dict(path=path.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace'), before=old.get(path), after=new.get(path), components=ids))
-    doc.update(components=sorted(names), groups=sorted(groups), changes=changes, protectedChanges=protected(old, new, rules),
+    doc.update(components=sorted(names), groups=sorted(groups), changes=changes, protectedChanges=differences(control_chain(repo, base, rules), control_chain(repo, commit, rules)),
                packageInputsChanged=bool(names & {'unknown', *PACKAGE_INPUTS}))
     return doc
 
 
-def protected(old, new, rules):
-    return sorted(p for p in {*old, *new} if old.get(p) != new.get(p) and any(re.fullmatch(x, p) for x in rules['protected']))
+def stages(text, rules):
+    """{stage: digest} of a Dockerfile without its product stages. The references of ordinary base images
+    are left out, so that such an update stays an ordinary change; those of the scanner count.
+    ValueError for anything that this simple reading could misunderstand."""
+    if re.search(r'^\s*#\s*[a-z]+\s*=', text, re.I | re.M) or '<<' in text or '\r' in text:
+        raise ValueError('directive, heredoc or carriage return')
+    found, name = {'(before the first stage)': ''}, '(before the first stage)'
+    continued = False
+    for line in text.split('\n'):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        if not continued and re.match(r'\s*from\b', line, re.I):
+            m = re.fullmatch(r'FROM (\S+)(?: AS ([a-z][a-z0-9-]*))?', line)
+            name = (m[2] or '(final)') if m else ''
+            if not m or name in found:
+                raise ValueError('unreadable or repeated stage')
+            found[name] = ''
+            if name not in rules['scannerStages']:
+                line = re.sub(r':[^\s:@]+@sha256:[a-f0-9]{64}', '', line)
+        continued = line.endswith('\\')
+        found[name] += line + '\n'
+    return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in found.items() if k not in rules['productStages']}
 
 
-def protected_digest(files, rules):
-    rows = sorted((p, e) for p, e in files.items() if any(re.fullmatch(x, p) for x in rules['protected']))
-    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+def control_chain(repo, commit, rules):
+    """{path: "mode blob"} of everything that decides whether a release is good."""
+    files = tree(repo, commit)
+    chain = {p: e for p, e in files.items() if any(re.fullmatch(x, p) for x in rules['protected']) or (p != 'Dockerfile' and components(p, (e,), rules) is None)}
+    if 'Dockerfile' in files:
+        try:
+            if not files['Dockerfile'].startswith('100644 '):
+                raise ValueError('not an ordinary file')
+            chain.update({'Dockerfile, stage ' + k: v for k, v in stages(git(repo, 'show', commit + ':Dockerfile').decode(), rules).items()})
+        except ValueError:  # what cannot be read is compared as a whole
+            chain['Dockerfile'] = files['Dockerfile']
+    return chain
+
+
+def differences(old, new):
+    return sorted(p for p in {*old, *new} if old.get(p) != new.get(p))
+
+
+def protected_digest(chain):
+    return hashlib.sha256(json.dumps(sorted(chain.items())).encode()).hexdigest()
 
 
 def policy_digest(repo, commit):
-    return protected_digest(tree(repo, commit), policy())
+    return protected_digest(control_chain(repo, commit, policy()))
 
 
 def approved_policy(repo, revision, commit, rules=None):
@@ -120,13 +159,13 @@ def approved_policy(repo, revision, commit, rules=None):
     rules = rules or policy()
     if not comparable(repo, revision, commit):
         raise ValueError('The approved policy revision is missing, is no full commit ID or is not part of the history of the release commit')
-    old, new = tree(repo, revision), tree(repo, commit)
-    if not rules.get('protected') or old.get('release/risk-policy.json') is None:
+    if not rules.get('protected') or tree(repo, revision).get('release/risk-policy.json') is None:
         raise ValueError('The approved revision has no release policy')
-    changed = protected(old, new, rules)
+    old, new = control_chain(repo, revision, rules), control_chain(repo, commit, rules)
+    changed = differences(old, new)
     if changed:
         raise ValueError('The release chain differs from the approved policy revision; the owner must review and approve a new one (docs/PRODUCTION-RELEASE.md): ' + ', '.join(changed[:20]) + (f' and {len(changed) - 20} more' if len(changed) > 20 else ''))
-    return protected_digest(new, rules)
+    return protected_digest(new)
 
 
 def summary(doc):

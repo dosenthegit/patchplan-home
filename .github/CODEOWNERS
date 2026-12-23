@@ -7,3 +7,5 @@
 /packaging/                   @dosenthegit
 /guard/                       @dosenthegit
 /Dockerfile                   @dosenthegit
+/tools/                       @dosenthegit
+*_test.go                     @dosenthegit

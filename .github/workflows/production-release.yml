@@ -1,6 +1,7 @@
 # The one way to release Patchplan Home. Start it on main ("Run workflow"); everything else is found,
 # built, tested, checked and written here. Two approvals by the owner are the only stops:
-# production-signing before the key is used, production-publish before anything becomes public.
+# production-signing before the key is used, production-publish before anything becomes public. Behind each
+# of them the approved release policy judges this commit first, with its own program.
 # States, recovery and the one-time setup: docs/PRODUCTION-RELEASE.md.
 name: production release
 on:
@@ -47,6 +48,7 @@ jobs:
       PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
       ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
       LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
+      POLICY_REVISION: ${{ vars.PATCHPLAN_POLICY_REVISION }}
       GH_TOKEN: ${{ github.token }}
     outputs:
       attempt: ${{ github.run_attempt }}
@@ -60,6 +62,15 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0  # the ledger of published packages is checked with its history
           persist-credentials: false
+      - name: The approved release policy judges this commit
+        # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
+        # program that compares comes from that approved commit, not from the one to be released.
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
+          git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
+          python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
+          echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with: {go-version: '1.27.5', cache: false}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -177,12 +188,11 @@ jobs:
       - name: Rehearse the publication with the real services; this job has no right to write there
         env:
           EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
-          POLICY_REVISION: ${{ github.sha }}
           REHEARSAL: 'true'
         run: |
           set -euo pipefail
           mkdir -m 700 "$RUNNER_TEMP/patchplan-release-publish"
-          bash scripts/production-publish.sh
+          bash scripts/production-publish.sh verify
       - name: Keep the logs of the agent cases, also of a failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -194,8 +204,10 @@ jobs:
     needs: accept
     environment: production-publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions: {contents: write, actions: read, packages: write, attestations: write, id-token: write}
+    timeout-minutes: 60
+    # GITHUB_TOKEN reads packages only. The public package is written by a separate account, whose token
+    # is a secret of this environment and is given to one step.
+    permissions: {contents: write, pull-requests: write, actions: read, packages: read, attestations: write, id-token: write}
     env:
       PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
       ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
@@ -210,27 +222,37 @@ jobs:
           printf 'DOCKER_CONFIG=%s/patchplan-release-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: {python-version: '3.12'}
-      - name: Install digest-preserving registry copy tool
-        run: bash scripts/ci-apt-install.sh skopeo
       - name: The approved release policy judges this commit
         # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
         # program that compares comes from that approved commit, not from the one to be released.
         run: |
           set -euo pipefail
-          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: the environment production-publish has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
           git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
           python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
-      - name: Verify the full release gate again and publish only the approved digest
+          echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - name: Install digest-preserving registry copy tool
+        run: bash scripts/ci-apt-install.sh skopeo
+      - name: Verify the full release gate again, with new scans of both images
         env:
           REGISTRY_TOKEN: ${{ github.token }}
+          PUBLISHER_PRESENT: ${{ secrets.PATCHPLAN_PUBLISH_TOKEN != '' }}
+          PUBLISH_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}
         run: |
           set -euo pipefail
           mkdir -m 700 "$RUNNER_TEMP/patchplan-release-publish" "$DOCKER_CONFIG"
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset REGISTRY_TOKEN
-          bash scripts/production-publish.sh
+          bash scripts/production-publish.sh verify
+      - name: Reserve the version, then publish only the approved digest
+        env:
+          PUBLISH_TOKEN: ${{ secrets.PATCHPLAN_PUBLISH_TOKEN }}
+          PUBLISH_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}
+        run: bash scripts/production-publish.sh copy
+      - name: Release with the approved files, receipt and ledger pull request
+        run: bash scripts/production-publish.sh release
       - name: Attest the receipt
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
@@ -245,21 +267,3 @@ jobs:
       - name: Remove registry credentials
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/patchplan-release-publish-docker"
-    outputs:
-      attempt: ${{ github.run_attempt }}
-  ledger:
-    # Proposes the append-only entry of release/published-packages.json. It never writes to main.
-    needs: publish
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions: {contents: write, pull-requests: write, actions: write, attestations: read}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RECEIPT_ATTEMPT: ${{ needs.publish.outputs.attempt }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with: {python-version: '3.12'}
-      - name: Propose the ledger entry
-        run: bash scripts/production-ledger.sh

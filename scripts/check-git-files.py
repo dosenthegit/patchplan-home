@@ -49,7 +49,7 @@ def main():
         print(f"Possible credential in tracked file: {path.decode(errors='backslashreplace')!r}", file=sys.stderr)
     if blocked or leaks:
         return 1
-    print(f"Checked {len(paths)} tracked paths: no local files, links or credentials.")
+    print(f"PASS: {len(paths)} tracked paths: no local files, links or credentials.")
     return 0
 
 

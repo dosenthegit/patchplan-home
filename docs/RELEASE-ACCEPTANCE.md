@@ -65,15 +65,17 @@ The optional integration service has an image of its own (`integrations/Dockerfi
 
 `release/ci-contract.json` is the list. Every CI run executes all of it, on GitHub's own runners, and one missing, failed, skipped, unknown or duplicated result refuses the run.
 
+An exit status of zero is not enough. For each test the contract says how its log proves that it ran to its end (`count`) and how many results it must have (`minimum`): the summary of the Node.js tests with every number consistent, each Go test begun and passed, a complete `unittest` result, the end markers of the Python and PowerShell suites, or every check and the last line of an agent case. A log with a skipped, blocked, failed, empty, shortened or contradictory result is refused, by the recorder and again when the results are assembled. Only five tools are judged by their exit status, each with its reason in the contract.
+
 | Basis | Tests | Environment |
 |---|---|---|
 | B1 Regression | Go, Node.js (also as root), Python, PowerShell 5.1 and 7; workflows, scripts, static analysis, shared sources, credentials in files, dependency audit; both kinds of server image built | Linux, Windows |
 | B2 Local security | Guard, policy, tokens, replay, hostile offers, signatures, ACL and file rights: Guard's own suite natively on both systems, and the cases `local-policy`, `revoked-token`, `tampered-package`, `compromised-server` | Linux, Windows, agent container |
-| B3 Lifecycle | the real signed package with systemd, apt and the real server: install, patch exactly one package, interruption, crash, unknown outcome, repair, upgrade, rollback, removal with and without the server. Windows: task, upgrade recovery, maintenance entry and removal | Debian 12 container on amd64 and arm64; Windows runner |
+| B3 Lifecycle | Linux, **15 cases on each architecture**: the real signed package with systemd, apt and the real server: install, patch exactly one package, interruption, crash, unknown outcome, repair, upgrade, rollback, removal with and without the server. Windows: the real signed package with the real server on the runner (`windows.signed-package`): the command from the server, signature, installed files, ACL, scheduled task, start and stop, local policy against hostile offers, repair, altered packages, upgrade, rollback, removal; besides that the component tests in PowerShell 5.1 and 7 | Debian 12 container on amd64 and arm64; Windows Server 2025 runner of GitHub |
 | B4 Server | image started as UID 1000, read-only, without network; sign-in, all pages, one job, refresh and PDF in Chrome; TLS, proxy and direct access, SMTP, backup and restore; migration, power loss and refusal of the database | Docker, Linux |
 | B5 Supply chain | complete signed set, altered and incomplete sets refused, pinned base images, two builds on one machine and one on another architecture with identical bytes, BuildKit provenance | amd64, arm64 |
 | B6 Integration | G01–G09: build twice, runtime with TLS and queues, scan, bill of materials, comparison of files and accounts, together with the real server | Docker |
-| B7 Candidate | the production-signed set and the exact private image: signature, start, registry bytes, configuration, provenance, bill of materials, scan with **no finding of any severity**, five agent cases with those packages | release workflow |
+| B7 Candidate | the production-signed set and the exact private image: signature, start, registry bytes, configuration, provenance, bill of materials, scan with **no finding of any severity**, **five** of the agent cases (`candidateCases` in the contract) with those packages, on amd64 | release workflow |
 | B8 Evidence and risk | risk plan, contract, attestations, policy revision, versions and ledger; the refusals of all of them | CI and release workflow |
 
 What this does **not** test for every release is listed in [COMPATIBILITY.md](COMPATIBILITY.md). A container shares the kernel of its host: these cases are recorded as `container`, never as a machine.
@@ -84,25 +86,28 @@ What this does **not** test for every release is listed in [COMPATIBILITY.md](CO
 
 | File | From |
 |---|---|
-| `ci/ci-results.json` | CI: each test with job, result, time and hash of its log; both scans; the hashes of the packages built twice |
+| `ci/ci-results.json` | CI: each test with job, result, number of checks, time and hash of its log; both scans; the hash of the integration image that was scanned; the hashes of the packages built twice |
 | `candidate/agent-container.json` | the agent cases with the candidate |
 | `build/`, `image/` | BuildKit metadata with provenance, OCI index and manifest, configuration receipt (section 4.4) |
 | `scan/` | Trivy report, CycloneDX bill of materials, time of the vulnerability database, decision |
 
-The manifest also has the versions, commit, source tree, every package hash, the risk plan and the digest of the release policy. The gate calculates plan and policy again and does not believe a stated value.
+The manifest also has the versions, commit, source tree, every package hash, the risk plan, and the revision and digest of the release policy under which the packages were signed. The gate calculates plan and policy again and does not believe a stated value.
 
 ### 4.3 Why it can be trusted
 
 A file that says PASS proves nothing. `scripts/production-pipeline.py` therefore asks GitHub, before signing and again right before publishing:
 
 1. `gh attestation verify` for the CI results, the candidate and the evidence: this repository, exactly this workflow, this commit, `main`, a GitHub-hosted runner. The certificate of the verified attestation must also name exactly this run and attempt.
-2. The CI run as GitHub reports it now: started by a push or by hand on `main`, finished, successful, every job successful on a hosted runner. A pull request, a fork or the weekly run is not accepted.
+2. The CI run as GitHub reports it now: started by a push, by hand or by its schedule on `main`, finished, successful, every job successful on a hosted runner. The newest run of the commit decides; an unfinished, cancelled or failed one is never hidden by an older green one, neither at the start nor right before publishing. A run of a pull request, a fork or another branch neither helps nor blocks.
 3. Artifacts by run, attempt, ID and digest, never "the newest".
 4. The commit is still the head of `main`, and both environments still have a reviewer.
 5. The release chain is the one that the owner approved outside the commit ([PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md)).
 6. The bytes in the registry, the configuration and a new local pull; and a new scan of the same digest with a database loaded at that moment.
+7. A new scan of the integration image, with the same scanner. CI keeps the archive that it scanned, its hash is in the attested results, and the release scans exactly those bytes. Nothing is built again.
 
-Scan and CI may be at most seven days old. An answer that does not come is a refusal.
+When something is published, both scans are at most two hours old. The CI run may be at most seven days old: its scans are not the ones that decide, and its tests do not age by the day. An answer that does not come is a refusal.
+
+The scanner of a release is built from the approved policy revision, not from the commit that is judged, and its stages and base images are part of the protected chain.
 
 **The CVE rule** is `scan_decision` in `scripts/release-gate.py`. CI, candidate, gate and publication use the same script and the same rule: no finding of any severity, complete results, the reviewed scanner modules, a supported operating system, no finding that was corrected before. There is no exception in a release.
 
@@ -128,7 +133,7 @@ Only the release workflow builds a candidate. It supplies the signed package dir
 
 ### 4.5 A published package version never changes
 
-`release/published-packages.json` lists for every published product version its package version, its commit and the SHA-256 of the release index, which names every package with its digest. The gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
+`release/published-packages.json` lists for every published product version its package version, its commit and the SHA-256 of the release index, which names every package with its digest. The gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` reads three more traces, before signing results are used and again before publication: the reservations (branches `ledger/v*`, written before the first public byte), the version tags of the public image, and the GitHub releases. A version that is in one of them but not in the ledger stops the next release, so an interrupted publication cannot be forgotten ([PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md), *When something stops*).
 
 ### 4.6 Synthetic fixtures
 

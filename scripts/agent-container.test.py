@@ -165,6 +165,7 @@ def main():
                     with log_file.open('w') as f, contextlib.redirect_stdout(f):
                         try:
                             L = Container(str(work / 'lab.json'), a.platform); cases[name](L); result = 'PARTIAL' if L.gaps else 'PASS'
+                            print('CASE PASSED' if result == 'PASS' else 'CASE PARTIAL', name)
                         except (Exception, SystemExit) as e: print('FAILED', type(e).__name__, e); result = 'FAIL'
                     if result != 'PASS': failed.append(name); print(log_file.read_text()[-3000:])
                     results.append(dict(id='container.' + name, result=result, startedAt=began, finishedAt=now(), logSha256=hashlib.sha256(log_file.read_bytes()).hexdigest())); print(f'{result} {name} ({time.time() - t:.0f} s)', flush=True)

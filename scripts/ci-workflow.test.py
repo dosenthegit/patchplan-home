@@ -72,20 +72,22 @@ def check_contract(jobs, wf):
     started['agent-arm64-1'].add('agent-arm64.reproducible-build')
     assert "matrix.arch == 'arm64' && matrix.part == 1" in matrix and "matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04'" in matrix
     linux = jobs['linux']
-    ids = set(re.findall(r'ci-evidence\.py run (?:--count (?:tap|go) )?([a-z0-9.-]+) -- ', linux))
+    ids = set(re.findall(r'ci-evidence\.py run ([a-z0-9.-]+) -- ', linux))
     suites = re.search(r'for t in ([a-z0-9 -]+); do\n            python3 -I scripts/ci-evidence\.py run "python\.\$t" -- python3 -I "scripts/\$t\.test\.py"', linux)[1].split()
     modules = re.search(r'for m in ([a-z/: -]+); do', linux)[1].split()
     started['linux'] = ids | {'python.' + t for t in suites} | {'go.' + m.split(':')[1] for m in modules}
     windows = jobs['windows']
     names = [f.name[:-len('.test.ps1')] for f in (ROOT / 'scripts').glob('*.test.ps1')]
-    started['windows'] = {'psscriptanalyzer', *re.findall(r"id='([a-z.-]+)'", windows)} | {s + n for s in ('ps51.', 'ps7.') for n in names}
+    single = lambda name: set(re.findall(r'ci-evidence\.py run ([a-z0-9.-]+) -- ', jobs[name]))
+    started['packages'], started['windows-package'] = single('packages'), single('windows-package')
+    started['windows'] = {*single('windows'), *re.findall(r"id='([a-z.-]+)'", windows)} | {s + n for s in ('ps51.', 'ps7.') for n in names}
     for name, job in contract['jobs'].items():
         assert set(job['tests']) == started[name], (name, sorted(set(job['tests']) ^ started[name]))
     assert set(started) == set(contract['jobs'])
     # Every Python suite of the repository is started somewhere; no file is a forgotten test.
-    others = {'home-setup-isolated', 'agent-container', 'reproducible-build'}
+    others = {'home-setup-isolated', 'agent-container', 'reproducible-build', 'windows-package'}
     assert {f.name[:-len('.test.py')] for f in (ROOT / 'scripts').glob('*.test.py')} == {*suites, *others}
-    for name in ('linux', 'windows', 'agent'):
+    for name in ('linux', 'windows', 'agent', 'packages', 'windows-package'):
         block = jobs[name]
         assert block.count('evidence-' + ('agent-${{ matrix.arch }}-${{ matrix.part }}' if name == 'agent' else name) + '-${{ github.run_attempt }}') == 1 and block.count('ci-evidence.py job ') == 1
         assert block.rindex('ci-evidence.py run ' if name != 'agent' else 'ci-evidence.py cases') < block.index('ci-evidence.py job ')
@@ -93,7 +95,7 @@ def check_contract(jobs, wf):
     assert 'pattern: "evidence-*-${{ github.run_attempt }}"' in ready and ready.index('ci-evidence.py assemble') < ready.index('attest-build-provenance') < ready.index('name: "ci-results-${{ github.run_attempt }}"')
     # Fixed runners, no stored token in a checkout, and rights only where something is attested.
     assert set(re.findall(r'runs-on: (?!\$)(\S+)', wf)) == {'ubuntu-24.04', 'windows-2025'} and 'self-hosted' not in wf
-    assert wf.count('persist-credentials: false') == wf.count('actions/checkout@') == 4 and wf.count('write') == ready.count('write') == 2
+    assert wf.count('persist-credentials: false') == wf.count('actions/checkout@') == 6 and wf.count('write') == ready.count('write') == 2
 
 
 def main():
@@ -103,7 +105,11 @@ def main():
     check_apt_install(wf)
     # No Node or Go test is skipped, neither as the ordinary user of the runner nor as root: they are
     # counted (scripts/ci-evidence.test.py), and the contract says how many there must be.
-    assert '--count tap node.suite -- node --test' in wf and '--count tap node.database-root -- sudo env' in wf and wf.count('run --count go ') == 2
+    counted = {t: w['count'] for j in json.loads((ROOT / 'release/ci-contract.json').read_text())['jobs'].values() for t, w in j['tests'].items()}
+    assert 'run node.suite -- node --test --test-reporter=tap' in wf and 'node.database-root -- sudo env' in wf and '--count' not in wf
+    assert {counted['node.suite'], counted['node.database-root']} == {'tap'} and all((counted[t] == 'go') == t.startswith('go.') for t in counted)
+    # The exit status alone is enough only for tools whose whole result it is, never for a test of this repository.
+    assert {t for t, c in counted.items() if c == 'exit'} == {'actionlint', 'npm-audit', 'image.build', 'image.signed-build', 'integration.build'}
     for test in (ROOT / 'scripts').glob('*.test.mjs'):
         assert not re.search(r'getuid[^\n]*skip|skip:[^\n]*getuid|\.(skip|todo)\(', test.read_text()), test.name
     # CI-02/CI-03: Windows PowerShell 5.1 needs the real SystemRoot for its cryptographic provider, and
@@ -115,7 +121,7 @@ def main():
     recovery = (ROOT / 'scripts/windows-upgrade-recovery.test.ps1').read_text()
     assert "$code -eq $killed -and $found['cut'] -ceq [string]$At" in recovery and '$points -ne $r.steps' in recovery
     jobs = job_blocks(wf)
-    assert set(jobs) == {'linux', 'agent', 'windows', 'release-readiness'}, sorted(jobs)
+    assert set(jobs) == {'linux', 'agent', 'windows', 'packages', 'windows-package', 'release-readiness'}, sorted(jobs)
     check_contract(jobs, wf)
     m = re.search(r'needs: \[([^\]]*)\]', jobs['release-readiness'])
     needs = {x.strip() for x in m.group(1).split(',')} if m else set()

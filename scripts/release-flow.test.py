@@ -48,7 +48,15 @@ def step(op, effect):
     state['calls'].append(op); when = fault(op)
     if when != 'before': effect(); save()
     if when: save(); sys.exit('SIMULATED interruption: ' + when + ' ' + op)
-def git(*x): return subprocess.run(['git', '-C', state['origin'], *x], capture_output=True, text=True)
+def git(*x): return subprocess.run([state['git'], '-C', state['origin'], *x], capture_output=True, text=True)
+def identity(file):
+    # Who is signed in at the registry: the token of the workflow or the separate account.
+    f = Path(file)
+    auth = json.loads(f.read_text()).get('auths', {}).get('ghcr.io', {}).get('auth') if f.is_file() else None
+    return {'publisher:publishing-credential': 'publisher', 'actor:simulated': 'workflow'}.get(base64.b64decode(auth or '').decode())
+def may_write(who, name):
+    # The access settings of docs/PRODUCTION-RELEASE.md, One-time setup.
+    if who not in state['access'][name.rpartition('/')[2]]: sys.exit('denied: permission_denied: write_package ' + name + ' by ' + str(who))
 sha = lambda b: hashlib.sha256(b).hexdigest()
 def digest(ref):
     name, _, d = ref.partition('@')
@@ -60,6 +68,7 @@ if state.get('offline') == tool: sys.exit(tool + ': network is unreachable')
 if tool == 'docker':
     if a[:2] == ['buildx', 'build'] and '--target' in a:
         d = Path(opt('--output').split('dest=')[1]); d.mkdir(parents=True); shutil.copy(S / 'trivy', d / 'trivy')
+        state['scannerSources'].append(a[-1]); save()
     elif a[:2] == ['buildx', 'build']:
         exec((S / 'build.py').read_text())
     elif a[:4] == ['buildx', 'imagetools', 'inspect', '--raw']: put(blob(digest(a[4])))
@@ -82,7 +91,8 @@ if tool == 'docker':
 elif tool == 'skopeo':
     if a[0] == 'inspect': d = digest(a[-1][len('docker://'):]); put(blob(json.loads(blob(d))['config']['digest']))
     else:
-        assert a[:3] == ['copy', '--all', '--preserve-digests'], a
+        assert a[:3] == ['copy', '--all', '--preserve-digests'] and identity(opt('--src-authfile')) == 'workflow', a
+        may_write(identity(opt('--dest-authfile')), a[-1][len('docker://'):].rpartition(':')[0])
         source, (name, _, tag) = a[-2][len('docker://'):], a[-1][len('docker://'):].rpartition(':')
         d = digest(source)
         def copy():
@@ -91,6 +101,8 @@ elif tool == 'skopeo':
             if tag in state['tags'].setdefault(name, {}): state['calls'].append('OVERWRITE')
             state['tags'][name][tag] = d
         step('copy', copy)
+elif tool == 'git':  # only a push comes here
+    step('reserve', lambda: sys.exit('git: rejected') if subprocess.run([state['git'], *a]).returncode else None)
 elif tool == 'sudo':
     if a[0] == 'env': a = a[2:]
     if len(a) > 2 and a[2].endswith('agent-container.test.py'):
@@ -107,12 +119,16 @@ elif a[0] == 'api':
     releases = state['releases']
     view = lambda r: {**r, 'assets': [{k: v for k, v in x.items() if k != 'data'} for x in r['assets']]}
     if state.get('api', {}).get(e): put(state['api'][e])
+    elif e == 'user':
+        assert '--include' in a and os.environ['GH_TOKEN'] == 'publishing-credential', 'the wrong credential asks'
+        who = state['publisher']
+        put('HTTP/2.0 200 OK\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in who['head'].items()) + '\r\n' + json.dumps({'login': who['login']}))
     elif e == P: put({'owner': {'login': R.split('/')[0], 'type': 'User'}})
     elif e == P + '/git/ref/heads/main': put({'object': {'type': 'commit', 'sha': git('rev-parse', 'refs/heads/main').stdout.strip()}})
     elif e.startswith(P + '/compare/'): put({'status': 'ahead' if git('merge-base', '--is-ancestor', e.split('/')[-1].split('...')[0], 'refs/heads/main').returncode == 0 else 'diverged'})
     elif m := re.fullmatch(P + '/environments/([a-z-]+)', e): put(state['environments'][m[1]])
     elif e.endswith('/deployment-branch-policies'): put({'branch_policies': state['branches']})
-    elif e.startswith(P + '/actions/workflows/ci.yml/runs?'): put({'workflow_runs': list(state['runs'].values())})
+    elif e.startswith(P + '/actions/workflows/ci.yml/runs?'): put({'total_count': state.get('runCount', len(state['runs'])), 'workflow_runs': list(state['runs'].values())})
     elif m := re.fullmatch(P + r'/actions/runs/(\d+)', e): put(state['runs'][m[1]])
     elif m := re.fullmatch(P + r'/actions/runs/(\d+)/attempts/(\d+)/jobs\?per_page=100', e): j = state['jobs'][m[1]]; put({'total_count': len(j), 'jobs': j})
     elif m := re.fullmatch(P + r'/actions/runs/(\d+)/artifacts\?per_page=100&name=(\S+)', e): put({'artifacts': [x for x in state['artifacts'] if x['name'] == m[2] and str(x['workflow_run']['id']) == m[1]]})
@@ -149,11 +165,10 @@ elif a[0] == 'release':
     elif a[1] == 'edit':
         assert '--draft=false' in a
         step('publish', lambda: (found[0].update(draft=False, published_at=state['now']), git('tag', a[2], found[0]['target_commitish'])))
-elif a[:2] == ['pr', 'list']: print('\n'.join('1' for p in state['pulls'] if p == opt('--head')))
+elif a[:2] == ['pr', 'list']: assert opt('--state') == 'all'; print('\n'.join('1' for p in state['pulls'] if p == opt('--head')))
 elif a[:2] == ['pr', 'create']:
     if state.get('noPulls'): sys.exit('GitHub Actions is not permitted to create or approve pull requests')
     state['pulls'].append(opt('--head')); save()
-elif a[:2] == ['workflow', 'run']: state['calls'].append('workflow ' + a[2] + ' ' + opt('--ref')); save()
 else: sys.exit('unexpected ' + tool + ' ' + ' '.join(a))
 '''
 BUILD = r'''
@@ -163,6 +178,7 @@ args = dict(x.split('=', 1) for i, x in enumerate(a) if a[i - 1] == '--build-arg
 _, externals = AF['GATE']['check_dockerfile'](Path('Dockerfile').read_text())
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 name, _, tag = opt('--tag').rpartition(':')
+may_write(identity(os.environ['DOCKER_CONFIG'] + '/config.json'), name)
 _, image, _, files = AF['server_image'](commit, externals, args['PATCHPLAN_RELEASE_PUBKEY'], build_args=args, index_sha=args['PATCHPLAN_RELEASE_INDEX_SHA256'], repository=name)
 Path(opt('--metadata-file')).write_bytes(files['build/server-image.metadata.json'])
 for d, raw in ((image['indexDigest'], files['image/index.json']), (image['manifestDigest'], files['image/manifest.json']), (image['imageId'], AF['image_config'](commit))):
@@ -179,6 +195,17 @@ a = sys.argv[1:]; opt = lambda n: a[a.index(n) + 1]
 z = lambda minutes=0: (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)).strftime('%%Y-%%m-%%dT%%H:%%M:%%S.%%fZ')
 state = json.loads((S / 'state.json').read_text())
 if a == ['--version']: print('Version: 0.77.0'); sys.exit()
+if '--input' in a:  # the integration image, from the consistent synthetic set of scripts/integration-scan.test.py
+    assert Path(opt('--input')).read_bytes() == b'SIMULATED integration image'
+    db = Path(opt('--cache-dir')) / 'db'
+    if opt('--format') == 'cyclonedx':
+        doc = json.loads((S / 'integration.sbom').read_text()); doc['metadata']['timestamp'] = z()
+    else:
+        assert '--skip-db-update' not in a and '--list-all-pkgs' in a
+        db.mkdir(parents=True)
+        (db / 'metadata.json').write_text(json.dumps({'Version': 2, 'UpdatedAt': z(-300), 'NextUpdate': z(1000), 'DownloadedAt': z()}))
+        doc = json.loads((S / 'integration.report').read_text()); doc['CreatedAt'] = z(); doc['Results'][0]['Vulnerabilities'] = state.get('integrationFindings', [])
+    Path(opt('--output')).write_text(json.dumps(doc)); sys.exit()
 ref = a[-1]; manifest = json.loads(__import__('base64').b64decode(state['blobs'][ref.split('@')[1]]['data']))
 if opt('--format') == 'cyclonedx':
     Path(opt('--output')).write_text(json.dumps({'bomFormat': 'CycloneDX', 'components': [{'name': 'SIMULATED'}], 'metadata': {'component': {'properties': [{'name': 'aquasecurity:trivy:RepoDigest', 'value': ref}]}}}))
@@ -209,9 +236,13 @@ class World:
             if (ROOT / f).is_file():
                 (self.src / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / f, self.src / f)
-        for n in ('docker', 'skopeo', 'gh', 'sudo'):
+        for n in ('docker', 'skopeo', 'gh', 'sudo', 'git-push/git'):
+            (self.bin / n).parent.mkdir(exist_ok=True)
             (self.bin / n).write_text(FAKE)
             (self.bin / n).chmod(0o755)
+        real = shutil.which('git')
+        (self.bin / 'git').write_text(f'#!/bin/sh\ncase " $* " in *" push "*) exec "$0-push/git" "$@" ;; esac\nexec {real} "$@"\n')
+        (self.bin / 'git').chmod(0o755)
         (self.fake / 'build.py').write_text(BUILD)
         (self.fake / 'trivy').write_text(TRIVY % str(self.fake))
         (self.fake / 'trivy').chmod(0o755)
@@ -239,8 +270,10 @@ class World:
         policy['initialBaseline'] = first
         (self.src / 'release/risk-policy.json').write_text(json.dumps(policy))
         self.roots = roots
-        reviewers = {'protection_rules': [{'type': 'required_reviewers', 'reviewers': [{'type': 'User'}]}], 'deployment_branch_policy': {'custom_branch_policies': True, 'protected_branches': False}}
-        self.write(dict(repo=REPO, origin=str(self.origin), now=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), calls=[], tags={}, blobs={}, releases=[], artifacts=[], attestations=[], pulls=[], runs={}, jobs={}, next=100,
+        reviewers = {'protection_rules': [{'type': 'required_reviewers', 'reviewers': [{'type': 'User'}]}], 'can_admins_bypass': False, 'deployment_branch_policy': {'custom_branch_policies': True, 'protected_branches': False}}
+        self.write(dict(git=real, scannerSources=[], access={'patchplan-home': ['publisher'], 'patchplan-home-candidate': ['workflow']},
+                        publisher={'login': 'publisher', 'head': {'X-Oauth-Scopes': 'write:packages', 'Github-Authentication-Token-Expiration': '2027-03-01 00:00:00 UTC'}},
+                        repo=REPO, origin=str(self.origin), now=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), calls=[], tags={}, blobs={}, releases=[], artifacts=[], attestations=[], pulls=[], runs={}, jobs={}, next=100,
                         environments={'production-signing': reviewers, 'production-publish': reviewers}, branches=[{'name': 'main', 'type': 'branch'}]))
         self.approved = self.commit('approved policy')
         return self
@@ -296,19 +329,28 @@ class World:
         temp.mkdir(exist_ok=True)
         auth = temp / 'docker'
         auth.mkdir(exist_ok=True)
-        (auth / 'config.json').write_text('{}')
+        (auth / 'config.json').write_text(json.dumps({'auths': {'ghcr.io': {'auth': base64.b64encode(b'actor:simulated').decode()}}}))
         keys = {k: self.roots[r]['publicKey'] for k, r in (('PRODUCTION_PUBKEY', 'production'), ('ACCEPTANCE_PUBKEY', 'acceptance'), ('LAB_PUBKEY', 'lab'))} if name in ('candidate', 'publish') else {}
         full = dict(PATH=f'{self.bin}:{os.environ["PATH"]}', HOME=str(temp), FAKE=str(self.fake), GITHUB_REPOSITORY=REPO, GITHUB_SHA=self.head, GITHUB_REF='refs/heads/main', GITHUB_RUN_ID=run, GITHUB_RUN_ATTEMPT=str(attempt), GITHUB_JOB=name,
-                    GITHUB_WORKSPACE=str(self.src), GITHUB_OUTPUT=str(temp / 'output'), RUNNER_TEMP=str(temp), DOCKER_CONFIG=str(auth), GH_TOKEN='simulated', **keys)
+                    GITHUB_WORKSPACE=str(self.src), GITHUB_OUTPUT=str(temp / 'output'), GITHUB_ENV=str(temp / 'env'), RUNNER_TEMP=str(temp), DOCKER_CONFIG=str(auth), GH_TOKEN='simulated', **keys)
+        if (temp / 'env').is_file():
+            full.update(l.split('=', 1) for l in (temp / 'env').read_text().splitlines())
         full.update(env)
         done = subprocess.run([str(c) for c in command], cwd=self.src, env=full, capture_output=True, text=True)
         text = done.stdout + done.stderr
-        assert 'simulated' not in text and base64.b64encode(b'x-access-token:simulated').decode() not in text.replace('::add-mask::', '\n').split('\n', 1)[-1] or name == 'ledger', 'token in the log'
+        for secret in ('simulated', 'publishing-credential', 'BEGIN PRIVATE KEY', base64.b64encode(b'x-access-token:simulated').decode(), base64.b64encode(b'publisher:publishing-credential').decode()):
+            assert secret not in text, 'a credential is in the log'
         if ok:
             assert done.returncode == 0, (name, command, text[-3000:])
         else:
             assert done.returncode != 0 and needle in text, (name, needle, text[-3000:])
         return text
+
+    def policy(self, name, revision, **kw):
+        """The step of the workflow itself, with its own text and the program of the approved commit."""
+        block = (ROOT / RELEASE).read_text().split(f'\n  {name}:\n', 1)[1]
+        step = block.split('- name: The approved release policy judges this commit\n', 1)[1].split('        run: |\n', 1)[1].split('      - ', 1)[0].replace('\n          ', '\n').strip()
+        return self.job(name, 'bash', '-c', step, POLICY_REVISION=revision, **kw)
 
     def pipeline(self, name, *args, **kw):
         return self.job(name, sys.executable, '-I', 'scripts/production-pipeline.py', *args, **kw)
@@ -319,6 +361,20 @@ class World:
         raw = (self.src / 'release/ci-contract.json').read_bytes()
         contract = json.loads(raw)
         doc = AF['ci_results'](contract, raw, self.head, REPO, time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 60)), run=run, attempt=attempt)
+        # The integration image that this run has kept, and its attested description.
+        source = (ROOT / 'scripts/integration-scan.test.py').read_text().split('\ndef run(docs', 1)[0]
+        space = {'__file__': str(ROOT / 'scripts/integration-scan.test.py')}
+        exec(compile(source, 'integration-scan fixture', 'exec'), space)
+        docs, kept = space['documents'](), self.base / f'integration-{run}-{attempt}'
+        kept.mkdir(exist_ok=True)
+        for n, value in (('image.tar', 'SIMULATED integration image'), ('identity.json', docs['identity']), ('packages.json', docs['packages']), ('files.json', {}), ('apk.txt', docs['apk']), ('apk-hashes.txt', docs['hashes'])):
+            (kept / n).write_text(value if isinstance(value, str) else json.dumps(value))
+        (self.fake / 'integration.report').write_text(json.dumps(docs['report']))
+        (self.fake / 'integration.sbom').write_text(json.dumps(docs['sbom']))
+        self.upload(kept, f'integration-image-{attempt}', run)
+        scan = doc['scans']['integration']
+        scan.update(imageId=docs['identity']['imageId'], archive=sha((kept / 'image.tar').read_bytes()))
+        scan['files'].update({f.name: sha(f.read_bytes()) for f in kept.iterdir() if f.name != 'image.tar'})
         if change:
             change(doc)
         f = self.base / 'ci-results.json'
@@ -326,7 +382,7 @@ class World:
         self.upload(f, f'ci-results-{attempt}', run)
         self.attest(sha(f.read_bytes()), CI, run, attempt)
         with self.edit() as s:
-            s['runs'][run] = dict(dict(id=int(run), run_attempt=attempt, head_sha=self.head, head_branch='main', path=CI, event='push', status='completed', conclusion='success', head_repository={'full_name': REPO}), **fields)
+            s['runs'][run] = dict(dict(id=int(run), run_attempt=attempt, head_sha=self.head, head_branch='main', path=CI, event='push', status='completed', conclusion='success', run_started_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), head_repository={'full_name': REPO}), **fields)
             s['jobs'][run] = [dict(name=n, status='completed', conclusion='success', head_sha=self.head, runner_group_name='GitHub Actions', steps=[{'conclusion': 'success'}]) for n in [*contract['jobs'], 'release-readiness']]
 
     @property
@@ -339,10 +395,15 @@ class World:
         pipeline = 'python3 -I scripts/production-pipeline.py '
         return self.job('plan', 'bash', '-c', f'set -e; {pipeline} start {version}; {pipeline} verify-ci {self.base}/ci-plan-{time.time_ns()}', **kw)
 
-    def candidate(self, run='2002', attempt=1, key='production', **kw):
+    def candidate(self, run='2002', attempt=1, key='production', revision=None, stop=None, **kw):
         temp = self.base / f'runner-candidate-{run}-{attempt}'
         work = temp / 'patchplan-release'
         work.mkdir(parents=True)
+        if stop == 'policy':
+            out = self.policy('candidate', self.approved if revision is None else revision, run=run, attempt=attempt, **kw)
+            assert not (work / 'release-input').exists() and not list(work.glob('private.*'))
+            return out
+        self.policy('candidate', self.approved if revision is None else revision, run=run, attempt=attempt)
         self.pipeline('candidate', 'verify-ci', work / 'ci', run=run, attempt=attempt)
         bins = work / 'bin-home'
         bins.mkdir()
@@ -353,9 +414,10 @@ class World:
         out = self.job('candidate', 'bash', 'scripts/production-sign.sh', run=run, attempt=attempt, PRODUCTION_KEY=(self.fake / (key + '.pem')).read_text(), **(kw if key != 'production' else {}))
         if key != 'production':
             return out
-        out = self.job('candidate', 'bash', 'scripts/production-candidate.sh', run=run, attempt=attempt, **kw)
+        out = self.job('candidate', 'bash', 'scripts/production-candidate.sh', run=run, attempt=attempt, POLICY_REVISION=revision or self.approved, **kw)
         if kw.get('ok') is False:
             return out
+        assert self.state()['scannerSources'][-1] == f'{temp}/approved-policy'
         told = dict(l.split('=', 1) for l in (temp / 'output').read_text().splitlines())
         assert told['subject_name'] == STAGING
         self.attest(told['subject_digest'][7:], RELEASE, run, attempt)
@@ -371,26 +433,35 @@ class World:
             self.upload(e, f'release-evidence-{attempt}', run)
             (self.base / f'runner-accept-{run}-{attempt}/patchplan-release-publish').mkdir()
             before = self.state()['calls']
-            rehearsed = self.job('accept', 'bash', 'scripts/production-publish.sh', run=run, attempt=attempt, POLICY_REVISION=self.head, EVIDENCE_ATTEMPT=str(attempt), REHEARSAL='true')
+            rehearsed = self.job('accept', 'bash', 'scripts/production-publish.sh', 'verify', run=run, attempt=attempt, EVIDENCE_ATTEMPT=str(attempt), REHEARSAL='true')
             assert 'APPROVED: evidence' in rehearsed and 'REHEARSED, NOT PUBLISHED' in rehearsed and self.state()['calls'] == before
         return out
 
-    def publish(self, run='2002', attempt=1, revision=None, evidence=1, **kw):
-        (self.base / f'runner-publish-{run}-{attempt}/patchplan-release-publish').mkdir(parents=True)
-        out = self.job('publish', 'bash', 'scripts/production-publish.sh', run=run, attempt=attempt, POLICY_REVISION=revision or self.approved, EVIDENCE_ATTEMPT=str(evidence), **kw)
-        if kw.get('ok') is not False:
-            f = self.base / f'runner-publish-{run}-{attempt}/patchplan-release-publish/release-receipt.json'
-            self.attest(sha(f.read_bytes()), RELEASE, run, attempt)
-            self.upload(f, f'release-receipt-{attempt}', run)
-        return out
-
-    def ledger(self, run='2002', attempt=1, receipt=1, **kw):
-        out = self.job('ledger', 'bash', 'scripts/production-ledger.sh', run=run, attempt=attempt, RECEIPT_ATTEMPT=str(receipt), **kw)
-        self.git('switch', '-q', '--discard-changes', 'main')
+    def publish(self, run='2002', attempt=1, revision=None, evidence=1, at=None, ok=True, needle=None, between=None, token='publishing-credential', **kw):
+        """The steps of the job in their order. at: the step that must stop, when ok is False."""
+        temp = self.base / f'runner-publish-{run}-{attempt}'
+        (temp / 'patchplan-release-publish').mkdir(parents=True)
+        revision = self.approved if revision is None else revision
+        both = dict(run=run, attempt=attempt, POLICY_REVISION=revision, PUBLISH_USER='publisher', **kw)
+        steps = {'policy': lambda **o: self.policy('publish', revision, run=run, attempt=attempt, **o),
+                 'verify': lambda **o: self.job('publish', 'bash', 'scripts/production-publish.sh', 'verify', EVIDENCE_ATTEMPT=str(evidence), PUBLISHER_PRESENT=str(bool(token)).lower(), **both, **o),
+                 'copy': lambda **o: self.job('publish', 'bash', 'scripts/production-publish.sh', 'copy', PUBLISH_TOKEN=token, **both, **o),
+                 'release': lambda **o: self.job('publish', 'bash', 'scripts/production-publish.sh', 'release', **both, **o)}
+        out = ''
+        for name, step in steps.items():
+            if not ok and name == (at or 'verify'):
+                return step(ok=False, needle=needle)
+            out += step()
+            if between:
+                between(name)
+        assert self.state()['scannerSources'][-2:] == [f'{temp}/approved-policy'] * 2
+        f = temp / 'patchplan-release-publish/release-receipt.json'
+        self.attest(sha(f.read_bytes()), RELEASE, run, attempt)
+        self.upload(f, f'release-receipt-{attempt}', run)
         return out
 
     def release(self, run):
-        self.plan(run=run); self.candidate(run=run); self.accept(run=run); self.publish(run=run); self.ledger(run=run)
+        self.plan(run=run); self.candidate(run=run); self.accept(run=run); self.publish(run=run)
         self.merge_ledger()
 
     def merge_ledger(self):
@@ -401,7 +472,7 @@ class World:
 
     def assert_nothing_public(self):
         s = self.state()
-        assert not s['tags'].get(PUBLIC) and not s['releases'] and not {'copy', 'create', 'upload', 'publish'} & set(s['calls']), s['calls']
+        assert not s['tags'].get(PUBLIC) and not s['releases'] and not {'reserve', 'copy', 'create', 'upload', 'publish'} & set(s['calls']), s['calls']
 
     def assert_published(self, version, assets=None):
         s = self.state()
@@ -430,15 +501,14 @@ def normal(work):
     assert 'APPROVED: evidence' in w.publish()
     w.assert_published('3.3.0')
     published = w.copy(work / 'published')
-    w.ledger()
     s = w.state()
-    assert s['pulls'] == ['ledger/v3.3.0'] and s['calls'][-1] == 'workflow ci.yml ledger/v3.3.0' and w.git('ls-remote', 'origin', 'refs/heads/main').split()[0] == w.head
-    assert 'already has the entry' in w.ledger(attempt=2) and w.state()['pulls'] == ['ledger/v3.3.0']
-    released = w.head
+    assert s['pulls'] == ['ledger/v3.3.0'] and s['calls'][0] == 'reserve' and s['calls'][1] == 'copy' and w.git('ls-remote', 'origin', 'refs/heads/main').split()[0] == w.head
+    w.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
+    assert w.git('diff', '--name-only', w.head, 'FETCH_HEAD') == 'release/published-packages.json' and w.git('rev-parse', 'FETCH_HEAD~1') == w.head
+    w.publish(attempt=2)  # nothing is left to do: no second write of any kind
+    assert w.state()['calls'] == s['calls'] and w.state()['pulls'] == s['pulls']
     w.merge_ledger()
-    w.git('switch', '-q', '--detach', released)
-    assert 'already has 3.3.0' in w.ledger(attempt=3)
-    print('PASS (simulated): one start leads from green CI to a published release and a ledger proposal, without an ID, a manual test or a write to main')
+    print('PASS (simulated): one start leads from green CI to a published release and its ledger pull request, without an ID, a manual test or a write to main; the identity is reserved before the first public byte')
     return signed, ready, published, w
 
 
@@ -485,43 +555,105 @@ def next_releases(w):
     w.ci(run='1005')
     w.release('2005')
     assert entry('3.3.2')['packages'] == '3.3.2' and entry('3.3.2')['releaseIndexSha256'] != entry('3.3.1')['releaseIndexSha256']
-    # A new base image: every group that it can reach, and again the same packages.
+    # A dependency of the server: again the same packages.
     product('3.3.2', '3.3.3')
+    lock = (w.src / 'package-lock.json').read_text()
+    old = json.loads(lock)['packages']['node_modules/nodemailer']['integrity']
+    w.commit('dependency', **{'package-lock.json': lock.replace(old, 'sha512-' + 'A' * 86 + '==')})
+    assert {'R-SERVER', 'R-BUILD'} <= set(risk()['groups']) and not risk()['protectedChanges']
+    w.ci(run='1007')
+    w.release('2007')
+    assert entry('3.3.3')['packages'] == '3.3.2' and entry('3.3.3')['releaseIndexSha256'] == entry('3.3.2')['releaseIndexSha256']
+    # A new base image: every group that it can reach, and again the same packages.
+    product('3.3.3', '3.3.4')
     digest = next(l for l in (w.src / 'Dockerfile').read_text().splitlines() if l.startswith('FROM node:') and ' AS build' in l).split('@sha256:')[1].split()[0]
     text = (w.src / 'Dockerfile').read_text()
     w.commit('base image', Dockerfile=text.replace(digest, 'd' * 64))
     assert {'R-SERVER', 'R-BUILD', 'R-LINUX', 'R-WINDOWS'} <= set(risk()['groups']) and not risk()['protectedChanges']
     w.ci(run='1006')
     w.release('2006')
-    assert entry('3.3.3')['packages'] == '3.3.2' and [r['product'] for r in json.loads((w.src / 'release/published-packages.json').read_text())['releases']] == ['3.3.0', '3.3.1', '3.3.2', '3.3.3']
-    print('PASS (simulated): four releases under one approved policy: the first, a server patch and a new base image with byte-identical packages, and changed agents with a new package version; a repeated version and changed agents without a new version are refused')
+    assert entry('3.3.4')['packages'] == '3.3.2' and [r['product'] for r in json.loads((w.src / 'release/published-packages.json').read_text())['releases']] == ['3.3.0', '3.3.1', '3.3.2', '3.3.3', '3.3.4']
+    print('PASS (simulated): five releases under one approved policy, each with two approvals: the first, a server patch, a dependency and a new base image with byte-identical packages, and changed agents with a new package version; a repeated version and changed agents without a new version are refused')
 
 
 def interrupted(ready):
     """Every write can fail before or after its effect. The same run finishes exactly the approved bytes."""
-    assets = None
-    for number, fault in enumerate((['before', 'copy', 1], ['after', 'copy', 1], ['before', 'create', 1], ['after', 'create', 1], ['before', 'upload', 1], ['after', 'upload', 4], ['before', 'publish', 1], ['after', 'publish', 1])):
+    assets, faults = None, (['before', 'reserve', 1], ['after', 'reserve', 1], ['before', 'copy', 1], ['after', 'copy', 1], ['before', 'create', 1], ['after', 'create', 1], ['before', 'upload', 1], ['after', 'upload', 4], ['before', 'publish', 1], ['after', 'publish', 1])
+    for number, fault in enumerate(faults):
         w = ready.copy(ready.base.parent / f'fault-{number}')
         with w.edit() as s:
             s['fault'] = fault
-        w.publish(ok=False, needle='SIMULATED interruption')
+        w.publish(ok=False, needle='SIMULATED interruption' if fault[1] != 'reserve' else 'git cannot push', at='copy' if fault[1] in ('reserve', 'copy') else 'release')
         halfway = w.state()
-        if fault == ['after', 'copy', 1]:
-            # Another run cannot take over a half-finished version, and a new commit on main does not end it.
+        reserved = bool(w.git('ls-remote', 'origin', 'refs/heads/ledger/v3.3.0'))
+        assert reserved == (fault[:2] != ['before', 'reserve']) and (reserved or not halfway['tags'].get(PUBLIC)), 'something is public without a reservation'
+        if reserved:
+            # Another run cannot take over a half-finished version.
             w.pipeline('plan', 'start', '3.3.0', run='3003', ok=False, needle='Finish it in the same run')
-            newer = w.copy(ready.base.parent / 'fault-main')
-            release = newer.head
-            newer.commit('later', **{'README.md': 'later'})
-            newer.git('switch', '-q', '--detach', release)
-            newer.publish(attempt=2)
-            newer.assert_published('3.3.0')
+        if fault[1] in ('reserve', 'copy'):
+            orphan(w, reserved, fault)
+        if fault == ['after', 'copy', 1]:
+            # A new commit on main does not end it, nor does a ledger pull request that was merged early.
+            for name in ('fault-main', 'fault-merged'):
+                newer = w.copy(ready.base.parent / name)
+                release = newer.head
+                if name == 'fault-main':
+                    newer.commit('later', **{'README.md': 'later'})
+                else:
+                    newer.merge_ledger()
+                    newer.git('push', '-q', 'origin', ':refs/heads/ledger/v3.3.0')
+                newer.git('switch', '-q', '--detach', release)
+                newer.publish(attempt=2)
+                newer.assert_published('3.3.0')
         w.publish(attempt=2)
         w.assert_published('3.3.0')
         found = sorted((a['name'], a['digest']) for a in w.state()['releases'][0]['assets'])
         assets = assets or found
-        assert found == assets and w.state()['tags'][PUBLIC] == (halfway['tags'].get(PUBLIC) or w.state()['tags'][PUBLIC])
+        assert found == assets and w.state()['tags'][PUBLIC] == (halfway['tags'].get(PUBLIC) or w.state()['tags'][PUBLIC]) and w.state()['pulls'] == ['ledger/v3.3.0']
         shutil.rmtree(w.base)
-    print('PASS (simulated): eight interruptions of the publication: the same run completes the same bytes, nothing is overwritten, another run is refused')
+    print(f'PASS (simulated): {len(faults)} interruptions of the publication: the same run completes the same bytes, nothing is overwritten, another run is refused')
+    print('PASS (simulated): an image without a finished release blocks the next version until its identity is in the ledger; then changed packages under the same agent version are refused and unchanged ones are accepted')
+
+
+def orphan(w, reserved, fault):
+    """The run can never be finished, and a later product version follows (F05)."""
+    def later(name, guard):
+        n = w.copy(w.base.parent / f'{w.base.name}-{name}')
+        package = (n.src / 'package.json').read_text().replace('"version": "3.3.0"', '"version": "3.3.1"')
+        if guard:
+            package = package.replace('"guard": "3.3.0"', '"guard": "3.3.1"')
+            main = n.src / 'guard/main.go'
+            main.write_text(main.read_text().replace('const guardVersion = "3.3.0"', 'const guardVersion = "3.3.1"'))
+        n.commit('next version', **{'package.json': package})
+        n.ci(run='1002')
+        return n
+    changed = later('changed', True)
+    before = changed.state()['tags']
+    if not reserved:
+        changed.plan(run='4004')  # nothing was public and nothing reserved: there is nothing to protect
+        shutil.rmtree(changed.base)
+        return
+    changed.plan(run='4004', ok=False, needle='3.3.0 is reserved in the branch ledger/v3.3.0; merge its pull request first')
+    if fault == ['after', 'copy', 1]:
+        # Even without the reservation the image itself is a trace that stops the next release.
+        bare = changed.copy(changed.base.parent / 'bare')
+        bare.git('push', '-q', 'origin', ':refs/heads/ledger/v3.3.0')
+        bare.plan(run='4004', ok=False, needle='the image 3.3.0 is in the production registry but not in')
+        bare.candidate(run='4004', ok=False, needle='the image 3.3.0 is in the production registry but not in')
+        same = later('same', False)
+        for n in (changed, same):
+            n.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
+            n.git('merge', '-q', '-m', 'ledger', 'FETCH_HEAD')
+            n.git('push', '-q', 'origin', 'main')
+            n.ci(run='1003')
+            n.plan(run='4005')
+        changed.candidate(run='4005', ok=False, needle='raise agentVersion')
+        same.release('4005')
+        same.assert_published('3.3.1')
+        assert same.state()['tags'][PUBLIC]['3.3.0'] == before[PUBLIC]['3.3.0'] and changed.state()['tags'][PUBLIC] == before[PUBLIC]
+        for n in (bare, same):
+            shutil.rmtree(n.base)
+    shutil.rmtree(changed.base)
 
 
 def refusals(signed, ready, published):
@@ -554,13 +686,47 @@ def refusals(signed, ready, published):
     case(signed, 'plan', "was started for '3.3.1'", version='3.3.1')
     case(signed, 'plan', 'has no required reviewer', state(lambda s: s['environments']['production-publish'].update(protection_rules=[])))
     case(signed, 'plan', 'has no required reviewer', state(lambda s: s['environments']['production-signing'].update(protection_rules=[{'type': 'wait_timer'}])))
+    case(signed, 'plan', 'lets an administrator skip the approval', state(lambda s: s['environments']['production-publish'].update(can_admins_bypass=True)))
+    case(signed, 'plan', 'lets an administrator skip the approval', state(lambda s: s['environments']['production-signing'].pop('can_admins_bypass')))
     case(signed, 'plan', 'must allow only the branch main', state(lambda s: s['branches'].append({'name': 'release/*', 'type': 'branch'})))
     case(signed, 'plan', 'must be limited to main', state(lambda s: s['environments']['production-publish'].update(deployment_branch_policy=None)))
     case(signed, 'plan', 'only on main', GITHUB_REF='refs/heads/feature')
-    case(signed, 'plan', 'CI for this commit is still running', run(status='in_progress', conclusion=None))
-    for fields in (dict(conclusion='failure'), dict(conclusion='cancelled'), dict(conclusion='timed_out'), dict(conclusion='neutral'), dict(event='pull_request'), dict(event='schedule'), dict(head_branch='feature'), dict(head_sha='b' * 40),
-                   dict(path='.github/workflows/other.yml'), dict(head_repository={'full_name': 'another/fork'})):
-        case(signed, 'plan', 'There is no green CI for this commit', run(**fields))
+    for status in ('in_progress', 'queued', 'waiting', 'requested', 'pending'):
+        case(signed, 'plan', f'CI run 1001 of this commit is {status.replace("_", " ")}', run(status=status, conclusion=None))
+    for conclusion in ('failure', 'cancelled', 'timed_out', 'neutral', 'skipped', 'action_required'):
+        case(signed, 'plan', f'The newest CI run 1001 of this commit ended with {conclusion}', run(conclusion=conclusion))
+    for fields in (dict(event='pull_request'), dict(event='pull_request_target'), dict(event='workflow_run'), dict(head_branch='feature'), dict(head_sha='b' * 40), dict(path='.github/workflows/other.yml'), dict(head_repository={'full_name': 'another/fork'})):
+        case(signed, 'plan', 'There is no CI for this commit on main', run(**fields))
+    case(signed, 'plan', 'has no start time', run(run_started_at=None))
+    case(signed, 'plan', 'cannot be listed completely', state(lambda s: s.update(runCount=101)))
+
+    # F07: a second run of the same commit. The green one of before never hides it, neither at the start nor
+    # after the approval; a run that was started again counts from its new start.
+    def second(minutes=5, **fields):
+        def do(s):
+            stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 60 * minutes))
+            s['runs']['1002'] = dict(s['runs']['1001'], **dict(dict(id=1002, run_started_at=stamp), **fields))
+        return state(do)
+    for step, source in (('plan', signed), ('publish', ready)):
+        for fields, needle in ((dict(conclusion='failure'), 'The newest CI run 1002 of this commit ended with failure'), (dict(conclusion='cancelled'), 'The newest CI run 1002 of this commit ended with cancelled'),
+                               (dict(status='queued', conclusion=None), 'CI run 1002 of this commit is queued'), (dict(status='in_progress', conclusion=None), 'CI run 1002 of this commit is in progress'),
+                               (dict(event='schedule', conclusion='failure'), 'The newest CI run 1002'), (dict(id=900, conclusion='failure'), 'The newest CI run 900'),
+                               (dict(minutes=-60, status='in_progress', conclusion=None), 'CI run 1002 of this commit is in progress')):
+            case(source, step, needle, second(**fields))
+        # It says success, but nothing of it can be verified.
+        case(source, step, 'Expected exactly one artifact ci-results-1 in run 1002', lambda w: (second()(w), state(lambda s: s['jobs'].update({'1002': s['jobs']['1001']}))(w)))
+    def accepted(source, step, change, **kw):
+        nonlocal count
+        count += 1
+        w = source.copy(source.base.parent / f'case-{count}')
+        change(w)
+        getattr(w, step)(**kw)
+        shutil.rmtree(w.base)
+    accepted(signed, 'plan', second(minutes=-60, conclusion='failure'))  # corrected by the newer green one
+    accepted(signed, 'plan', second(event='pull_request', status='in_progress', head_branch='feature', conclusion=None))  # not a run of main
+    accepted(signed, 'plan', second(head_repository={'full_name': 'another/fork'}, conclusion='failure'))
+    accepted(signed, 'plan', run(event='schedule'))
+    accepted(ready, 'publish', lambda w: (time.sleep(1.1), w.ci(run='1002')))  # a complete newer run while the approval waited
     for fields in (dict(conclusion='failure'), dict(conclusion='skipped'), dict(status='queued'), dict(runner_group_name='self-hosted'), dict(head_sha='b' * 40)):
         case(signed, 'plan', 'is not a success on a GitHub-hosted runner', state(lambda s, fields=fields: s['jobs']['1001'][0].update(fields)))
     case(signed, 'plan', 'has a step without success', state(lambda s: s['jobs']['1001'][1]['steps'].append({'conclusion': 'failure'})))
@@ -572,6 +738,7 @@ def refusals(signed, ready, published):
     case(signed, 'plan', 'is expired, too large or from another run', state(lambda s: named('ci-results')(s).update(size_in_bytes=10 ** 9)))
     case(signed, 'plan', 'download differs from its digest', state(lambda s: named('ci-results')(s).update(digest='sha256:' + '0' * 64)))
     case(signed, 'plan', 'Expected exactly one artifact', state(lambda s: s['artifacts'].append(dict(named('ci-results')(s), id=9))))
+    # What a later scan of the integration image needs is attested too.
     case(signed, 'plan', 'network is unreachable', state(lambda s: s.update(offline='gh')))
     # Attestations: the subject, the workflow, the commit, the branch, the repository, the runner, the run.
     for fields in (dict(digest='0' * 64), dict(workflow=RELEASE), dict(commit='b' * 40), dict(ref='refs/heads/feature'), dict(repo='another/fork'), dict(runner='self-hosted')):
@@ -594,6 +761,9 @@ def refusals(signed, ready, published):
         finding = {'VulnerabilityID': 'CVE-0000-0001', 'Severity': severity, 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}
         case(signed, 'candidate', 'CVE rule refused the scan: CVE-0000-0001 in fixture 1.0', lambda w, finding=finding: (fresh(w), state(lambda s: s.update(findings=[finding]))(w)))
         case(ready, 'publish', 'CVE rule refused the scan: CVE-0000-0001 in fixture 1.0', state(lambda s, finding=finding: s.update(findings=[finding])))
+        # A vulnerability that became known after the green CI, in the image that only CI has built.
+        late = {'VulnerabilityID': 'CVE-0000-0002', 'PkgName': 'musl', 'InstalledVersion': '1.2.6-r7', 'Severity': severity}
+        case(ready, 'publish', '1 findings: CVE-0000-0002 ' + severity, state(lambda s, late=late: s.update(integrationFindings=[late])))
     case(signed, 'candidate', 'database is not current', lambda w: (fresh(w), state(lambda s: s.update(staleDatabase=True))(w)))
     case(signed, 'candidate', 'another image', lambda w: (fresh(w), state(lambda s: s.update(scanOther='ghcr.io/other@sha256:' + '1' * 64))(w)))
     case(signed, 'candidate', 'must already exist and be private', lambda w: (fresh(w), state(lambda s: s.update(api={'users/example/packages/container/patchplan-home-candidate': {'visibility': 'public'}}))(w)))
@@ -632,6 +802,17 @@ def refusals(signed, ready, published):
     case(ready, 'publish', 'no matching attestation', replace_zip('release-evidence', lambda f: f.update({'release-evidence.json': f['release-evidence.json'].replace(b'3.3.0', b'3.3.9')})))
     case(ready, 'publish', 'missing or altered file ci/ci-results.json', replace_zip('release-evidence', lambda f: f.update({'ci/ci-results.json': b'{}'})))
     case(ready, 'publish', 'other files than the manifest names', replace_zip('release-evidence', lambda f: f.update({'ci/extra.json': b'{}'})))
+    # The kept integration image: gone, or no longer the bytes of the attested results.
+    case(ready, 'publish', 'is expired, too large or from another run', state(lambda s: named('integration-image')(s).update(expired=True)))
+    case(ready, 'publish', 'Expected exactly one artifact integration-image-1', state(lambda s: named('integration-image')(s).update(name='other')))
+    for n in ('image.tar', 'identity.json', 'apk.txt'):
+        case(ready, 'publish', 'The integration image is not the one of the attested CI results', replace_zip('integration-image', lambda f, n=n: f.update({n: f[n] + b' '})))
+    # The publishing identity: missing, the owner, too many rights, no end, or not the account of the registry.
+    case(ready, 'publish', 'BLOCKED: the environment production-publish has no PATCHPLAN_PUBLISH_TOKEN', token='')
+    for needle, change in (('does not belong to the separate account', lambda x: x.update(login='example')), ('does not belong to the separate account', lambda x: x.update(login='stranger')),
+                           ('must have the scope write:packages and no other', lambda x: x['head'].update({'X-Oauth-Scopes': 'repo, write:packages'})), ('must have the scope write:packages and no other', lambda x: x['head'].update({'X-Oauth-Scopes': 'write:packages, delete:packages'})),
+                           ('must have the scope write:packages and no other', lambda x: x['head'].pop('X-Oauth-Scopes')), ('has no expiry date', lambda x: x['head'].pop('Github-Authentication-Token-Expiration'))):
+        case(ready, 'publish', needle, state(lambda s, change=change: change(s['publisher'])), at='copy')
     case(ready, 'publish', 'No successful trusted CI', run(conclusion='failure'))
     case(ready, 'publish', 'Expected exactly one artifact ci-results-2', run(run_attempt=2))
     case(ready, 'publish', 'has no required reviewer', state(lambda s: s['environments']['production-publish'].update(protection_rules=[])))
@@ -670,36 +851,73 @@ def refusals(signed, ready, published):
     def git_tag(w):
         subprocess.run(['git', '-C', w.origin, 'tag', 'v3.3.0', w.approved + '~1'], check=True)
     case(ready, 'publish', 'names another commit', git_tag)
-    # Policy: missing, unknown, from another history, or older than a change of the release chain.
-    for revision in ('0' * 40, 'main'):
-        case(ready, 'publish', 'approved policy revision is missing', revision=revision)
-    w = ready.copy(ready.base.parent / 'policy')
-    w.publish(revision=w.git('rev-parse', 'HEAD~1'), ok=False, needle='differs from the approved policy revision')
+    # Policy, before the key and again before the publication: missing, unknown, from another history, older
+    # than a change of the control chain, or judged by a commit that approves itself.
+    first = ready.git('rev-parse', 'HEAD~1')
+    for source, step, extra in ((signed, 'candidate', dict(stop='policy')), (ready, 'publish', dict(at='policy'))):
+        def clean(w, step=step):
+            shutil.rmtree(w.base / f'runner-{step}-2002-1', ignore_errors=True)
+        for revision, needle in (('', 'BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION'), ('main', 'BLOCKED: this environment has no variable'), ('0' * 40, 'invalid reference'), (first, 'differs from the approved policy revision')):
+            case(source, step, needle, clean, revision=revision, **extra)
+
+        def unrelated(w, clean=clean):
+            clean(w)
+            tree = w.git('rev-parse', 'HEAD^{tree}')
+            (w.base / 'unrelated').write_text(w.git('commit-tree', tree, '-m', 'the same files without the history'))
+        count += 1
+        w = source.copy(source.base.parent / f'case-{count}')
+        unrelated(w)
+        getattr(w, step)(ok=False, needle='is not part of the history of the release commit', revision=(w.base / 'unrelated').read_text(), **extra)
+        for name, change in (('a checker that approves itself', {'scripts/risk-release.py': lambda t: t.replace('    if changed:\n', '    if False:\n')}), ('a weaker rule', {'release/risk-policy.json': lambda t: t.replace('scripts/.+', 'scripts/release-gate')}),
+                             ('a Windows test that only ends', {'scripts/windows-upgrade-recovery.test.ps1': lambda t: 'exit 0\n'}), ('another scanner', {'Dockerfile': lambda t: t.replace('RUN bash /tmp/build-scanner.sh', 'RUN mkdir /out; cp /bin/true /out/trivy')})):
+            count += 1
+            w = source.copy(source.base.parent / f'case-{count}')
+            clean(w)
+            files = {n: edit((w.src / n).read_text()) for n, edit in change.items()}
+            assert all((w.src / n).read_text() != t for n, t in files.items())
+            w.commit(name, **files)
+            getattr(w, step)(ok=False, needle='The release chain differs from the approved policy revision', **extra)
+            shutil.rmtree(w.base)
+    # Signed under one approved revision, published under another: both are good, but they are not the same.
+    count += 1
+    w = signed.copy(signed.base.parent / 'two-policies')
+    shutil.rmtree(w.base / 'runner-candidate-2002-1')
+    with w.edit() as s:
+        s['artifacts'] = [a for a in s['artifacts'] if not a['name'].startswith(('candidate', 'ci-results', 'integration'))]
+        s['attestations'], s['runs'], s['jobs'] = [], {}, {}
+    shutil.rmtree(w.base / 'integration-1001-1')
+    w.commit('documentation', **{'README.md': 'the policy is the same here'})
+    w.ci(run='1002')
+    w.candidate()
+    w.accept()
+    w.publish(revision=w.head, ok=False, needle='signed under another release policy than the one approved for publishing')
+    # The identity of the candidate job cannot write the public package; that is a right of the registry.
+    count += 1
+    index = next(iter(w.state()['tags'][STAGING].values()))
+    auth = w.base / 'runner-candidate-2002-1/docker/config.json'
+    w.job('candidate', 'skopeo', 'copy', '--all', '--preserve-digests', '--src-authfile', auth, '--dest-authfile', auth, f'docker://{STAGING}@{index}', f'docker://{PUBLIC}:3.3.0', ok=False, needle='denied: permission_denied: write_package')
     w.assert_nothing_public()
-    # The step of the workflow itself, with the program of the approved commit.
-    text = (ROOT / RELEASE).read_text()
-    step = text.split('- name: The approved release policy judges this commit\n', 1)[1].split('        run: |\n', 1)[1].split('      - name:', 1)[0].replace('\n          ', '\n').strip()
-    w.job('publish', 'bash', '-c', step, POLICY_REVISION='', ok=False, needle='BLOCKED: the environment production-publish has no variable')
-    assert 'the release chain is the approved one' in w.job('publish', 'bash', '-c', step, POLICY_REVISION=w.approved)
-    w.git('worktree', 'prune')
-    weaker = w.copy(ready.base.parent / 'weaker')
-    gate = weaker.src / 'scripts/risk-release.py'
-    weaker.commit('a candidate that approves itself', **{'scripts/risk-release.py': gate.read_text().replace('    if changed:\n', '    if False:\n')})
-    assert 'PASS' in weaker.job('publish', sys.executable, '-I', 'scripts/risk-release.py', 'policy', '--revision', weaker.head, '--commit', weaker.head, '--repository', '.')
-    weaker.job('publish', 'bash', '-c', step.replace('approved-policy', 'approved-policy-2'), POLICY_REVISION=w.approved, ok=False, needle='The release chain differs from the approved policy revision')
-    count += 5
-    # The receipt and the ledger.
-    case(published, 'ledger', 'no matching attestation', state(lambda s: s['attestations'].pop()))
-    case(published, 'ledger', 'Expected exactly one artifact release-receipt-2', receipt=2)
-    case(published, 'ledger', 'The entry is on the branch ledger/v3.3.0', state(lambda s: s.update(noPulls=True)))
-    case(published, 'plan', 'has already been published or its publication was interrupted: image tag, Git tag, GitHub release or draft exists')
+    # After the publication: the same version again, and the next one before the ledger is merged.
+    case(published, 'plan', 'has already been published or its publication was interrupted: reservation, image tag, Git tag, GitHub release or draft exists')
+    assert '::warning::The release is complete' in (lambda w: (state(lambda s: s.update(noPulls=True))(w), w.publish())[1])(ready.copy(ready.base.parent / 'no-pulls'))
     w = published.copy(published.base.parent / 'forgotten')
     package = w.src / 'package.json'
     w.commit('next version without the ledger', **{'package.json': package.read_text().replace('"version": "3.3.0"', '"version": "3.3.1"')})
     w.ci(run='1002')
-    w.plan(run='2005')
+    w.plan(run='2005', ok=False, needle='3.3.0 is reserved in the branch ledger/v3.3.0; merge its pull request first')
     w.candidate(run='2005', ok=False, needle='is published but not entered in')
-    count += 1
+    # A reservation is never changed, and a branch of another form is no reservation.
+    w = ready.copy(ready.base.parent / 'reserved')
+    w.git('switch', '-q', '-c', 'other')
+    (w.src / 'release/published-packages.json').write_text(json.dumps({'schema': 'patchplan-home-published-packages-v1', 'releases': [dict(product='3.3.0', packages='3.3.0', releaseIndexSha256='6' * 64, commit=w.approved)]}))
+    w.git('commit', '-qam', 'another reservation')
+    w.git('push', '-q', 'origin', 'HEAD:refs/heads/ledger/v3.3.0')
+    w.git('switch', '-q', 'main')
+    w.publish(ok=False, at='copy', needle='is reserved for other packages or another commit')
+    w.assert_nothing_public()
+    w.git('push', '-q', 'origin', 'other:refs/heads/ledger/3.3')
+    w.plan(ok=False, needle='Unknown branch ledger/3.3')
+    count += 5
     failed = [w.exception() for w in waiting if w.exception()]
     assert not failed, '\n'.join(map(repr, failed))
     print(f'PASS (simulated): {count} releases with a wrong start, CI, attestation, artifact, scan, registry, policy or version are refused by the real scripts, and nothing becomes public')

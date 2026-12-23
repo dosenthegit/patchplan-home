@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The separate integration image: build, run, scan and compare. CI runs the parts in this order.
 #   integration-image.sh build|runtime|scan|compare OUTPUT-DIRECTORY
+#   integration-image.sh rescan OUTPUT-DIRECTORY IMAGE-DIRECTORY   a release scans the same bytes again
+# With INTEGRATION_IMAGE set, scan keeps the clean image and its lists in that directory for rescan.
 # The image is compared with the unchanged one of commit 819c72a. Nothing is pushed, no key or
 # credential is used, and the raw image configuration never enters OUTPUT-DIRECTORY.
 # After the build every step names the images by their ID, never by a tag that could move.
@@ -9,6 +11,8 @@ umask 022
 baseline=819c72a39187480c3591392c6bd750b6cf901819
 part=${1:-}
 out=$(realpath -m "${2:?Output directory required}")
+from=${3:-}
+lists=(identity.json packages.json files.json apk.txt apk-hashes.txt)
 test "$(pwd -P)" = "$(git rev-parse --show-toplevel)"
 case "$out/" in "$(pwd -P)/"*) echo 'Output directory is inside the source tree' >&2; exit 2 ;; esac
 sandbox=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true)
@@ -73,14 +77,31 @@ trivy() {
   (cd "$work/empty" && env -i PATH=/usr/bin:/bin HOME="$work/empty" "$work/scanner/trivy" "$@")
 }
 
-scan() {
-  local name file started update=() failed=0
-  # The reviewed scanner of the server image, exported and run outside every image.
-  docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" .
+# The reviewed scanner of the server image, exported and run outside every image; see scan-image.sh.
+scanner() {
+  docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" "${SCANNER_SOURCE:-.}"
   test -f "$work/scanner/trivy" && test ! -L "$work/scanner/trivy"
   mkdir "$work/empty"
   trivy --version | tee "$out/scanner-version.txt"
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+}
+
+# Which scanner and database were used.
+record_scanner() {
+  python3 -I - "$work" "$out" "$started" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+work, out, started = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+version = [l.split()[1] for l in (out / 'scanner-version.txt').read_text().splitlines() if l.startswith('Version:')]
+(out / 'scanner.json').write_text(json.dumps({'version': version[0], 'startedAt': started,
+    'sha256': hashlib.sha256((work / 'scanner/trivy').read_bytes()).hexdigest(),
+    'database': json.loads((work / 'cache/db/metadata.json').read_text())}, indent=1) + '\n')
+PY
+}
+
+scan() {
+  local name file started update=() failed=0
+  scanner
   for name in baseline corrected; do
     mkdir "$work/$name"
     identify "$name" "$work/$name" "$(image "$name")"
@@ -96,19 +117,34 @@ scan() {
     test "$(sha256sum < "$work/image.tar" | cut -d' ' -f1)" = "$(cat "$out/$name/archive.sha256")"
     docker image inspect "$(image "$name")" | cmp - "$work/inspect.json"
   done
-  python3 -I - "$work" "$out" "$started" <<'PY'
-import hashlib, json, sys
-from pathlib import Path
-work, out, started = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-version = [l.split()[1] for l in (out / 'scanner-version.txt').read_text().splitlines() if l.startswith('Version:')]
-(out / 'scanner.json').write_text(json.dumps({'version': version[0], 'startedAt': started,
-    'sha256': hashlib.sha256((work / 'scanner/trivy').read_bytes()).hexdigest(),
-    'database': json.loads((work / 'cache/db/metadata.json').read_text())}, indent=1) + '\n')
-PY
+  record_scanner
   # Both results are recorded before the step fails.
   python3 -I scripts/check-integration-scan.py verify "$work/baseline.trivy.json" "$out/baseline" "$out/scanner.json" --record-findings || failed=1
   python3 -I scripts/check-integration-scan.py verify "$work/corrected.trivy.json" "$out/corrected" "$out/scanner.json" || failed=1
+  if [[ $failed == 0 && -n "${INTEGRATION_IMAGE:-}" ]]; then
+    mkdir "$INTEGRATION_IMAGE"
+    test "$(sha256sum < "$work/image.tar" | cut -d' ' -f1)" = "$(cat "$out/corrected/archive.sha256")"  # the last one of the loop
+    mv "$work/image.tar" "$INTEGRATION_IMAGE/"
+    for file in "${lists[@]}"; do cp "$out/corrected/$file" "$INTEGRATION_IMAGE/"; done
+  fi
   return "$failed"
+}
+
+# The image that CI scanned, with the database of today. fetch-integration has compared every file with the
+# attested results of CI; nothing is built, loaded or started here.
+rescan() {
+  local file started image_dir
+  image_dir=$(realpath "${from:?Image directory required}")
+  mkdir "$out"
+  for file in "${lists[@]}"; do cp "$image_dir/$file" "$out/"; done
+  scanner
+  trivy image --input "$image_dir/image.tar" --platform linux/amd64 --cache-dir "$work/cache" \
+    --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/raw.json"
+  trivy image --input "$image_dir/image.tar" --platform linux/amd64 --cache-dir "$work/cache" --skip-db-update \
+    --format cyclonedx --output "$out/sbom.cdx.json"
+  sha256sum < "$image_dir/image.tar" | cut -d' ' -f1 > "$out/archive.sha256"
+  record_scanner
+  python3 -I scripts/check-integration-scan.py verify "$work/raw.json" "$out" "$out/scanner.json"
 }
 
 compare() {
@@ -128,6 +164,6 @@ compare() {
 }
 
 case "$part" in
-  build|runtime|scan|compare) "$part" ;;
-  *) echo 'Usage: integration-image.sh build|runtime|scan|compare OUTPUT-DIRECTORY' >&2; exit 2 ;;
+  build|runtime|scan|compare|rescan) "$part" ;;
+  *) echo 'Usage: integration-image.sh build|runtime|scan|compare|rescan OUTPUT-DIRECTORY [IMAGE-DIRECTORY]' >&2; exit 2 ;;
 esac

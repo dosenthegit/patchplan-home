@@ -1,12 +1,13 @@
 """Machine-made results of CI: one record per mandatory test of release/ci-contract.json.
 
-  ci-evidence.py run [--count tap|go] ID -- COMMAND ...    run a test, keep its log, record what happened
+  ci-evidence.py run ID -- COMMAND ...                     run a test, keep its log, record what happened
   ci-evidence.py cases PREFIX FILE                         the cases of scripts/agent-container.test.py
   ci-evidence.py job NAME                                  close a job: all records of this run and attempt
   ci-evidence.py assemble DIRECTORY OUTPUT                 all jobs, the contract, two equal builds, two scans
 
-Records are written to the directory $CI_EVIDENCE. A record can only say what the command did: exit
-status, number of tests and hash of the log. The contract, the gate and GitHub's own job results decide.
+Records are written to the directory $CI_EVIDENCE. PASS needs the exit status zero and a log that proves
+the number of results in the contract; a skipped, empty, partial or contradictory run is FAIL. assemble
+reads every log again. A log is no protection against a test that lies: the approved policy is.
 """
 import datetime
 import hashlib
@@ -47,22 +48,22 @@ def write(test, result, started, log, seconds, passed=None):
     f.write_text(json.dumps(dict(id=test, result=result, startedAt=started, finishedAt=now(), seconds=seconds, passed=passed, logSha256=hashlib.sha256(log).hexdigest())) + '\n')
 
 
-def count(kind, text):
-    """(passed, everything else). A skipped or postponed test is not a passed one."""
-    if kind == 'tap':
-        rows = {k: int(v) for k, v in re.findall(r'^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\r?$', text, re.M)}
-        return rows.get('pass', 0), rows.get('tests', 0) - rows.get('pass', 0) if len(rows) == 6 else 1
-    return len(re.findall(r'^\s*--- PASS: ', text, re.M)), len(re.findall(r'^\s*--- (?:FAIL|SKIP): ', text, re.M))
+def rules():
+    """{test: its entry in the contract}. The rule itself is in the gate, which uses it again."""
+    return {t: w for j in json.loads(CONTRACT.read_text())['jobs'].values() for t, w in j['tests'].items()}
+
+
+def judge(test, text):
+    w = rules().get(test)
+    need(w, 'the contract has no test ' + test)
+    return runpy.run_path(str(ROOT / 'scripts/release-gate.py'))['enough'](test, w['count'], w.get('minimum'), text)
 
 
 def run(args):
-    kind = None
-    if args[0] == '--count':
-        kind, args = args[1], args[2:]
-        need(kind in ('tap', 'go'), 'unknown count')
     test, command = args[0], args[2:]
     need(args[1] == '--' and command, 'a command is needed')
     need(ID.fullmatch(test), 'invalid record ' + test)
+    judge(test, '')  # an unknown test does not even start
     need(not (folder() / (test + '.record.json')).exists(), 'a second result for ' + test)
     started, t, data = now(), time.time(), bytearray()
     # The module path of the PowerShell 7 that calls this program hides the modules of Windows
@@ -73,12 +74,11 @@ def run(args):
         sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()
         data += chunk
-    code, passed = p.wait(), None
-    if kind:
-        passed, other = count(kind, data.decode(errors='replace'))
-        if code == 0 and (other or not passed):
-            print(f'{test}: {passed} passed, {other} did not')
-            code = 1
+    code = p.wait()
+    passed, problem = judge(test, data.decode(errors='replace'))
+    if code == 0 and problem:
+        print('NOT PASS:', problem)
+        code = 1
     (folder() / (test + '.log')).write_bytes(data)
     write(test, 'FAIL' if code else 'PASS', started, bytes(data), round(time.time() - t), passed)
     return code
@@ -92,7 +92,10 @@ def cases(prefix, file):
         test = prefix + '.' + c['id'].split('.')[1]
         (folder() / (test + '.log')).write_bytes(log)
         span = [datetime.datetime.fromisoformat(c[k]) for k in ('startedAt', 'finishedAt')]
-        write(test, 'PASS' if c['result'] == 'PASS' else 'FAIL', c['startedAt'], log, round((span[1] - span[0]).total_seconds()))
+        passed, problem = judge(test, log.decode(errors='replace'))
+        if problem:
+            print('NOT PASS:', problem)
+        write(test, 'PASS' if c['result'] == 'PASS' and not problem else 'FAIL', c['startedAt'], log, round((span[1] - span[0]).total_seconds()), passed)
 
 
 def identity():
@@ -120,7 +123,8 @@ def scans(directory):
         s = json.loads((folder_ / 'summary.json').read_text())
         return dict(imageId=s['imageId'], scannedAt=s['scannedAt'], severities=s['severities'], accepted=s['accepted'] is True,
                     files={n: hashlib.sha256((folder_ / n).read_bytes()).hexdigest() for n in ('summary.json', *extra)})
-    integration = one(directory / 'integration/corrected', ('sbom.cdx.json', 'identity.json', 'packages.json', 'files.json', 'runtime.json'))
+    integration = one(directory / 'integration/corrected', ('sbom.cdx.json', 'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt', 'runtime.json'))
+    integration['archive'] = (directory / 'integration/corrected/archive.sha256').read_text().strip()
     raw = (directory / 'integration/comparison.json').read_bytes()
     integration['comparison'] = dict(accepted=json.loads(raw)['accepted'] is True, sha256=hashlib.sha256(raw).hexdigest())
     return dict(integration=integration, server=one(directory / 'server-scan', ('server-image.cdx.json', 'database.json', 'version.txt')))
@@ -135,7 +139,10 @@ def assemble(directory, output):
         jobs[doc['job']] = {k: doc[k] for k in ('system', 'environment', 'image', 'kernel')}
         for test, r in doc['tests'].items():
             need(test not in tests, 'two results for ' + test)
-            need(hashlib.sha256((d / (test + '.log')).read_bytes()).hexdigest() == r['logSha256'], 'log of ' + test + ' changed')
+            log = (d / (test + '.log')).read_bytes()
+            need(hashlib.sha256(log).hexdigest() == r['logSha256'], 'log of ' + test + ' changed')
+            passed, problem = judge(test, log.decode(errors='replace'))
+            need(not problem and passed == r['passed'], problem or test + ': the log proves another number of results')
             tests[test] = dict(r, job=doc['job'])
         if (d / 'packages.json').is_file():
             builds[doc['job']] = json.loads((d / 'packages.json').read_text())

@@ -174,14 +174,14 @@ def write(directory, docs, seed):
 def ci_results(contract, contract_raw, commit, repository, at, run='1001', attempt=1):
     """Synthetic results of one complete CI run, in the form of scripts/ci-evidence.py."""
     hex64 = lambda text: hashlib.sha256(('SYNTHETIC ' + text).encode()).hexdigest()
-    scan = lambda name: {'imageId': 'sha256:' + hex64(name), 'scannedAt': at, 'accepted': True, 'files': {'summary.json': hex64(name)},
+    scan = lambda name: {'imageId': 'sha256:' + hex64(name), 'scannedAt': at, 'accepted': True, 'files': {n: hex64(name + n) for n in ('summary.json', 'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt')},
                          'severities': dict.fromkeys(('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), 0)}
     return {'schema': contract['resultSchema'], 'repository': repository, 'commit': commit, 'run': run, 'attempt': attempt, 'event': 'push', 'ref': 'refs/heads/main',
             'contractSha256': hashlib.sha256(contract_raw).hexdigest(),
             'jobs': {n: {'system': j['system'], 'environment': 'github-hosted', 'image': 'SYNTHETIC', 'kernel': 'SYNTHETIC'} for n, j in contract['jobs'].items()},
             'tests': {t: {'job': n, 'result': 'PASS', 'startedAt': at, 'finishedAt': at, 'seconds': 0, 'passed': w.get('minimum'), 'logSha256': hex64(t)} for n, j in contract['jobs'].items() for t, w in j['tests'].items()},
             'reproducedFiles': {f'file-{i}': hex64(str(i)) for i in range(contract['reproducedFiles'])},
-            'scans': {'server': scan('server'), 'integration': dict(scan('integration'), comparison={'accepted': True, 'sha256': hex64('comparison')})}, 'finishedAt': at}
+            'scans': {'server': scan('server'), 'integration': dict(scan('integration'), archive=hex64('archive'), comparison={'accepted': True, 'sha256': hex64('comparison')})}, 'finishedAt': at}
 
 
 def release_evidence(packages_dir, root, commit, external_images, pubkey, now, repository='example/patchplan-home', synthetic=True):
@@ -209,7 +209,7 @@ def release_evidence(packages_dir, root, commit, external_images, pubkey, now, r
            'release': {'serverVersion': info['version'], 'agentVersion': info['agentVersion'], 'guardVersion': info['components']['guard'], 'apiVersion': info['components']['api'], 'gitCommit': commit,
                        'sourceTree': build['sourceTree'], 'dockerfileSha256': build['dockerfileSha256'], 'releaseIndexSha256': index_sha, 'packages': {f['name']: f['sha256'] for f in json.loads(index_raw)['files']}},
            'workflow': {'repository': repository, 'path': '.github/workflows/production-release.yml', 'run': '2002', 'attempt': 1, 'candidateAttempt': 1, 'ref': 'refs/heads/main'},
-           'ci': {'run': '1001', 'attempt': 1}, 'policy': {'protectedSha256': risk['policy_digest'](root, commit)}, 'plan': risk['plan'](root, commit), 'build': build, 'image': image, 'scan': scan,
+           'ci': {'run': '1001', 'attempt': 1}, 'policy': {'revision': commit, 'protectedSha256': risk['policy_digest'](root, commit)}, 'plan': risk['plan'](root, commit), 'build': build, 'image': image, 'scan': scan,
            'files': {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}, 'startedAt': stamp(-60), 'finishedAt': stamp(-1)}
     return doc, files
 

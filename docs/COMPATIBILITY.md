@@ -34,8 +34,9 @@ What is verified differs, and this table is meant to be read before you rely on 
 
 | Level | Systems and functions | Tested |
 |---|---|---|
-| Every release, real program | Debian 12 userland with systemd and apt in a container, amd64 and arm64: install, patch one package, interruption, repair, upgrade, rollback, removal, hostile server. Server image and integration image. Pages in Chrome. | by CI, and again with the signed candidate |
-| Every release, component | Windows Server 2025 runner: Guard, scheduled task, ACL, Go engine, launcher, upgrade recovery and removal in PowerShell 5.1 and 7, with a simulated Windows Update and WinGet. dnf, zypper, apk and OpenRC code by unit tests with recorded output. | by CI |
+| Every release, real program | Debian 12 userland with systemd and apt in a container, amd64 and arm64: install, patch one package, interruption, repair, upgrade, rollback, removal, hostile server. Server image and integration image. Pages in Chrome. | by CI, 15 agent cases on each architecture; five of them again with the signed candidate, on amd64: install, patch one package, removal, altered package, hostile server |
+| Every release, real program on Windows | Windows Server 2025, runner of GitHub, x64: the signed package from the real server is installed, checked file by file, used, repaired, upgraded, rolled back and removed. Ordered updates and restarts are refused by the local policy; none is carried out. | by CI, with packages signed by a disposable key |
+| Every release, component | The same runner: Guard, scheduled task, ACL, Go engine, launcher, upgrade recovery and removal in PowerShell 5.1 and 7, with a simulated Windows Update and WinGet. dnf, zypper, apk and OpenRC code by unit tests with recorded output. | by CI |
 | Extended, not for every release | Real updates of a distribution, dnf, zypper, apk/OpenRC, Windows 11 and Server 2022, real Windows Update and WinGet, kernel update, restart, power loss, full disk, installations of many hours, Firefox and Edge | only when the lab was run; the release notes do not claim it |
 
 If you depend on something in the last row, try it on one host of your own first, with the profile *inventory* and then *managed*. The agent changes nothing without a local right, and `rollback` goes one step back.

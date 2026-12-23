@@ -3,7 +3,8 @@
 #   scan-image.sh remote REGISTRY-REFERENCE@sha256:... OUTPUT     the exact digest in the registry
 #   scan-image.sh local IMAGE OUTPUT                              an image that CI has built
 # CI, the candidate and the publication use this one script and one rule: no finding of any severity.
-# The scanner is built from the Dockerfile; no program of the scanned image runs on this machine.
+# The scanner is built from the Dockerfile. In a release SCANNER_SOURCE is the checkout of the approved
+# policy revision, so that no commit judges itself with a scanner of its own. No program of the scanned image runs on this machine.
 set -euo pipefail
 umask 077
 mode=${1:?} image=${2:?} out=$(realpath -m "${3:?Output directory required}")
@@ -18,7 +19,7 @@ case "$mode" in
   local) docker save -o "$work/image.tar" "$image"; source=(--input "$work/image.tar") ;;
   *) echo 'Usage: scan-image.sh remote|local IMAGE OUTPUT' >&2; exit 2 ;;
 esac
-docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" .
+docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" "${SCANNER_SOURCE:-.}"
 test -f "$work/scanner/trivy" && test ! -L "$work/scanner/trivy"
 # An empty working directory and environment: no local configuration or ignore file can take part.
 trivy() {

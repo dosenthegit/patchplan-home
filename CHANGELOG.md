@@ -13,8 +13,10 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 ### Security
 
 - One CVE decision rule for CI, candidate, gate and publication: no finding of any severity, in the server and the integration image, with a vulnerability database loaded by that run. A release has no exceptions.
-- The release chain must equal a policy revision that the owner approves outside the commit, in the protected environment. A candidate cannot lower its own demands.
-- CI records every test with its log; a missing, skipped or unknown one refuses the run. New for every commit: 15 agent cases with systemd and apt on amd64 and arm64, all pages in Chrome, the server upgrade, equal packages from two machines, and a scan of the server image.
+- The release chain, with every test, helper, signer, package verifier and the scanner, must equal a policy revision that the owner approves outside the commit. It is compared before the signing key is used and again before anything is published. A candidate cannot lower its own demands.
+- The public image is written by a separate account with one right, behind the second approval. The job that signs cannot write it. A version is reserved before its first public byte, so an interrupted publication cannot lead to other contents under the same package version.
+- The newest CI run of the commit decides; an older green one never hides a failed or unfinished one. Both images are scanned again right before publishing.
+- CI records every test with its log, and the log must prove the expected number of results: a missing, skipped, empty, partial or unknown one refuses the run. New for every commit: 15 agent cases with systemd and apt on amd64 and arm64, the signed Windows package installed and removed on Windows Server 2025, all pages in Chrome, the server upgrade, equal packages from two machines, and a scan of the server image.
 - Server image on Alpine 3.25 with Node.js 26.15.1; older Node.js 26 is refused (CVE-2026-143945). CVE-2023-45853 is gone with Debian 12.
 - The server image has BusyBox 1.38.0-r13 instead of the base image's r9 (CVE-2026-124747, CVE-2026-38753, CVE-2026-38755, CVE-2025-60876). The separate integration image has the same packages and Node.js floor, and no npm; CI builds, runs and scans it, also together with the real server, and accepts no finding and no undocumented change.
 - The security review of a Dockerfile accepts only the syntax this repository uses.

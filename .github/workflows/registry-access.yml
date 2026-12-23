@@ -1,0 +1,53 @@
+# One-time check of the package rights, before the first release and after a change of them. It is no
+# release and changes no released package: docs/PRODUCTION-RELEASE.md, One-time setup.
+name: registry access check
+on:
+  workflow_dispatch:
+    inputs:
+      create:
+        description: Make the disposable package first. Then set its access and run again without this
+        type: boolean
+        default: false
+permissions: {}
+concurrency: {group: registry-access, cancel-in-progress: false}
+jobs:
+  workflow-identity:
+    # The identity of the candidate job: it may write the private candidate package and nothing public.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read, packages: write}
+    env:
+      REGISTRY_USER: ${{ github.actor }}
+      REGISTRY_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - name: Make the disposable package
+        if: inputs.create
+        run: bash scripts/registry-access-check.sh create
+      - name: The candidate package can be written, the package with public settings cannot
+        if: ${{ !inputs.create }}
+        run: |
+          set -euo pipefail
+          bash scripts/registry-access-check.sh check candidate allowed
+          bash scripts/registry-access-check.sh check acl-test refused
+  publishing-identity:
+    # The separate account: only the package with the public settings.
+    needs: workflow-identity
+    if: ${{ !inputs.create }}
+    environment: production-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - name: The package with public settings can be written, the candidate package cannot
+        env:
+          REGISTRY_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}
+          REGISTRY_TOKEN: ${{ secrets.PATCHPLAN_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash scripts/registry-access-check.sh check acl-test allowed
+          bash scripts/registry-access-check.sh check candidate refused

@@ -1,5 +1,5 @@
 {
- "schema": "patchplan-home-risk-policy-v4",
+ "schema": "patchplan-home-risk-policy-v5",
  "rule": "Every component that matches a path counts; their groups are added together. A path without a match, a history that cannot be compared or a file that is no ordinary file means every group. CI always runs every group. The plan can only add a reason, never remove a test.",
  "initialBaseline": "436424872c710e727ed2ce7c9e974dea9eb2d85f",
  "groups": {
@@ -208,13 +208,23 @@
  "protected": [
   "\\.github/.+",
   "release/(?!published-packages\\.json$).+",
+  "scripts/.+",
   "lab/.+",
-  "scripts/.+\\.sh",
-  "scripts/(release-gate|risk-release|ci-evidence|production-pipeline|check-[a-z-]+|acceptance-[a-z]+|native-acceptance)\\.py",
-  "scripts/(release-gate|risk-release|ci-evidence|ci-workflow|production-pipeline|release-flow|integration-scan|agent-container|reproducible-build|security-hardening)\\.test\\.py",
-  "scripts/integration/.+",
-  "scripts/(acceptance_fixture|release_fixture)\\.py",
-  "scripts/browser-check\\.mjs",
-  "packaging/release_verify\\.py"
+  "tools/.+",
+  "(.+/)?[^/]+_test\\.go",
+  "(.+/)?testdata/.+",
+  "packaging/(build\\.py|release_verify\\.py|ReleaseVerify\\.ps1|release-contents\\.json)",
+  "(.+/)?\\.(?!env\\.example$)[^/]+",
+  "(.+/)?go\\.work(\\.sum)?"
+ ],
+ "protectedRule": "The control chain. It must equal the approved policy revision before the key is used and before anything is published. Broad on purpose: a new test or helper is protected without being named. A file that no component knows is protected too.",
+ "productStages": [
+  "build",
+  "(final)"
+ ],
+ "scannerStages": [
+  "trivy",
+  "patched-scanner",
+  "scanner-export"
  ]
 }

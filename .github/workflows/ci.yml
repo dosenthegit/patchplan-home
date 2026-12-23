@@ -43,7 +43,7 @@ jobs:
             as=()
             # Two tests of the agent need its real account, root; a skipped test fails the run.
             if [[ $m == agents/go:* ]]; then as=(sudo env "PATH=$PATH" "GOCACHE=$RUNNER_TEMP/go-root"); fi
-            python3 -I scripts/ci-evidence.py run --count go "go.${m#*:}" -- "${as[@]}" go -C "${m%:*}" test -count=1 -v ./...
+            python3 -I scripts/ci-evidence.py run "go.${m#*:}" -- "${as[@]}" go -C "${m%:*}" test -count=1 -v ./...
           done
           GOOS=windows go -C agents/windows/go vet ./...
           GOOS=windows go -C guard vet ./...
@@ -53,12 +53,12 @@ jobs:
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
           export PATCHPLAN_TIMEZONE=Europe/Stockholm
-          python3 -I scripts/ci-evidence.py run --count tap node.suite -- node --test --test-reporter=tap scripts/*.test.mjs
-          python3 -I scripts/ci-evidence.py run --count tap node.database-root -- sudo env PATCHPLAN_TIMEZONE=Europe/Stockholm "$(command -v node)" --test --test-reporter=tap scripts/database.test.mjs
+          python3 -I scripts/ci-evidence.py run node.suite -- node --test --test-reporter=tap scripts/*.test.mjs
+          python3 -I scripts/ci-evidence.py run node.database-root -- sudo env PATCHPLAN_TIMEZONE=Europe/Stockholm "$(command -v node)" --test --test-reporter=tap scripts/database.test.mjs
       - name: Known vulnerabilities in the server dependencies
         run: python3 -I scripts/ci-evidence.py run npm-audit -- npm audit --omit=dev
       - name: Shell script syntax
-        run: python3 -I scripts/ci-evidence.py run shell-syntax -- bash -c 'set -e; for f in scripts/*.sh; do bash -n "$f"; done'
+        run: python3 -I scripts/ci-evidence.py run shell-syntax -- bash -c 'set -e; for f in scripts/*.sh; do bash -n "$f"; echo "PASS $f"; done'
       - name: qemu-img for the lab driver test (fresh package index, at most three attempts)
         run: |
           set -euo pipefail
@@ -114,9 +114,14 @@ jobs:
       - name: Integration image, service, TLS and delivery in real containers
         run: python3 -I scripts/ci-evidence.py run integration.runtime -- bash scripts/integration-image.sh runtime "$CI_EVIDENCE/images/integration"
       - name: Integration image, scan with a current database and zero findings
+        # A release scans exactly these bytes again (docs/PRODUCTION-RELEASE.md).
+        env: {INTEGRATION_IMAGE: "${{ runner.temp }}/integration-image"}
         run: python3 -I scripts/ci-evidence.py run integration.scan -- bash scripts/integration-image.sh scan "$CI_EVIDENCE/images/integration"
       - name: Integration image, only the planned differences
         run: python3 -I scripts/ci-evidence.py run integration.compare -- bash scripts/integration-image.sh compare "$CI_EVIDENCE/images/integration"
+      - name: Keep the scanned integration image for the scan before a release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "integration-image-${{ github.run_attempt }}", path: "${{ runner.temp }}/integration-image", if-no-files-found: error}
       - name: Close the results of this job
         run: python3 -I scripts/ci-evidence.py job linux
       - name: Keep the results and logs, also of a failure
@@ -187,7 +192,7 @@ jobs:
         run: |
           foreach ($m in @{path='agents/windows/go'; id='go.helper-native'}, @{path='guard'; id='go.guard-native'}) {
             go -C $m.path vet ./...; if ($LASTEXITCODE) { exit 1 }
-            python -I scripts/ci-evidence.py run --count go $m.id -- go -C $m.path test -count=1 -v ./...; if ($LASTEXITCODE) { exit 1 }
+            python -I scripts/ci-evidence.py run $m.id -- go -C $m.path test -count=1 -v ./...; if ($LASTEXITCODE) { exit 1 }
           }
       - name: PSScriptAnalyzer
         shell: pwsh
@@ -238,10 +243,60 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: "evidence-windows-${{ github.run_attempt }}", path: "${{ runner.temp }}/ci-evidence", if-no-files-found: error}
+  packages:
+    # Packages are built and signed on Linux, as in a release. This set is for the test on Windows.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - name: Directory for the results of this job
+        run: echo "CI_EVIDENCE=$RUNNER_TEMP/ci-evidence" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version: '1.27.5', cache: false}
+      - name: Signed test packages (disposable keys only)
+        run: python3 -I scripts/ci-evidence.py run packages.signed-test-set -- bash scripts/test-packages.sh "$RUNNER_TEMP/releases"
+      - name: Close the results of this job
+        run: python3 -I scripts/ci-evidence.py job packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "test-packages-${{ github.run_attempt }}", path: "${{ runner.temp }}/releases", if-no-files-found: error, retention-days: 7}
+      - name: Keep the results and logs, also of a failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "evidence-packages-${{ github.run_attempt }}", path: "${{ runner.temp }}/ci-evidence", if-no-files-found: error}
+  windows-package:
+    # The real signed Windows package on this disposable runner: installer, agent, Guard, task and removal.
+    needs: packages
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - name: Directory for the results of this job
+        shell: pwsh
+        run: '"CI_EVIDENCE=$env:RUNNER_TEMP\ci-evidence" >> $env:GITHUB_ENV'
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with: {node-version: '26.15.1'}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: "test-packages-${{ github.run_attempt }}", path: "${{ runner.temp }}/releases"}
+      - name: Install, use, upgrade and remove the signed package
+        shell: pwsh
+        run: |
+          python -I scripts/ci-evidence.py run windows.signed-package -- python -I -X utf8 scripts/windows-package.test.py --releases "$env:RUNNER_TEMP\releases"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Close the results of this job
+        shell: pwsh
+        run: python -I scripts/ci-evidence.py job windows-package
+      - name: Keep the results and logs, also of a failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "evidence-windows-package-${{ github.run_attempt }}", path: "${{ runner.temp }}/ci-evidence", if-no-files-found: error}
   release-readiness:
     # Runs only if every other job passed. It compares the results with the contract and with each other,
     # and attests them. That is not a release: production-release.yml and two approvals decide.
-    needs: [linux, windows, agent]
+    needs: [linux, windows, agent, packages, windows-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
