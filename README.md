@@ -114,24 +114,13 @@ docker compose start workspace
 
 Each agent package contains `release.json` (canonical manifest) and `release.sig` (Ed25519). The private key exists only with the release builder, never in the repository, server image or agent package. The server distributes packages but does not establish trust. There is no unsigned fallback.
 
-The release builder works on a separate machine with two keys: a release key for packages and index, and an acceptance key for reviewed test evidence. The release runs in the protected workflow described in [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md).
+A release is started by hand on `main` and approved twice; everything between is automatic: [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md). What must be shown before something is published, and what is not tested for every release: [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ```bash
-python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --scope signing      # signing check
-python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --dockerfile Dockerfile \
-  --evidence evidence --evidence-pubkey "$ACCEPTANCE_PUBKEY" --git-commit "$RELEASE_COMMIT"         # release acceptance
+python3 -I scripts/release-gate.py release-packages --pubkey "$RELEASE_PUBKEY" --scope signing      # is this set complete and signed?
 ```
 
-**The signing check** proves that the release set is complete and signed. It checks all required packages, launchers and maintenance tools against `packaging/release-contents.json`, rejects duplicates and unexpected files, and checks hashes, sizes and versions. It is **not release acceptance**.
-
-**Release acceptance** additionally requires:
-
-- Digest-pinned base images in the repository's own committed `Dockerfile` (another Dockerfile or an uncommitted change is not accepted).
-- Signed native and build evidence with PASS for every mandatory test case on every mandatory platform (`release/acceptance-requirements.json`, evidence schema v3).
-- Binding the server image to the commit, Dockerfile, build configuration, provenance, OCI manifest and index, image ID and CVE scan. The gate approves only the manifest digest it prints, never a tag.
-- A clean checkout of the exact commit covered by the evidence.
-
-The trust model and evidence format are described in [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md).
+This check proves that the release set is complete and signed. It compares all packages, launchers and maintenance tools with `packaging/release-contents.json`, rejects duplicates and unexpected files, and checks hashes, sizes and versions. It is **not** a release approval.
 
 `release-packages/` contains the packages, `RELEASE-INDEX.json` with `.sig`, `RELEASE-STATUS` (`SIGNED`), `RELEASE-TRUST.txt`, `SHA256SUMS` and `INSTALL-SHA256SUMS`. **Publish `RELEASE-TRUST.txt` through a channel not controlled by the Home server**, such as another website or a signed message. It contains the key ID, public key and SHA-256 of every launcher and package.
 
@@ -201,7 +190,7 @@ Upgrades are transactional and can be rolled back one step. Interrupted upgrades
 
 ## Release keys
 
-Maintainers: see [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md) for private candidate signing and staging, the required acceptance evidence, and separate, full-gate-controlled publication. Never deploy a lab or unapproved production candidate on production hosts.
+Maintainers: see [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md) for the release workflow and its two approvals. Never deploy a lab or unapproved production candidate on production hosts.
 
 The repository pins the current Ed25519 public trust roots in [release/trust-roots.json](release/trust-roots.json). SHA-256 fingerprints of the raw 32-byte public keys:
 

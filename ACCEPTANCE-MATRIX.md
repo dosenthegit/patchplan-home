@@ -1,8 +1,8 @@
-# Acceptance matrix
+# Matrix of the extended validation
 
 Generated from `release/acceptance-catalogue.json` and `release/acceptance-requirements.json` by `scripts/acceptance-catalogue.py write`. Do not edit.
 
-272 mandatory results: 40 cases on 12 platforms. This file says what must be tested. Results are in the signed evidence of a release, never here.
+272 results: 40 cases on 12 platforms. **A release does not need them**: what every release must pass is in `release/ci-contract.json` and runs by itself (docs/RELEASE-ACCEPTANCE.md). This is the wider programme for real machines, for example before a large change of the agents. This file says what is tested, never that it was.
 
 Coverage: **full** means that the program checks the whole criterion; **partial** and **manual** cases never pass automatically, a person records them.
 
@@ -161,9 +161,9 @@ The approved image and packages are built from the approved commit, scanned and 
 |---|---|---|---|---|---|
 | `powershell-5.1` | 4 | 3 windows | Run scripts/*.test.ps1 in Windows PowerShell 5.1 on this Windows version. | Every test passes. | windows: **full**, `lab/windows/cases.py:powershell-5.1` |
 | `powershell-7` | 4 | 3 windows | Run scripts/*.test.ps1 in PowerShell 7 on this Windows version. | Every test passes. | windows: **full**, `lab/windows/cases.py:powershell-7` |
-| `docker-build` | 7 | 1 server | Build the candidate in the protected workflow. | Commit, Dockerfile, base images, signed packages and image digest are bound by BuildKit provenance. | server: **full**, `.github/workflows/production-candidate.yml` |
-| `image-scan` | 7 | 1 server | Scan the exact candidate digest. | No unresolved CRITICAL finding under the one CVE rule (scripts/release-gate.py scan_decision). | server: **full**, `.github/workflows/production-candidate.yml` |
-| `reproducible-build` | 7 | 1 server | Build the packages of the same commit twice, on different machines. | Byte-identical packages. | server: **partial**, `scripts/reproducible-build.test.py` (missing: the second machine) |
+| `docker-build` | 7 | 1 server | Build the candidate in the protected workflow. | Commit, Dockerfile, base images, signed packages and image digest are bound by BuildKit provenance. | server: **full**, `.github/workflows/production-release.yml` |
+| `image-scan` | 7 | 1 server | Scan the exact candidate digest. | No finding of any severity under the one CVE rule (scripts/release-gate.py scan_decision). | server: **full**, `.github/workflows/production-release.yml` |
+| `reproducible-build` | 7 | 1 server | Build the packages of the same commit twice, on different machines. | Byte-identical packages. | server: **full**, `scripts/reproducible-build.test.py` |
 | `ci-linux` | 7 | 1 server | Linux job of the ci workflow for this commit, with verified attestation. | Every step passes. | server: **full**, `.github/workflows/ci.yml` |
 | `ci-windows` | 7 | 1 server | Windows job of the ci workflow for this commit, with verified attestation. | Every step passes. | server: **full**, `.github/workflows/ci.yml` |
 

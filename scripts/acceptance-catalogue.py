@@ -3,7 +3,10 @@
   acceptance-catalogue.py check     requirements, catalogue, lab code and ACCEPTANCE-MATRIX.md agree
   acceptance-catalogue.py write     writes ACCEPTANCE-MATRIX.md from the catalogue
 
-release/acceptance-requirements.json says which cases the gate demands on which platform.
+These are the 272 cases of the extended validation on machines (lab/README.md). A release does not
+depend on them: its mandatory tests are in release/ci-contract.json.
+
+release/acceptance-requirements.json says which cases the extended scope of the gate wants on which platform.
 release/acceptance-catalogue.json says why, what must be shown and what does it. A case that is
 removed must be listed there with a reason.
 """
@@ -64,8 +67,9 @@ def matrix(req=REQ, cat=CAT):
     for p in req['platforms']:
         for t in p['tests']:
             where.setdefault(t, []).append(p)
-    out = ['# Acceptance matrix', '', 'Generated from `release/acceptance-catalogue.json` and `release/acceptance-requirements.json` by `scripts/acceptance-catalogue.py write`. Do not edit.', '',
-           f"{sum(len(p['tests']) for p in req['platforms'])} mandatory results: {len(cat['tests'])} cases on {len(req['platforms'])} platforms. This file says what must be tested. Results are in the signed evidence of a release, never here.", '',
+    out = ['# Matrix of the extended validation', '', 'Generated from `release/acceptance-catalogue.json` and `release/acceptance-requirements.json` by `scripts/acceptance-catalogue.py write`. Do not edit.', '',
+           f"{sum(len(p['tests']) for p in req['platforms'])} results: {len(cat['tests'])} cases on {len(req['platforms'])} platforms. **A release does not need them**: what every release must pass is in `release/ci-contract.json` and runs by itself (docs/RELEASE-ACCEPTANCE.md). "
+           'This is the wider programme for real machines, for example before a large change of the agents. This file says what is tested, never that it was.', '',
            'Coverage: **full** means that the program checks the whole criterion; **partial** and **manual** cases never pass automatically, a person records them.', '', '## Classes', '']
     count = {k: 0 for k in cat['classes']}
     for t in cat['tests']:

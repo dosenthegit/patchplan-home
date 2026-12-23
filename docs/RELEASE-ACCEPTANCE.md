@@ -2,14 +2,17 @@
 
 What `scripts/release-gate.py` requires before it approves a release, and how evidence is made and verified. The way through a release: [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md).
 
-## 1. Two gate levels
+## 1. Three scopes of one gate
 
-| Level | Command | What it demonstrates |
+| Scope | What it shows | Approves a release |
 |---|---|---|
-| Signing check | `release-gate.py <packages> --pubkey <release-key> --scope signing` | Complete, signed release set (section 2). Runs in the image build for prebuilt packages. **Not release acceptance.** |
-| Full release acceptance | `release-gate.py <packages> --pubkey <release-key> --dockerfile Dockerfile --evidence <directory> --evidence-pubkey <acceptance-key> --git-commit <40 hex>` | All signing checks plus digest pinning (section 3), signed native and build evidence for every mandatory platform (section 4), and a clean checkout of the exact commit covered by evidence. |
+| `--scope signing` | Complete, signed release set (section 2). Runs in the image build for prebuilt packages. | No |
+| `--scope release` (default) | Signing checks, digest pinning (section 3), a clean checkout of the exact commit, an unused version (section 4.5) and the automatic evidence of this release (section 4). | It is the necessary decision. Publication adds the live checks of section 4.3. |
+| `--scope extended` | The signed evidence of the 272 cases on real machines (section 5). | No |
 
-Every full-scope argument is mandatory. Missing items cause rejection; the gate cannot approve without evidence.
+```bash
+python3 -I scripts/release-gate.py <packages> --pubkey <release key> --dockerfile Dockerfile --evidence <directory> --git-commit <40 hex>
+```
 
 ## 2. Complete release set
 
@@ -54,11 +57,88 @@ Never invent a digest.
 
 The runtime stage, and `integrations/Dockerfile` in the same way, also installs exact versions of three BusyBox packages, because the pinned base image has uncorrected ones. Alpine keeps only the newest revision, so a later correction makes the build stop. Then either pin a base image that has the correction and remove the step, or commit the new version after reviewing it, and scan the image again.
 
-The optional integration service has an image of its own (`integrations/Dockerfile`, `compose.integrations.yaml`). `scripts/integration-image.sh` builds, runs, scans and compares it in CI and refuses a finding of any severity. The scan, the bill of materials and the files are tied by digest to the image that was built; packages and files that changed without a documented reason are refused. The upgrade of BusyBox adds the locked system account `klogd` and so changes six files in `/etc`; the comparison accepts exactly this reviewed change, for this base image and these package revisions, and reads the accounts in the images themselves. Another base image or revision needs a new review of `REFERENCE` in `scripts/check-integration-scan.py`. The real server image of the same run is tested together with it, on networks without a way out. The artifact `integration-image-evidence` is separate: it is neither part of the server evidence nor an approval.
+The optional integration service has an image of its own (`integrations/Dockerfile`, `compose.integrations.yaml`). `scripts/integration-image.sh` builds, runs, scans and compares it in CI and refuses a finding of any severity. The scan, the bill of materials and the files are tied by digest to the image that was built; packages and files that changed without a documented reason are refused. The upgrade of BusyBox adds the locked system account `klogd` and so changes six files in `/etc`; the comparison accepts exactly this reviewed change, for this base image and these package revisions, and reads the accounts in the images themselves. Another base image or revision needs a new review of `REFERENCE` in `scripts/check-integration-scan.py`. The real server image of the same run is tested together with it, on networks without a way out. Its results are in the artifact `evidence-linux-<n>` of the run, separate from those of the server image.
 
-## 4. Evidence
+## 4. The automatic evidence
 
-### 4.1 Requirements
+### 4.1 What every release must pass
+
+`release/ci-contract.json` is the list. Every CI run executes all of it, on GitHub's own runners, and one missing, failed, skipped, unknown or duplicated result refuses the run.
+
+| Basis | Tests | Environment |
+|---|---|---|
+| B1 Regression | Go, Node.js (also as root), Python, PowerShell 5.1 and 7; workflows, scripts, static analysis, shared sources, credentials in files, dependency audit; both kinds of server image built | Linux, Windows |
+| B2 Local security | Guard, policy, tokens, replay, hostile offers, signatures, ACL and file rights: Guard's own suite natively on both systems, and the cases `local-policy`, `revoked-token`, `tampered-package`, `compromised-server` | Linux, Windows, agent container |
+| B3 Lifecycle | the real signed package with systemd, apt and the real server: install, patch exactly one package, interruption, crash, unknown outcome, repair, upgrade, rollback, removal with and without the server. Windows: task, upgrade recovery, maintenance entry and removal | Debian 12 container on amd64 and arm64; Windows runner |
+| B4 Server | image started as UID 1000, read-only, without network; sign-in, all pages, one job, refresh and PDF in Chrome; TLS, proxy and direct access, SMTP, backup and restore; migration, power loss and refusal of the database | Docker, Linux |
+| B5 Supply chain | complete signed set, altered and incomplete sets refused, pinned base images, two builds on one machine and one on another architecture with identical bytes, BuildKit provenance | amd64, arm64 |
+| B6 Integration | G01–G09: build twice, runtime with TLS and queues, scan, bill of materials, comparison of files and accounts, together with the real server | Docker |
+| B7 Candidate | the production-signed set and the exact private image: signature, start, registry bytes, configuration, provenance, bill of materials, scan with **no finding of any severity**, five agent cases with those packages | release workflow |
+| B8 Evidence and risk | risk plan, contract, attestations, policy revision, versions and ledger; the refusals of all of them | CI and release workflow |
+
+What this does **not** test for every release is listed in [COMPATIBILITY.md](COMPATIBILITY.md). A container shares the kernel of its host: these cases are recorded as `container`, never as a machine.
+
+### 4.2 Files
+
+`release-evidence.json` (schema `patchplan-home-release-evidence-v1`) names every other file with its SHA-256. An additional, missing, altered or linked file is refused.
+
+| File | From |
+|---|---|
+| `ci/ci-results.json` | CI: each test with job, result, time and hash of its log; both scans; the hashes of the packages built twice |
+| `candidate/agent-container.json` | the agent cases with the candidate |
+| `build/`, `image/` | BuildKit metadata with provenance, OCI index and manifest, configuration receipt (section 4.4) |
+| `scan/` | Trivy report, CycloneDX bill of materials, time of the vulnerability database, decision |
+
+The manifest also has the versions, commit, source tree, every package hash, the risk plan and the digest of the release policy. The gate calculates plan and policy again and does not believe a stated value.
+
+### 4.3 Why it can be trusted
+
+A file that says PASS proves nothing. `scripts/production-pipeline.py` therefore asks GitHub, before signing and again right before publishing:
+
+1. `gh attestation verify` for the CI results, the candidate and the evidence: this repository, exactly this workflow, this commit, `main`, a GitHub-hosted runner. The certificate of the verified attestation must also name exactly this run and attempt.
+2. The CI run as GitHub reports it now: started by a push or by hand on `main`, finished, successful, every job successful on a hosted runner. A pull request, a fork or the weekly run is not accepted.
+3. Artifacts by run, attempt, ID and digest, never "the newest".
+4. The commit is still the head of `main`, and both environments still have a reviewer.
+5. The release chain is the one that the owner approved outside the commit ([PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md)).
+6. The bytes in the registry, the configuration and a new local pull; and a new scan of the same digest with a database loaded at that moment.
+
+Scan and CI may be at most seven days old. An answer that does not come is a refusal.
+
+**The CVE rule** is `scan_decision` in `scripts/release-gate.py`. CI, candidate, gate and publication use the same script and the same rule: no finding of any severity, complete results, the reviewed scanner modules, a supported operating system, no finding that was corrected before. There is no exception in a release.
+
+### 4.4 Binding commit → Dockerfile → build → image → scan
+
+The gate approves a server image only when the entire chain appears in one document and matches the commit. The rules are the same for the automatic evidence and for a signed `server-image` document.
+
+| Link | Gate requirements |
+|---|---|
+| Commit → Dockerfile | --dockerfile must be the repository's own Dockerfile, no other path or symlink. Exact bytes of `git show <commit>:Dockerfile`. File absent from commit or uncommitted changes rejected. Pinning checked on committed bytes. |
+| Dockerfile → evidence | The document has release.dockerfileSha256. build.dockerfile must be Dockerfile; build.dockerfileSha256 must match commit hash; build.sourceTree must be commit's Git tree. Changed Dockerfile or source means new commit; previous evidence rejected. |
+| Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt, PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt; and PATCHPLAN_RELEASE_INDEX_SHA256 equal to the exact verified RELEASE-INDEX.json hash, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts exactly the release-input name mapped to that same signed index hash. Arbitrary external contexts are forbidden. |
+| Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, exactly context:release-input=local:release-input and the corresponding local name, no other context:/input: parameters or local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
+| Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (OCI config digest, not necessarily Docker local .Id) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); a present containerimage.config.digest must exactly equal imageId. If absent, only a verified OCI index with matching output descriptor, linked BuildKit attestation descriptors and the signed config verification receipt is accepted (K37.3). Present invalid/mismatched values fail. |
+| Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
+| Config verification | Production candidates include image.configVerification, the SHA-256 file reference to image/config-verification.json. The receipt binds commit, immutable reference, index, manifest, actual raw registry config digest/size, platform and verified local identity. Production promotion independently repeats the registry config and local pull checks. No raw registry config is needed in evidence. |
+| Image → scan | scan.target is the exact repository and @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = config digest, exact scan target in Metadata.RepoDigests. CreatedAt within evidence period. The CVE rule: section 4.3. |
+| Build → tests | The agent cases name the approved image and the release index. In extended evidence every server-image log contains IMAGE &lt;digest&gt;. |
+
+Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
+
+Only the release workflow builds a candidate. It supplies the signed package directory from outside the clean checkout via `--build-context release-input=<runner-local directory>` and records the SHA-256 of its signed index in the build. The Dockerfile verifies signatures and index hash; the index in the pulled candidate is checked again.
+
+### 4.5 A published package version never changes
+
+`release/published-packages.json` lists for every published product version its package version, its commit and the SHA-256 of the release index, which names every package with its digest. The gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
+
+### 4.6 Synthetic fixtures
+
+`scripts/acceptance_fixture.py` generates evidence solely for regression tests, including synthetic build metadata, OCI manifest/index and Trivy report for server-image. Positive tests use a disposable repository with a pinned fixture Dockerfile and disposable keys. The documents carry `synthetic: true`, which the gate rejects. `scripts/release-flow.test.py` runs the real scripts of a whole release against a fake GitHub and registry. It proves the order and the refusals, not the services.
+
+## 5. Extended validation
+
+The 272 cases on twelve systems remain, with their lab ([lab/README.md](../lab/README.md)) and their signed evidence. They are a choice, for example before a large change of the agents or for a new version of an operating system. A release never waits for them, and their result never replaces a mandatory test: `--scope extended` ends with *NOT a release approval*. A finding from the lab is corrected like any other fault, and gets a test in the contract where one is possible.
+
+### 5.1 Requirements
 
 `release/acceptance-requirements.json` (schema `patchplan-home-acceptance-requirements-v2`) lists mandatory platforms and cases:
 
@@ -68,7 +148,7 @@ The optional integration service has an image of its own (`integrations/Dockerfi
 
 Linux and Windows platforms must be tested in `vm` or `physical`. Cross-compilation, mocks, chroot and containers are not native. Arm64 is required because a linux-arm64 package is distributed.
 
-### 4.2 Document format
+### 5.2 Document format
 
 The evidence directory contains:
 
@@ -114,7 +194,7 @@ The output must contain exactly one kind of `GUEST <system> | <version> | <archi
 
 The gate computes these lines from the approved release and compares them. Observations of different sets can therefore not be combined, and an old observation cannot be assembled for a new set. `LAB_REUSE` is refused in every formal run, and the lab compares the installed files and the server's index with the set under test. Server-image logs must additionally contain `IMAGE <manifest or index digest>` for the exact approved image. Logs from previous or different builds are therefore rejected.
 
-### 4.3 Trust model
+### 5.3 Signature
 
 Self-declared PASS is never sufficient and a CI identifier is not proof by itself. The gate accepts only evidence signed by the **acceptance key**:
 
@@ -137,44 +217,4 @@ Document must be canonical: sorted keys, no spaces, no trailing newline. Otherwi
 
 If the acceptance key is compromised, generate a new key, publish the new key ID and re-sign all evidence. Old signatures are rejected because only the key specified by --evidence-pubkey is trusted.
 
-### 4.4 Binding commit → Dockerfile → build → image → scan
-
-The gate approves a server image only when the entire chain appears in one signed document and matches the commit.
-
-| Link | Gate requirements |
-|---|---|
-| Commit → Dockerfile | --dockerfile must be the repository's own Dockerfile, no other path or symlink. Exact bytes of `git show <commit>:Dockerfile`. File absent from commit or uncommitted changes rejected. Pinning checked on committed bytes. |
-| Dockerfile → evidence | Every document has release.dockerfileSha256. build.dockerfile must be Dockerfile; build.dockerfileSha256 must match commit hash; build.sourceTree must be commit's Git tree. Changed Dockerfile or source means new commit; previous evidence rejected. |
-| Build configuration | build.buildArgs exactly PATCHPLAN_PACKAGES=prebuilt, PATCHPLAN_RELEASE_PUBKEY=&lt;--pubkey&gt; and PATCHPLAN_RELEASE_INDEX_SHA256 equal to the exact verified RELEASE-INDEX.json hash, no others. build.target null (final stage), build.platform linux/amd64, build.buildContexts exactly the release-input name mapped to that same signed index hash. Arbitrary external contexts are forbidden. |
-| Build provenance | build.metadata points to buildx --metadata-file. Gate requires BuildKit provenance (SLSA v0.2 or v1), Dockerfile name Dockerfile, exact source revision (no -dirty), matching build args, exactly context:release-input=local:release-input and the corresponding local name, no other context:/input: parameters or local contexts, no unknown frontend parameters and resolved base-image digests exactly as pinned. |
-| Build → image | image.manifestDigest (OCI manifest), image.indexDigest (OCI index or null) and image.imageId (OCI config digest, not necessarily Docker local .Id) are distinct. Hash of image.manifestFile must equal manifestDigest; manifest config.digest must equal imageId. If index exists, hash image.indexFile to indexDigest; index must identify exactly this manifest for linux/amd64. Metadata containerimage.digest must equal index digest (or manifest digest without index); a present containerimage.config.digest must exactly equal imageId. If absent, only a verified OCI index with matching output descriptor, linked BuildKit attestation descriptors and the signed config verification receipt is accepted (K37.3). Present invalid/mismatched values fail. |
-| Tag | image.ref must be &lt;repo&gt;@sha256:&lt;digest&gt; with approved digest; tags never approved. Gate PASS output specifies approved manifest digest. |
-| Config verification | Production candidates include image.configVerification, the SHA-256 file reference to image/config-verification.json. The receipt binds commit, immutable reference, index, manifest, actual raw registry config digest/size, platform and verified local identity. Production promotion independently repeats the registry config and local pull checks. No raw registry config is needed in evidence. |
-| Image → scan | scan.target is the exact repository and @&lt;manifestDigest&gt;. Trivy report ArtifactName = scan.target, Metadata.ImageID = config digest, exact scan target in Metadata.RepoDigests. CreatedAt within evidence period. The CVE rule and the ten fields of a waiver: [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md). |
-| Build → tests | Every server-image log contains IMAGE &lt;digest&gt; for approved image. |
-
-Use mode=max because build arguments in provenance are mandatory. Never pass secrets as build arguments. Scan must contain valid nonempty Results with at least one OS package result; a valid vulnerability-free report is accepted.
-
-Owner procedure: use the protected [production candidate workflow](PRODUCTION-RELEASE.md). Do not build or push a production candidate to a public tag manually. The workflow supplies the signed package directory from outside the clean checkout via `--build-context release-input=<runner-local signed package directory>` and records its signed index SHA-256 in the build. The Dockerfile verifies the signatures and index hash; the actual pulled candidate's index is checked again. The acceptance assembler derives the expected context binding and index build argument from the actual signed package set. The gate rejects additional inputs or a mismatched release index; the separate production workflow independently verifies the same candidate and signed evidence before promotion.
-
-Include `image/config-verification.json` (found automatically by `assemble`). The publication repeats the registry and pull checks even when the build metadata names a config digest.
-
-### 4.5 A published package version never changes
-
-`release/published-packages.json` lists for every published product version its package version and the SHA-256 of the release index, which names every package with its digest. The full gate reads it at the release commit and in its whole Git history. A package version that is listed with other contents is refused, whatever the product version is; so is an entry that was removed or changed. `production-pipeline.py package-history` compares with the published GitHub releases too, before signing results are used and again before publication.
-
-### 4.6 Synthetic fixtures
-
-`scripts/acceptance_fixture.py` generates evidence solely for regression tests, including synthetic build metadata, OCI manifest/index and Trivy report for server-image. Positive CLI tests use a disposable repository with committed, pinned fixture Dockerfile. Documents are created in a temporary directory and signed with a disposable key. They carry synthetic: true, operator SYNTHETIC FIXTURE, and each log begins SYNTHETIC TEST FIXTURE - NOT A REAL TEST RUN. None of this is committed; the gate rejects synthetic: true.
-
-## 5. Summary
-
-Release acceptance requires all of the following simultaneously:
-
-- Signed, complete release set.
-- Pinned base images.
-- Clean checkout of the exact commit covered by evidence, with its own committed Dockerfile.
-- Server image bound to Dockerfile, build configuration, provenance, manifest, index, image ID and scan (section 4.4).
-- Signed PASS evidence for every mandatory test case on every mandatory platform.
-
-If any part is absent, the gate rejects it. There is no bypass flag.
+An extended document may contain a time-limited, signed exception for one finding (`verify_scan_exceptions`). It has no effect on a release.

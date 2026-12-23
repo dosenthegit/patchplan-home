@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""The real Linux agent on a real system in a container: systemd, apt, Guard, TLS, server and signed packages.
+
+  agent-container.test.py --output DIR [--cases a,b]                    this source, lab-signed packages
+  agent-container.test.py --output DIR --image REF --packages DIR ...   the candidate image and its signed packages
+
+Uses the cases of lab/linux/cases.py unchanged. Only the machine differs: a container that is thrown away
+before every case, on a network without a way out. That is no virtual machine: starting a kernel, losing
+power and a full disk cannot be shown here and are not in the list below. Results are named "container.*"
+and are never results of the extended catalogue. The base is the Debian image that Dockerfile pins.
+Needs root, Docker, Go, Node.js and OpenSSL.
+"""
+import argparse, contextlib, datetime, hashlib, json, os, platform, re, runpy, secrets, shutil, signal, socket, subprocess, sys, tempfile, time, uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'lab'))
+NAME, HOST, NET, LAB = 'pph-lab-container', 'patchplan-lab.example', 'pph-lab-net', 'pph-lab-ci'
+# Not here: inventory and patch-* (need updates of the distribution), kernel-update, reboot, power-loss,
+# upgrade-interrupted, full-disk (need a machine) and long-running-install (90 minutes).
+CASES = ('install-clean', 'local-policy', 'patch-exact', 'interrupted-job', 'agent-crash', 'claim-abandoned', 'outcome-unknown', 'offline-repair', 'online-uninstall',
+         'offline-uninstall', 'signed-upgrade', 'rollback', 'revoked-token', 'tampered-package', 'compromised-server')
+now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def run(*a, **k): return subprocess.run([str(x) for x in a], check=True, **k)
+def out(*a, **k): return run(*a, capture_output=True, text=True, **k).stdout.strip()
+
+
+def base_image():
+    """The pinned Debian base of the Go build stage; no second pin to maintain."""
+    return re.search(r'^FROM (golang:[0-9.]+-bookworm@sha256:[0-9a-f]{64}) ', (ROOT / 'Dockerfile').read_text(), re.M)[1]
+
+
+def certificates(work):
+    ca, leaf = work / 'ca', work / 'server'
+    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=pph-lab-ci', '-keyout', f'{ca}.key', '-out', f'{ca}.pem', '-addext', 'basicConstraints=critical,CA:TRUE',
+        '-addext', 'keyUsage=critical,keyCertSign', '-addext', 'subjectKeyIdentifier=hash', capture_output=True)
+    run('openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=' + HOST, '-keyout', f'{leaf}.key', '-out', f'{leaf}.csr', capture_output=True)
+    (work / 'ext').write_text(f'subjectAltName=DNS:{HOST}\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n')
+    run('openssl', 'x509', '-req', '-in', f'{leaf}.csr', '-CA', f'{ca}.pem', '-CAkey', f'{ca}.key', '-CAcreateserial', '-days', '2', '-out', f'{leaf}.pem', '-extfile', work / 'ext', capture_output=True)
+
+
+def guest_image(work, base):
+    d = work / 'guest'; d.mkdir()
+    shutil.copy(work / 'ca.pem', d / 'lab.crt')
+    (d / 'Dockerfile').write_text(f'''FROM {base}
+RUN export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps python3 curl ca-certificates tzdata
+COPY lab.crt /usr/local/share/ca-certificates/
+RUN update-ca-certificates && echo {LAB} > /etc/patchplan-lab && systemctl mask apt-daily.timer apt-daily-upgrade.timer
+# No repository but the one that a case makes: the machine has no way out.
+RUN rm -rf /var/lib/apt/lists/* /etc/apt/sources.list /etc/apt/sources.list.d/*
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+''')
+    run('docker', 'build', '-q', '-t', NAME, d, stdout=subprocess.DEVNULL)
+
+
+def wrapper(work):
+    """lab/common.py talks to its guest through an ssh command. This one enters the container instead."""
+    f = work / 'enter'
+    f.write_text(f'#!/bin/bash\nt=()\nwhile [ $# -gt 1 ]; do case $1 in -tt) t=(-t); shift ;; -o) shift 2 ;; *) echo "unexpected $1" >&2; exit 2 ;; esac; done\n'
+                 f'exec docker exec -i "${{t[@]}}" {NAME} sh -c "umask 022; $1"\n'); f.chmod(0o700); return f
+
+
+@contextlib.contextmanager
+def server(work, image, packages, port):
+    env = dict(PATCHPLAN_TIMEZONE='Europe/Stockholm', PATCHPLAN_SECURITY_MODE='home', PATCHPLAN_HOME_ALLOW_HTTP='false', PATCHPLAN_BACKEND_TRANSPORT='tls', PATCHPLAN_ORIGIN=f'https://{HOST}:3443', PATCHPLAN_HOME_USERNAME='admin')
+    if image:
+        for d, files in (('tls', ('server.pem', 'server.key')), ('secret', ('password',))):
+            (work / d).mkdir()
+            for f in files: shutil.copy(work / f, work / d)
+            run('chown', '-R', '1000:1000', work / d)
+        env.update(PATCHPLAN_TLS_CERT_FILE='/run/tls/server.pem', PATCHPLAN_TLS_KEY_FILE='/run/tls/server.key', PATCHPLAN_HOME_PASSWORD_FILE='/run/secret/password')
+        run('docker', 'run', '-d', '--name', NAME + '-server', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m', '-p', f'127.0.0.1:{port}:3000',
+            '-v', f'{work}/tls:/run/tls:ro', '-v', f'{work}/secret:/run/secret:ro', *(x for k, v in env.items() for x in ('-e', f'{k}={v}')), image, stdout=subprocess.DEVNULL)
+        try: yield
+        finally: subprocess.run(['docker', 'logs', '--tail', '20', NAME + '-server']); subprocess.run(['docker', 'rm', '-f', '-v', NAME + '-server'], capture_output=True)
+        return
+    app = work / 'app'; app.mkdir()
+    archive = subprocess.Popen(['git', '-C', str(ROOT), 'archive', 'HEAD'], stdout=subprocess.PIPE); run('tar', '-x', '-C', app, stdin=archive.stdout)
+    (app / 'node_modules').symlink_to(ROOT / 'node_modules'); run('node', 'scripts/build.mjs', cwd=app, env={**os.environ, 'PATCHPLAN_TIMEZONE': 'Europe/Stockholm'}, stdout=subprocess.DEVNULL)
+    link = Path('/app/home-packages')  # the one fixed path of the product
+    if os.path.lexists(link): sys.exit(f'{link} exists; this test needs a disposable machine')
+    link.parent.mkdir(exist_ok=True); link.symlink_to(packages)
+    f = app / 'server.mjs'; text = f.read_text(); assert text.count('listen(3000') == 1; f.write_text(text.replace('listen(3000', f'listen({port}'))
+    env.update(PATH=os.environ['PATH'], PATCHPLAN_DATA_DIR=str(work / 'data'), PATCHPLAN_TLS_CERT_FILE=str(work / 'server.pem'), PATCHPLAN_TLS_KEY_FILE=str(work / 'server.key'), PATCHPLAN_HOME_PASSWORD_FILE=str(work / 'password'), PATCHPLAN_TRIVY_BINARY='/bin/false')
+    (work / 'data').mkdir()
+    with (work / 'server.log').open('wb') as log:
+        p = subprocess.Popen(['node', 'server.mjs'], cwd=app, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        try: yield
+        finally: p.terminate(); p.wait(30); link.unlink()
+
+
+def cases_module(system, arch):
+    m = runpy.run_path(str(ROOT / 'lab/linux/cases.py'), run_name='cases'); need = m['need']
+    # The machine must report this system, as in the lab; here on the architecture of this runner.
+    required = m['Linux'].facts.__globals__['REQUIRED']; required[system] = dict(required[system], arch=arch)
+
+    class Container(m['Linux']):
+        """The same guest class. Only how the machine names itself differs: a container has no firmware."""
+        def guest_identity(self): return self.sh(f'cat {self.MARKER}; cat /etc/pph-lab-uuid', ok=False).stdout
+
+    def changed(before, after): return {n: after.get(n) for n in {*before, *after} if before.get(n) != after.get(n)}
+    def patch_exact(L):
+        """One ordered package of the real package manager, and nothing else. Exclusion and rights hold."""
+        L.install('full'); L.pm.slow(1)
+        # A second local package, made like lab-slow: the bulk job has one package to install and one to leave alone.
+        L.sh("""set -e; cd /opt/labrepo; for v in 1.0 2.0; do mkdir -p b/DEBIAN; printf 'Package: lab-other\\nVersion: %s\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' $v > b/DEBIAN/control
+dpkg-deb --root-owner-group -b b lab-other_$v.deb >/dev/null; done; rm -r b; dpkg -i lab-other_1.0.deb >/dev/null; rm lab-other_1.0.deb
+printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f lab-other_2.0.deb)" "$(stat -c %s lab-other_2.0.deb)" "$(sha256sum lab-other_2.0.deb | cut -d' ' -f1)" >> Packages""")
+        L.scan(); before = L.pm.packages(); need(L.pm.updates() == {'lab-slow': '2.0', 'lab-other': '2.0'}, 'exactly two updates are due')
+        L.exclude('linux', 'lab-slow'); L.plan('linux'); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        need(j['state'] in ('installed', 'verified') and changed(before, after) == {'lab-other': '2.0'}, 'the bulk job installs the other package and leaves the excluded one alone')
+        L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); L.plan('linux', ['lab-slow']); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
+        need(L.pm.audit() == '', 'package database is consistent')
+    return Container, {**m['CASES'], 'patch-exact': patch_exact}
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument('--output', type=Path, required=True); ap.add_argument('--cases', default=','.join(CASES)); ap.add_argument('--image'); ap.add_argument('--packages', type=Path)
+    ap.add_argument('--base', help='development only: another base image'); ap.add_argument('--platform', default='debian-12', help='development only'); a = ap.parse_args()
+    if bool(a.image) != bool(a.packages): sys.exit('--image and --packages belong together')
+    names = a.cases.split(','); assert names and set(names) <= set(CASES), 'unknown case'
+    if os.geteuid(): sys.exit('Run as root on a disposable machine')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))  # so that everything below is removed again
+    arch = {'x86_64': 'linux-amd64', 'aarch64': 'linux-arm64'}[platform.machine()]; a.output.mkdir(parents=True, exist_ok=True); results = []
+    with tempfile.TemporaryDirectory(prefix='pph-container-') as tmp:
+        work = Path(tmp); certificates(work); (work / 'password').write_text(secrets.token_urlsafe(24)); (work / 'password').chmod(0o600)
+        run(sys.executable, '-I', ROOT / 'lab/releases.py', '--work', work / 'releases', *([] if a.packages else ['--base']), stdout=subprocess.DEVNULL)
+        rel = json.loads((work / 'releases/lab-release.json').read_text())
+        if a.packages:
+            packages = a.packages.resolve(); root = json.loads((ROOT / 'release/trust-roots.json').read_text())['roots']['production']; key, key_id = root['publicKey'], root['keyId']
+        else: packages, key, key_id = work / 'releases/base', rel['base']['key'], rel['base']['key_id']
+        run(sys.executable, '-I', ROOT / 'scripts/release-gate.py', packages, '--pubkey', key, '--scope', 'signing')
+        guest_image(work, a.base or base_image()); machine = str(uuid.uuid4())
+        run('docker', 'network', 'create', '--internal', NET, stdout=subprocess.DEVNULL)
+        gate = out('docker', 'network', 'inspect', '--format', '{{(index .IPAM.Config 0).Gateway}}', NET)
+        own = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); own.connect(('192.0.2.1', 9)); own = own.getsockname()[0]
+        listener = socket.create_server((own, 0)); assert not socket.create_connection((own, listener.getsockname()[1]), 5).close()  # answers here, must not answer there
+        start = (f'docker run -d --name {NAME} --hostname {NAME} --privileged --cgroupns private --tmpfs /run --tmpfs /run/lock --network {NET} --add-host {HOST}:{gate} {NAME} >/dev/null && '
+                 f'docker exec {NAME} sh -c "echo {machine} > /etc/pph-lab-uuid" && docker exec {NAME} sh -c "until systemctl is-active -q multi-user.target; do sleep 1; done"')
+        port = 3000 if a.image else 3055
+        lab = dict(lab=LAB, state=str(work / 'state'), server=f'https://{HOST}:3443', listen=f'{gate}:3443', real=f'127.0.0.1:{port}', stub_port=3444, ca=str(work / 'ca.pem'), tls_cert=str(work / 'server.pem'), tls_key=str(work / 'server.key'),
+                   password_file=str(work / 'password'), packages=str(packages), key_id=key_id, next_key=rel['next']['key'], next_key_id=rel['next']['key_id'], next_version=rel['next_version'], foreign_release=str(work / 'releases/foreign'),
+                   long_seconds=1, trivy=False, server_image=['true'], must_not_reach=[f'{own}:{listener.getsockname()[1]}'],
+                   platforms={a.platform: dict(ssh=[str(wrapper(work))], known_hosts=str(work / 'ca.pem'), **{k + '_package': str(work / f"releases/{k}/patchplan-home-{rel['next_version']}-{arch}.zip") for k in ('next', 'foreign')},
+                                               vm=dict(driver='command', name=NAME, uuid=machine, identity=['docker', 'exec', NAME, 'cat', '/etc/pph-lab-uuid'], disks=['docker', 'inspect', '--format', '{{.Name}}', NAME],
+                                                       reset=['sh', '-c', f'docker rm -f {NAME} >/dev/null 2>&1; ' + start, NAME], start=['docker', 'start', NAME], poweroff=['docker', 'kill', NAME]))})
+        (work / 'lab.json').write_text(json.dumps(lab)); (work / 'state').mkdir(); run('sh', '-c', start)
+        Container, cases = cases_module(a.platform, arch.split('-')[1]); failed = []
+        with (work / 'switch.log').open('wb') as log, server(work, a.image, packages, port):
+            switch = subprocess.Popen([sys.executable, '-I', str(ROOT / 'lab/switchboard.py'), 'serve', '--lab', str(work / 'lab.json')], stdout=log, stderr=log)
+            try:
+                for _ in range(60):
+                    with contextlib.suppress(OSError): socket.create_connection(('127.0.0.1', port), 2).close(); break
+                    time.sleep(1)
+                time.sleep(3)
+                if switch.poll() is not None: sys.exit('the test proxy does not run')
+                for name in names:
+                    began, t = now(), time.time(); log_file = a.output / f'container.{name}.log'; print(f'--- {name}', flush=True)
+                    with log_file.open('w') as f, contextlib.redirect_stdout(f):
+                        try:
+                            L = Container(str(work / 'lab.json'), a.platform); cases[name](L); result = 'PARTIAL' if L.gaps else 'PASS'
+                        except (Exception, SystemExit) as e: print('FAILED', type(e).__name__, e); result = 'FAIL'
+                    if result != 'PASS': failed.append(name); print(log_file.read_text()[-3000:])
+                    results.append(dict(id='container.' + name, result=result, startedAt=began, finishedAt=now(), logSha256=hashlib.sha256(log_file.read_bytes()).hexdigest())); print(f'{result} {name} ({time.time() - t:.0f} s)', flush=True)
+            finally:
+                switch.terminate(); switch.wait(10)
+                if failed and not a.image: print((work / 'server.log').read_text()[-3000:])
+                subprocess.run(['docker', 'rm', '-f', NAME], capture_output=True); subprocess.run(['docker', 'network', 'rm', NET], capture_output=True)
+        doc = dict(kind='container', system=f'{a.platform} {arch}', packagesSha256=hashlib.sha256((packages / 'RELEASE-INDEX.json').read_bytes()).hexdigest(), keyId=key_id, server=a.image or 'source', cases=results)
+        (a.output / 'agent-container.json').write_text(json.dumps(doc, indent=1, sort_keys=True) + '\n')
+    if failed: sys.exit('FAILED: ' + ', '.join(failed))
+    print(f'PASS: {len(results)} cases with the real agent in a container ({arch}); key {key_id}')
+
+
+if __name__ == '__main__': main()

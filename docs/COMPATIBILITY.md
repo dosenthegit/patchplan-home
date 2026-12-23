@@ -11,7 +11,7 @@ Applies to Patchplan Home Edition 3.3.0, the first release of the supported gene
 | Linux agent, Windows agent, Guard | `package.json` `components`, reported by the programs | that program changes | Bound to the source by `packaging/build.py`. Agent and Guard are always installed together from one signed package. |
 | Agent protocol | `components.api` (1) | an incompatible message change | Another number is refused with 426. |
 | Database schema | `PRAGMA user_version` (1), identity `PRAGMA application_id` | a migration is added in `database.mjs` | Older supported schema: verified copy, then migration. Newer or unknown: refused, unchanged. |
-| Release identity | commit + SHA-256 of `RELEASE-INDEX.json` + image manifest digest | every build of a candidate | What the evidence is signed for and what is published. Tags are never an identity. |
+| Release identity | commit + SHA-256 of `RELEASE-INDEX.json` + image manifest digest | every build of a candidate | What the evidence is attested for and what is published. Tags are never an identity. |
 
 All numbers are 3.3.0 in this release, on purpose: the first release of a generation starts with one number. Later they move independently. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
 
@@ -28,6 +28,16 @@ All numbers are 3.3.0 in this release, on purpose: the first release of a genera
 
 ## Platforms
 
-Agent packages exist for `linux-amd64`, `linux-arm64` and `windows-amd64`. The supported systems are the platforms in `release/acceptance-requirements.json`: Debian 12 and 13, Ubuntu 24.04 (amd64, arm64), Rocky Linux 9/10, Fedora, Alpine, openSUSE Leap 15/16, Windows 11, Windows Server 2022 and 2025. A platform counts as verified only when the release has signed evidence for it.
+Agent packages exist for `linux-amd64`, `linux-arm64` and `windows-amd64`. They are built for Debian 12 and 13, Ubuntu 24.04, Rocky Linux 9/10, Fedora, Alpine, openSUSE Leap 15/16, Windows 11, Windows Server 2022 and 2025.
+
+What is verified differs, and this table is meant to be read before you rely on a system:
+
+| Level | Systems and functions | Tested |
+|---|---|---|
+| Every release, real program | Debian 12 userland with systemd and apt in a container, amd64 and arm64: install, patch one package, interruption, repair, upgrade, rollback, removal, hostile server. Server image and integration image. Pages in Chrome. | by CI, and again with the signed candidate |
+| Every release, component | Windows Server 2025 runner: Guard, scheduled task, ACL, Go engine, launcher, upgrade recovery and removal in PowerShell 5.1 and 7, with a simulated Windows Update and WinGet. dnf, zypper, apk and OpenRC code by unit tests with recorded output. | by CI |
+| Extended, not for every release | Real updates of a distribution, dnf, zypper, apk/OpenRC, Windows 11 and Server 2022, real Windows Update and WinGet, kernel update, restart, power loss, full disk, installations of many hours, Firefox and Edge | only when the lab was run; the release notes do not claim it |
+
+If you depend on something in the last row, try it on one host of your own first, with the profile *inventory* and then *managed*. The agent changes nothing without a local right, and `rollback` goes one step back.
 
 The server image is `linux/amd64` on Alpine 3.25 with Node.js 26.15.1 or a later 26.x.

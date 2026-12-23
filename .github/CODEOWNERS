@@ -2,9 +2,8 @@
 # Effective together with the branch rule "Require review from Code Owners" (docs/PRODUCTION-RELEASE.md).
 /.github/                     @dosenthegit
 /release/                     @dosenthegit
-/scripts/release-gate.py      @dosenthegit
-/scripts/risk-release.py      @dosenthegit
-/scripts/production-*         @dosenthegit
+/scripts/                     @dosenthegit
+/lab/                         @dosenthegit
 /packaging/                   @dosenthegit
 /guard/                       @dosenthegit
 /Dockerfile                   @dosenthegit

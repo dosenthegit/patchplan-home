@@ -1,6 +1,6 @@
 # Security review 3.3.0
 
-Done by the implementer. It does not replace an independent review; `REVIEW-FOR-CHATGPT.md` lists what to challenge.
+Done by the implementer. It does not replace an independent review.
 
 ## Guarantees that must not weaken
 

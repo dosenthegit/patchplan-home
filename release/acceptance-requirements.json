@@ -480,7 +480,11 @@
    "release-input"
   ],
   "blockingSeverities": [
-   "CRITICAL"
+   "CRITICAL",
+   "HIGH",
+   "MEDIUM",
+   "LOW",
+   "UNKNOWN"
   ],
   "exceptionMaxDays": 30,
   "buildArgs": {

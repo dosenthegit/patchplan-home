@@ -1,4 +1,5 @@
-"""regression fixtures. No registry, release credentials, native evidence or publication."""
+"""The parts of the release pipeline with fixtures: keys, archives, digests, diagnostics, scans, history.
+No registry, credential or publication. The whole flow is simulated by scripts/release-flow.test.py."""
 import base64
 import contextlib
 import io
@@ -63,31 +64,6 @@ def core(work):
     diag=(evidence.parent/'candidate-digest-diagnostics.json').read_text()
     assert 'ignored-sensitive-fixture' not in diag
     assert json.loads(diag)['sourceChecks']=={'before':{'clean':True,'statusRecords':0},'after':{'clean':False,'statusRecords':1}}
-    ci = {'commit': COMMIT, 'run': f'https://github.com/{REPO}/actions/runs/123', 'jobs': {'linux':'PASS','windows':'PASS'}}
-    P['ci_check'](ci, REPO, COMMIT, '123')
-    for change in ({'commit':'b'*40}, {'jobs':{'linux':'PASS'}}, {'jobs':{'linux':'PASS','windows':'FAIL'}}, {'jobs':{'linux':'PASS','windows':'PASS','extra':'FAIL'}},
-                   {'run':'https://example.invalid/'}):
-        reject(lambda: P['ci_check'](dict(ci, **change), REPO, COMMIT, '123'), 'CI')
-    trusted_run={'head_sha':COMMIT,'head_branch':'main','path':'.github/workflows/ci.yml',
-                 'event':'push','status':'completed','conclusion':'success',
-                 'head_repository':{'full_name':REPO}}
-    ci_calls=[]
-    def fake_cmd(*args, **kw):
-        ci_calls.append(args)
-        if args[:3]==('gh','run','download'):
-            Path(args[-1], 'ci-results.json').write_text(json.dumps(ci))
-        if args[:3]==('gh','attestation','verify'):
-            assert '--source-digest' in args and COMMIT in args
-            assert REPO+'/.github/workflows/ci.yml' in args and '--deny-self-hosted-runners' in args
-            kw['stdout'].write(b'fixture verification')
-    with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'api':lambda _:trusted_run,'cmd':fake_cmd}):
-        P['verify_ci']('123',work/'ci-verified')
-        assert len(ci_calls)==2
-    for bad_run in ({'head_sha':'b'*40},{'event':'pull_request'},{'path':'.github/workflows/other.yml'},
-                    {'head_repository':{'full_name':'another/fork'}},{'conclusion':'failure'}):
-        with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'api':lambda _:dict(trusted_run,**bad_run),'cmd':fake_cmd}):
-            reject(lambda:P['verify_ci']('123',work/'ci-invalid'),'trusted CI')
-    assert len(ci_calls)==2
     index = {'mediaType':'application/vnd.oci.image.index.v1+json','manifests':[
         {'digest':D1,'platform':{'os':'linux','architecture':'amd64'}},
         {'digest':D2,'platform':{'os':'unknown','architecture':'unknown'}}]}
@@ -98,28 +74,37 @@ def core(work):
         reject(lambda:P['raw_manifest']('example.invalid/image',D3),'differ')
     index['manifests'].append(index['manifests'][0])
     reject(lambda:P['select_manifest'](json.dumps(index).encode()),'exactly one')
-    for n, (name,mode) in enumerate([('../bad',None), ('logs/../bad',None), ('/bad',None),
-        ('logs/debian-12/x.log',stat.S_IFLNK|0o777), ('private.pem',None), ('logs/debian-12/x.log:ads',None)]):
+    # Archives: only the expected names, as plain files, within the limits.
+    allowed=P['EVIDENCE_FILE']
+    for n, (names,mode,needle) in enumerate(((['../bad'],None,'Unsafe path'), (['scan/../bad'],None,'Unsafe path'), (['/bad'],None,'Unsafe path'), (['scan\\\\x'],None,'Unsafe path'),
+        (['scan/x.json'],stat.S_IFLNK|0o777,'nonregular'), (['scan/x.json'],stat.S_IFIFO|0o600,'nonregular'), (['private.pem'],None,'Unexpected file'), (['scan/x.json:ads'],None,'Unexpected file'),
+        (['release-evidence.json.sig'],None,'Unexpected file'), (['logs/deep/x.log'],None,'Unexpected file'), (['scan/x.json','SCAN/X.json'],None,'case-colliding'), (['a/b/'],None,'Unexpected directory'),
+        ([f'scan/{i}' for i in range(201)],None,'Too many'))):
         z=work/f'bad{n}.zip'
         with zipfile.ZipFile(z,'w') as f:
-            i=zipfile.ZipInfo(name)
-            if mode: i.external_attr=mode<<16
-            f.writestr(i,b'fixture')
-        reject(lambda:P['safe_extract'](z,work/f'bad{n}'),'evidence' if n!=3 else 'nonregular')
+            for name in names:
+                i=zipfile.ZipInfo(name)
+                if mode: i.external_attr=mode<<16
+                f.writestr(i,b'fixture')
+        reject(lambda:P['safe_extract'](z,work/f'bad{n}',allowed),needle)
+    z=work/'large.zip'
+    with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as f:
+        f.writestr('scan/large',bytes(97*1024*1024))
+    reject(lambda:P['safe_extract'](z,work/'large',allowed),'size limits')
     z=work/'good.zip'
     with zipfile.ZipFile(z,'w') as f:
-        f.writestr('debian-12.json','{}')
-        f.writestr('debian-12.json.sig','fixture signature')
-        f.writestr('logs/debian-12/install-clean.log','fixture log')
+        f.writestr('release-evidence.json','{}')
+        f.writestr('ci/ci-results.json','fixture')
     out=work/'good'
-    P['safe_extract'](z,out)
-    assert (out/'logs/debian-12/install-clean.log').read_text()=='fixture log'
+    P['safe_extract'](z,out,allowed)
+    assert (out/'ci/ci-results.json').read_text()=='fixture'
+    reject(lambda:P['safe_extract'](z,out,allowed),'already exists')
     # CI and candidate repository-side constraints use isolated API fixtures.
     with patch.dict(M, {'package_endpoint':lambda *_:'fixture','api':lambda _: {'visibility':'public'}}):
         reject(P['private_candidate'],'private')
     with patch.dict(M, {'package_endpoint':lambda *_:'fixture','api':lambda _: {'visibility':'private'}}):
         P['private_candidate']()
-    print('PASS: independent key roles, exact CI/pinned baseline, registry privacy, digest validation, safe private evidence extraction')
+    print('PASS: independent key roles, registry privacy, digest validation, safe extraction of archives')
 
 
 def oci_fixture():
@@ -368,17 +353,18 @@ def digest_diagnostics(work):
     started=(dt.datetime.now(dt.timezone.utc)-dt.timedelta(seconds=10)).strftime('%Y-%m-%dT%H:%M:%SZ')
     rep={'SchemaVersion':2,'CreatedAt':started,'ArtifactName':image['ref'],'ArtifactType':'container_image',
          'Metadata':{'ImageID':image['imageId'],'RepoDigests':[image['ref']],'ImageConfig':{'Env':[marker]}},
-         'Results':[{'Target':'fixture','Class':'os-pkgs','Type':'alpine','Packages':[{'Name':'musl'}],'Vulnerabilities':[{'VulnerabilityID':'CVE-0000-0001','Severity':'HIGH'}]}]+covered()[1:]}
+         'Results':[{'Target':'fixture','Class':'os-pkgs','Type':'alpine','Packages':[{'Name':'musl'}],'Vulnerabilities':[]}]+covered()[1:]}
     scan_dir=absent/'scan';scan_dir.mkdir(); (scan_dir/'version.txt').write_text('fixture')
     src=work/'raw-scan.json';dst=scan_dir/'server-image.trivy.json'
     src.write_text(json.dumps(rep));P['export_scan'](src,dst)
+    for name in ('server-image.cdx.json','database.json','summary.json'):(scan_dir/name).write_text('{}')
     exported=json.loads(dst.read_bytes())
     expected=json.loads(src.read_bytes());expected['Metadata'].pop('ImageConfig')
     assert exported==expected and marker not in dst.read_text()
     with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'keys':lambda:(pub,'accept','lab'),
                        'output':lambda *args:tree.encode()}):
         P['inspect_candidate'](absent,started,'f'*64)
-        assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is False
+        assert 'scan/server-image.trivy.json' in json.loads((absent/'candidate.json').read_text())['files']
         paired = json.loads(json.dumps(md))
         paired['buildx.build.provenance']['invocation']['parameters']['args'].update({
             'frontend.caps':'moby.buildkit.frontend.contexts+forward',
@@ -410,8 +396,12 @@ def digest_diagnostics(work):
                     dict(exported['Metadata'],RepoDigests=['registry.invalid/other@'+manifest_digest])):
             dst.write_text(json.dumps(dict(exported,Metadata=bad)))
             reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'scan report covers another image')
-        critical=json.loads(json.dumps(exported));critical['Results'][0]['Vulnerabilities'][0]['Severity']='CRITICAL'
-        dst.write_text(json.dumps(critical))
+        # Any finding stops the candidate; there is no review state in between.
+        for severity in ('CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'):
+            found=json.loads(json.dumps(exported));found['Results'][0]['Vulnerabilities']=[{'VulnerabilityID':'CVE-0000-0001','Severity':severity}]
+            dst.write_text(json.dumps(found))
+            reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'unresolved findings')
+        dst.write_text(json.dumps(exported))
         dirty=json.loads(json.dumps(md))
         dirty['buildx.build.provenance']['metadata']['https://mobyproject.org/buildkit@v1#metadata']['vcs']['revision']=COMMIT+'-dirty'
         assert P['provenance_diagnostic'](dirty,COMMIT)['revisionState']=='dirty'
@@ -420,23 +410,6 @@ def digest_diagnostics(work):
         path.write_text(json.dumps(md))
         reject(lambda:P['inspect_candidate'](absent,started,'a'*64),'build arguments differ')
         P['inspect_candidate'](absent,started,'f'*64)
-        assert json.loads((absent/'candidate.json').read_text())['criticalReviewRequired'] is True
-        dst.write_text(json.dumps(dict(exported,Results=covered())))
-        P['scan_diagnostics'](absent)
-        # Every CRITICAL finding is treated alike: kept for review, exactly the fields a signed
-        # exception must name are exported, and no free text from the report.
-        critical['Results'][0]['Vulnerabilities'][0].update(VulnerabilityID='CVE-2023-45853',PkgName='zlib',InstalledVersion='1.3.2-r0',Title=marker)
-        dst.write_text(json.dumps(critical))
-        P['scan_diagnostics'](absent)
-        diag_raw=(absent.parent/'candidate-digest-diagnostics.json').read_text()
-        diag=json.loads(diag_raw)['scanDecision']
-        assert marker not in diag_raw and diag['identityMatches'] and diag['passed'] and diag['reviewRequired']
-        assert diag['unresolved']==[{'id':'CVE-2023-45853','package':'zlib','installedVersion':'1.3.2-r0','location':critical['Results'][0]['Vulnerabilities'][0].get('PkgPath') or critical['Results'][0]['Target']}]
-        assert diag['scanReportSha256']==hashlib.sha256(dst.read_bytes()).hexdigest() and json.loads((absent/'candidate.json').read_text())['manifestDigest']==diag['imageDigest']
-        assert diag['counts']['CRITICAL']==1
-        dst.write_text(json.dumps(dict(exported,Results=covered()[:2])))
-        reject(lambda:P['scan_diagnostics'](absent),'refused by the CVE decision rule')
-
         assert json.loads((absent/'candidate.json').read_text())['releaseApproved'] is False
         dst.write_text(json.dumps(exported));(absent/gm['CONFIG_VERIFICATION_FILE']).write_text('{}')
         reject(lambda:P['inspect_candidate'](absent,started,'f'*64),'config verification receipt does not bind')
@@ -451,61 +424,36 @@ def covered():
              'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}]}]
 
 
-def promotion(work):
-    packages=work/'packages'; packages.mkdir()
-    evidence=work/'evidence'; evidence.mkdir()
-    cfg_raw,cfg,manifest,index,meta,img,_=oci_fixture()
-    meta.pop('containerimage.config.digest')
-    img['configVerification']={'file':P['G']['CONFIG_VERIFICATION_FILE'],'sha256':'0'*64}  # mocked full gate below
-    now=dt.datetime.now(dt.timezone.utc)
-    doc={'build':{'metadata':{'file':'build/metadata.json'}},'image':img,'scan':{'target':img['ref'],'report':{'file':'scan/report.json'},'exceptions':[]}}
-    (evidence/'build').mkdir(); (evidence/'build/metadata.json').write_text(json.dumps(meta))
-    (evidence/'scan').mkdir()
-    (evidence/'server-image.json').write_text(json.dumps(doc))
-    report=evidence/'scan/report.json';report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
-    calls=[];checks=[]
-    def gate(args,**kw):
-        calls.append(args)
-        assert '--scope' not in args and '--evidence' in args and '--evidence-pubkey' in args
-        return subprocess.CompletedProcess(args,0,b'fixture gate output',b'')
-    def verify(image,commit,config):
-        assert image==img and commit==COMMIT and config==cfg
-        checks.append(image['ref'])
-    mocks={'checkout':lambda:(REPO,COMMIT),'keys':lambda:('pub','accept','lab'),
-           'raw_manifest':lambda ref,digest:index if digest==img['indexDigest'] else manifest,
-           'verify_config_and_local':verify}
-    with patch.dict(M,mocks):
-        with patch('subprocess.run',side_effect=gate):
-            P['promotion_preflight'](evidence,packages,img['indexDigest'])
-            reject(lambda:P['promotion_preflight'](evidence,packages,D1),'selected private candidate')
-            report.write_text(json.dumps({'CreatedAt':(now-dt.timedelta(days=8)).isoformat()}))
-            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'older than seven')
-            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
-            # publication repeats the gate's rule, including the expiry of signed exceptions.
-            found=covered();found[0]['Vulnerabilities']=[{'VulnerabilityID':'CVE-0000-0002','Severity':'CRITICAL','PkgName':'fixture','InstalledVersion':'1.0'}]
-            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':found}))
-            z=lambda t:t.strftime('%Y-%m-%dT%H:%M:%SZ')
-            waiver=dict(id='CVE-0000-0002',package='fixture',installedVersion='1.0',location=found[0]['Target'],imageDigest=img['manifestDigest'],
-                        scanReportSha256=hashlib.sha256(report.read_bytes()).hexdigest(),reason='Synthetic waiver, fixture only',approver='Fixture Owner',
-                        approvedAt=z(now-dt.timedelta(days=5)),expiresAt=z(now+dt.timedelta(days=5)))
-            for exceptions,accepted in (([],False),([waiver],True),([dict(waiver,expiresAt=z(now-dt.timedelta(minutes=1)))],False),
-                                         ([dict(waiver,imageDigest=D1)],False),([dict(waiver,scanReportSha256='0'*64)],False)):
-                doc['scan']['exceptions']=exceptions
-                (evidence/'server-image.json').write_text(json.dumps(doc))
-                run=lambda:P['promotion_preflight'](evidence,packages,img['indexDigest'])
-                run() if accepted else reject(run,'CVE decision rule refused')
-            doc['scan']['exceptions']=[]
-            (evidence/'server-image.json').write_text(json.dumps(doc))
-            report.write_text(json.dumps({'CreatedAt':now.isoformat(),'Results':covered()}))
-            with patch.dict(M,{'verify_config_and_local':lambda *a: (_ for _ in ()).throw(ValueError('config blob differs'))}):
-                reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'config blob differs')
-            no_receipt=json.loads(json.dumps(doc));no_receipt['image'].pop('configVerification')
-            (evidence/'server-image.json').write_text(json.dumps(no_receipt))
-            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'requires signed config verification receipt')
-        with patch('subprocess.run',return_value=subprocess.CompletedProcess([],1,b'private gate diagnostic',b'')):
-            reject(lambda:P['promotion_preflight'](evidence,packages,img['indexDigest']),'Full release gate refused')
-    assert len(calls)==10 and checks==[img['ref']]*2
-    print('PASS: full gate and independent config verification required before candidate approval; wrong digest, stale scan and gate failure refused')
+def scan_rule(work):
+    """The check right after a scan, as CI, the candidate and the publication run it."""
+    now=dt.datetime.now(dt.timezone.utc);z=lambda hours=0:(now+dt.timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    def run(needle=None,report=(),database=(),bill=(),results=None):
+        d=work/str(len(list(work.iterdir())));d.mkdir()
+        (d/'server-image.trivy.json').write_text(json.dumps({**{'CreatedAt':z(),'Metadata':{'ImageID':D1},'Results':covered() if results is None else results},**dict(report)}))
+        (d/'server-image.cdx.json').write_text(json.dumps({**{'bomFormat':'CycloneDX','components':[{'name':'fixture'}]},**dict(bill)}))
+        (d/'db.json').write_text(json.dumps({**{'Version':2,'UpdatedAt':z(-6),'NextUpdate':z(18),'DownloadedAt':z(-0.01)},**dict(database)}))
+        check=lambda:P['scan_check'](d,z(-0.02),d/'db.json')
+        reject(check,needle) if needle else check()
+        summary=json.loads((d/'summary.json').read_text())
+        assert summary['accepted'] is (needle is None) and set(summary['severities'])=={'CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'}
+        return summary
+    assert run()['imageId']==D1
+    def finding(severity,**k):
+        r=covered();r[0]['Vulnerabilities']=[dict(dict(VulnerabilityID='CVE-0000-0001',PkgName='fixture',InstalledVersion='1.0',Severity=severity),**k)];return r
+    for severity in ('CRITICAL','HIGH','MEDIUM','LOW','UNKNOWN'):
+        assert run('CVE-0000-0001 in fixture 1.0',results=finding(severity))['severities'][severity]==1
+    run('malformed scan Results',results=finding('SEVERE'))
+    run('malformed scan Results',results=[])
+    run('missing OS package scan result',results=covered()[1:])
+    run('missing node-pkg package scan result',results=[covered()[0],covered()[2]])
+    run('bundled scanner binary missing',results=covered()[:2])
+    run('previously fixed findings are back',results=finding('LOW',VulnerabilityID='CVE-2026-97044'))
+    run('out of security support',report={'Metadata':{'ImageID':D1,'OS':{'EOSL':True}}})
+    for database in ({'UpdatedAt':z(-80),'NextUpdate':z(-56)},{'DownloadedAt':z(-5)},{'UpdatedAt':z(2)},{'Version':1},{'NextUpdate':z(-7)},{'DownloadedAt':None}):
+        run('the vulnerability database is not current',database=database)
+    for bill in ({'components':[]},{'bomFormat':'other'},{'vulnerabilities':[{'id':'x'}]}):
+        run('incomplete bill of materials',bill=bill)
+    print('PASS: every severity, missing coverage, a returned finding, a stale, future or cached database and an incomplete bill of materials fail the scan')
 
 
 def package_history(work):
@@ -514,7 +462,7 @@ def package_history(work):
     raw=json.dumps({'version':'3.3.1','files':[]}).encode();(packages/'RELEASE-INDEX.json').write_bytes(raw)
     digest=lambda b:hashlib.sha256(b).hexdigest()
     older=json.dumps({'version':'3.3.0','files':[]}).encode();changed=json.dumps({'version':'3.3.1','files':[1]}).encode()
-    entry=lambda product,b:{'product':product,'packages':json.loads(b)['version'],'releaseIndexSha256':digest(b)}
+    entry=lambda product,b,c=COMMIT:{'product':product,'packages':json.loads(b)['version'],'releaseIndexSha256':digest(b),'commit':c}
     def run(ledger,releases,problem=None):
         blobs={i:b for i,(_,b) in enumerate(releases,1)}
         listing=[[{'tag_name':tag,'draft':False,'assets':[{'name':'RELEASE-INDEX.json','id':i,'digest':'sha256:'+digest(b)}] if b else []} for i,(tag,b) in enumerate(releases,1)]]
@@ -523,126 +471,101 @@ def package_history(work):
         def published(commit,check):
             if problem:check(False,problem)
             return ledger
-        with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'output':out,'G':{**M['G'],'published_packages':published}}):P['package_history'](packages)
+        with patch.dict(M,{'checkout':lambda:(REPO,COMMIT),'product_version':lambda:'3.9.9','api':lambda e:{'object':{'type':'commit','sha':COMMIT}},'output':out,'G':{**M['G'],'published_packages':published}}):P['package_history'](packages)
     run([],[])
     run([entry('3.3.0',older)],[('v3.3.0',older),('v3.2.3',b''),('nightly',b'')])
     run([entry('3.3.1',raw)],[('v3.3.1',raw)])  # server-only release: byte-identical packages
     reject(lambda:run([entry('3.3.1',changed)],[('v3.3.1',changed)]),'other content')
     reject(lambda:run([entry('3.3.1',changed)],[]),'other content')  # the release was deleted, the ledger remembers
     reject(lambda:run([],[('v3.3.0',older)]),'not entered')
+    reject(lambda:run([entry('3.3.0',older,'b'*40)],[('v3.3.0',older)]),'not entered')  # the tag names another commit
+    run([],[('v3.9.9',older)])  # the version being released is judged by publication_state
     reject(lambda:run([entry('3.3.0',older)],[('v3.3.0',changed)]),'not entered')
     reject(lambda:run([],[('v3.3.0',b'')]),'no release index')
     reject(lambda:run([],[],problem='an entry of an earlier commit was changed'),'earlier commit')
     print('PASS: package history needs agreement of ledger and GitHub releases; changed content, missing entries and unprovable releases are refused')
 
 
-def publication_order(work):
-    # Execute the real shell orchestration with isolated executable stubs. The
-    # real gate, signer, Docker, registry and GitHub are NOT invoked by this test.
-    fake=work/'fake';fake.mkdir()
-    log=work/'calls'
-    stub='''#!/bin/bash
-set -eu
-tool=${0##*/}
-printf '%s %s\n' "$tool" "$*" >> "$CALLS"
-if [[ $tool == python3 ]]; then
-  case "${3:-}" in
-    approve) test "${MODE:-}" != gate-fail ;;
-    package-history) test "${MODE:-}" != other-packages ;;
-    resolve-index) echo "ghcr.io/example/patchplan-home-candidate@sha256:$(printf '2%.0s' {1..64})" ;;
-    check-published) test "${MODE:-}" != copy-mismatch ;;
-  esac
-  if [[ ${1:-} == -c ]]; then echo 3.3.0; fi
-elif [[ $tool == docker ]]; then
-  if [[ ${1:-} == create ]]; then echo disposable; fi
-  if [[ ${1:-} == cp ]]; then mkdir -p "$3"; touch "$3/RELEASE-INDEX.json"; fi
-elif [[ $tool == skopeo ]]; then
-  test "${MODE:-}" != copy-fail
-fi
-'''
-    for n in ('python3','docker','skopeo','gh'):
-        p=fake/n;p.write_text(stub);p.chmod(0o700)
-    temp=work/'temporary';pub=temp/'patchplan-release-publish';pub.mkdir(parents=True)
-    (pub/'evidence').mkdir()
-    env=dict(os.environ,PATH=str(fake)+':'+os.environ['PATH'],CALLS=str(log),RUNNER_TEMP=str(temp),
-             GITHUB_REPOSITORY=REPO,GITHUB_SHA=COMMIT,CANDIDATE_INDEX=D1,DOCKER_CONFIG=str(temp))
-    env.pop('PRODUCTION_KEY',None)
-    for mode in ('gate-fail','other-packages','copy-fail','copy-mismatch','success'):
-        log.write_text('')
-        r=subprocess.run(['bash',str(ROOT/'scripts/production-publish.sh')],cwd=ROOT,
-                         env=dict(env,MODE=mode),capture_output=True,text=True)
-        calls=log.read_text()
-        if mode in ('gate-fail','other-packages'):
-            assert r.returncode and 'skopeo ' not in calls and 'gh release' not in calls,calls
-        elif mode in ('copy-fail','copy-mismatch'):
-            assert r.returncode and 'skopeo copy' in calls and 'gh release' not in calls,calls
-        else:
-            assert r.returncode==0,(r.stderr,calls)
-            assert calls.index(' approve ') < calls.index(' package-history ') < calls.index('skopeo copy') < calls.index('check-published') < calls.index('gh release create') < calls.index('gh release edit')
-    print('PASS: publication orchestration never copies or publishes after failed gate; failed copy/mismatch never publishes release')
-
-
 def static():
-    wf=(ROOT/'.github/workflows/production-candidate.yml').read_text()
-    pub=(ROOT/'.github/workflows/production-publish.yml').read_text()
-    assert 'workflow_dispatch:' in wf and 'workflow_dispatch:' in pub and 'pull_request:' not in wf+pub
-    assert 'environment: production-signing' in wf and 'environment: production-publish' in pub
-    assert wf.count('secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY')==1 and 'PATCHPLAN_PRODUCTION_RELEASE_KEY' not in pub
-    export = wf.split('- name: Export non-secret candidate evidence inputs only',1)[1].split('      - name:',1)[0]
-    expected_paths = {'candidate.json','build/server-image.metadata.json','image/index.json','image/manifest.json','image/config-verification.json','scan/version.txt','scan/server-image.trivy.json','scan/server-image.cdx.json'}
-    assert {line.split('candidate-metadata/',1)[1].strip() for line in export.splitlines() if 'candidate-metadata/' in line} == expected_paths
-    assert 'server-image.trivy.raw.json' not in export
-    for workflow, suffix in ((wf, 'docker'), (pub, 'publish-docker')):
-        job_env = workflow.split('    env:\n', 1)[1].split('    steps:\n', 1)[0]
-        assert 'runner.' not in job_env and 'DOCKER_CONFIG:' not in job_env
-        assert f'patchplan-release-{suffix}' in workflow
-        assert '"$RUNNER_TEMP" >> "$GITHUB_ENV"' in workflow
-        assert workflow.index('Set runner-local Docker configuration path') < workflow.index('uses: actions/checkout')
-    ci = (ROOT/'.github/workflows/ci.yml').read_text()
+    """The workflow itself: one start, the order of the jobs, the rights and the secret of each."""
     import re
-    for workflow in (wf,pub,ci):
-        assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)',workflow))
-    for lab in (ROOT/'.github/workflows').glob('rc*-lab.yml'):
-        content=lab.read_text()
-        assert 'permissions: {}' in content and 'Retired.' in content
-        assert all(x not in content for x in ('uses:','secrets.','docker ','upload-artifact','LAB_KEY'))
-
+    names={p.name for p in (ROOT/'.github/workflows').glob('*')}
+    assert names=={'ci.yml','production-release.yml','trivy-review.yml'},names
+    wf=(ROOT/'.github/workflows/production-release.yml').read_text()
+    ci=(ROOT/'.github/workflows/ci.yml').read_text()
+    head,body=wf.split('\njobs:\n',1)
+    assert re.search(r'\non:\n  workflow_dispatch:\n    inputs:\n      version:\n',head) and not re.search(r'\n  (push|pull_request|schedule|workflow_run|repository_dispatch|release|workflow_call):',head)
+    assert re.findall(r'^      ([a-z_]+):$',head,re.M)==['version'] and 'required: false' in head  # no artifact ID or run ID is asked for
+    assert '\npermissions: {}\n' in head and 'group: patchplan-home-production\n  cancel-in-progress: false' in head
+    jobs={m[1]:m[2] for m in re.finditer(r'^  ([a-z]+):\n(.*?)(?=^  [a-z]+:\n|\Z)',body,re.M|re.S)}
+    assert list(jobs)==['plan','candidate','accept','publish','ledger']
+    needs={n:(re.search(r'^    needs: ([a-z]+)$',b,re.M) or [None,None])[1] for n,b in jobs.items()}
+    assert needs=={'plan':None,'candidate':'plan','accept':'candidate','publish':'accept','ledger':'publish'}
+    assert "if: github.ref == 'refs/heads/main'" in jobs['plan'] and wf.count('\n    if: ')==1  # a job that needs a skipped one is skipped too
+    environment={n:(re.search(r'^    environment: ([a-z-]+)$',b,re.M) or [None,None])[1] for n,b in jobs.items()}
+    assert environment=={'plan':None,'candidate':'production-signing','accept':None,'publish':'production-publish','ledger':None}
+    # The one secret is given to one step of one job. That job cannot write to the repository.
+    assert re.findall(r'secrets\.([A-Z_]+)',wf)==['PATCHPLAN_PRODUCTION_RELEASE_KEY']
+    step=jobs['candidate'].split('- name: Sign release packages using the protected production key\n',1)[1].split('      - name:',1)[0]
+    assert step.strip()=='env:\n          PRODUCTION_KEY: ${{ secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY }}\n        run: bash scripts/production-sign.sh'
+    rights={n:set(re.findall(r'([a-z-]+): write',re.search(r'^    permissions: \{(.*)\}$',b,re.M)[1])) for n,b in jobs.items()}
+    assert rights=={'plan':set(),'candidate':{'packages','attestations','id-token'},'accept':{'attestations','id-token'},'publish':{'contents','packages','attestations','id-token'},'ledger':{'contents','pull-requests','actions'}}
+    # The approved policy revision: only in the protected environment, before the publication, by its own program.
+    assert wf.count('vars.PATCHPLAN_POLICY_REVISION')==1 and 'vars.PATCHPLAN_POLICY_REVISION' in jobs['publish']
+    publish=jobs['publish']
+    assert publish.index('git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"')<publish.index('"$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy')<publish.index('bash scripts/production-publish.sh')<publish.index('Attest the receipt')
+    for n in ('candidate','accept','publish'):
+        block=jobs[n];env=block.split('    env:\n',1)[1].split('    steps:\n',1)[0]
+        assert 'runner.' not in env and 'DOCKER_CONFIG:' not in env and block.index('Set runner-local Docker configuration path')<block.index('uses: actions/checkout')
+    assert wf.count('persist-credentials: false')==wf.count('actions/checkout@')==5 and wf.count('fetch-depth: 0')==5
+    # Artifacts are named by the attempt that made them, and the next job is told that attempt.
+    for name in ('candidate-${{ github.run_attempt }}-NOT-RELEASE-APPROVED','release-evidence-${{ github.run_attempt }}','release-receipt-${{ github.run_attempt }}'):
+        assert wf.count('name: '+name+'\n')==1,name
+    assert all(f'needs.{n}.outputs.attempt' in wf and '      attempt: ${{ github.run_attempt }}\n' in jobs[n] for n in ('candidate','accept','publish'))
+    for workflow in (wf,ci):
+        assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}',ref) for ref in re.findall(r'uses:\s*(\S+)',workflow))
+        assert not any(x in workflow for x in ('continue-on-error','|| true','set +e','self-hosted','pull_request_target'))
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
-    diagnostics = wf.split('- name: Keep safe digest diagnostics even when the candidate fails', 1)[1].split('      - name:', 1)[0]
+    candidate_job=jobs['candidate']
+    diagnostics=candidate_job.split('- name: Keep safe digest diagnostics even when the candidate fails',1)[1].split('      - name:',1)[0]
     assert 'always()' in diagnostics and "steps.candidate.outcome == 'failure'" in diagnostics
     assert 'path: ${{ runner.temp }}/patchplan-release/candidate-digest-diagnostics.json' in diagnostics
     assert 'candidate-metadata/' not in diagnostics and 'release-packages' not in diagnostics
-    assert wf.index('Keep safe digest diagnostics') < wf.index('Attest the privately staged candidate digest') < wf.index('Remove local private material')
-    assert 'private-evidence' in pub and 'secrets.PATCHPLAN_PRIVATE_EVIDENCE_TOKEN' in pub
-    assert not any(s in wf+pub for s in ('continue-on-error','|| true','set +e'))
-    sign=(ROOT/'scripts/production-sign.sh').read_text()
-    candidate=(ROOT/'scripts/production-candidate.sh').read_text()
+    order=['Verify actual BuildKit named-context provenance before signing','Sign release packages using the protected production key','Build, push privately, smoke-test and scan','Attest the privately staged candidate digest','Attest the description of the candidate','Keep the non-secret description','Remove local private material']
+    assert [candidate_job.index(x) for x in order]==sorted(candidate_job.index(x) for x in order)
+    script=lambda n:(ROOT/'scripts'/n).read_text()
+    sign,candidate,accept,copy,ledger,scan=map(script,('production-sign.sh','production-candidate.sh','production-accept.sh','production-publish.sh','production-ledger.sh','scan-image.sh'))
     assert 'unset PRODUCTION_KEY' in sign and 'docker ' not in sign.lower().split('set -euo pipefail',1)[1]
+    assert all('test -z "${PRODUCTION_KEY:-}"' in x for x in (candidate,accept,copy))
     assert 'BUILDX_METADATA_PROVENANCE=max' in candidate and '--provenance=mode=max' in candidate
-    assert '--image-src remote' in candidate and 'private-candidate' in candidate
     assert 'BUILDX_GIT_CHECK_DIRTY=true' in candidate and 'BUILDX_GIT_INFO=true' in candidate
-    assert '--build-context "release-input=$work/release-input"' in candidate
-    assert 'PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha"' in candidate
+    assert '--build-context "release-input=$work/release-input"' in candidate and 'PATCHPLAN_RELEASE_INDEX_SHA256="$index_sha"' in candidate
     assert 'clean-build-source "$evidence" before' in candidate and 'clean-build-source "$evidence" after' in candidate
     assert '"$work/bin-home" "$work/release-input"' in sign
-    assert 'scan-diagnostics "$evidence"' in candidate
-    assert wf.index('Verify actual BuildKit named-context provenance before signing') < wf.index('Sign release packages using the protected production key')
-    assert 'bash scripts/check-buildkit-provenance.sh existing' in wf
-    assert 'bash scripts/check-buildkit-provenance.sh' in ci
-    probe = (ROOT/'scripts/check-buildkit-provenance.sh').read_text()
+    steps=['candidate-manifest','docker pull --platform linux/amd64','verify-candidate-config','image-runtime-smoke.sh','scan-image.sh remote "$ref"','inspect-candidate']
+    assert [candidate.index(x) for x in steps]==sorted(candidate.index(x) for x in steps)
+    # One scan script and one rule for CI, candidate and publication; nothing filters a finding.
+    assert 'scan-image.sh local patchplan-home:ci-signed' in ci and 'scan-image.sh remote "$ref"' in copy and '--image-src remote' in scan and 'scan-check' in scan
+    for forbidden in ('--severity','--ignore-unfixed','--vex','--ignore-policy','--skip-files','--skip-dirs','.trivyignore'):
+        assert forbidden not in scan,forbidden
+    assert wf.count("REHEARSAL: 'true'")==1 and "REHEARSAL: 'true'" in jobs['accept'] and copy.index('REHEARSAL:-')<copy.index('skopeo copy')
+    # Publication: decision, history, state, copy, check, draft, check, publish. Nothing is replaced or forced.
+    steps=['fetch-evidence','scan-image.sh remote','pipeline approve','pipeline package-history','pipeline publication-state','skopeo copy --all --preserve-digests','pipeline check-published','gh release create','gh release upload','pipeline check-draft','--draft=false','pipeline receipt']
+    assert [copy.index(x) for x in steps]==sorted(copy.index(x) for x in steps)
+    for text in (copy,ledger,wf):
+        assert not any(x in text for x in ('--force','--clobber','push -f','gh release delete','docker push','origin main:','HEAD:main','git push origin main','|| true')),'overwrite'
+    assert 'branch=ledger/v$version' in ledger and re.findall(r'git push .*',ledger)==['git push --quiet origin "$branch"']
+    probe=script('check-buildkit-provenance.sh')
     assert '--push' not in probe and 'docker login' not in probe and '--provenance=mode=max' in probe
-    assert '--build-context "release-input=$work/release-input"' in probe
-    assert candidate.index('candidate-manifest') < candidate.index('docker pull --platform linux/amd64') < candidate.index('verify-candidate-config') < candidate.index('image-runtime-smoke.sh') < candidate.index('--image-src remote') < candidate.index('inspect-candidate')
-    assert 'install -y --no-install-recommends skopeo' in wf
-    assert 'production-pipeline; do' in (ROOT/'.github/workflows/ci.yml').read_text()
+    assert '--build-context "release-input=$work/release-input"' in probe and 'bash scripts/check-buildkit-provenance.sh existing' in wf and 'bash scripts/check-buildkit-provenance.sh' in ci
     failures,refs=P['G']['check_dockerfile']((ROOT/'Dockerfile').read_text())
     assert not failures and len(refs)==4,failures
-    print('PASS: independent protected workflows, private-only signing/candidate stage, pinned Dockerfile, mandatory CI fixture')
+    print('PASS (static): one workflow, started by hand on main; two protected environments; one secret in one step; least rights per job; approved policy from outside the commit; nothing is overwritten')
 
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,frontend_diagnostics,digest_diagnostics,promotion,package_history,publication_order):
+        for func in (core,frontend_diagnostics,digest_diagnostics,scan_rule,package_history):
             d=root/func.__name__;d.mkdir();func(d)
     static()

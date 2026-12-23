@@ -3,6 +3,7 @@
 Reads .github/workflows/ci.yml, which .dockerignore admits into the build context as the only
 file under .github, so this check runs both in docker build and in CI.
 """
+import json
 import os
 import re
 import subprocess
@@ -22,7 +23,7 @@ def check_apt_install(wf):
     twice and is never hidden. Runs the real script; sudo, apt-get, dpkg-query and sleep are fakes."""
     script = ROOT / 'scripts/ci-apt-install.sh'
     assert 'bash scripts/ci-apt-install.sh qemu-utils\n          qemu-img --version\n' in wf
-    assert wf.index('ci-apt-install.sh qemu-utils') < wf.index('scripts/lab-driver.test.py')
+    assert wf.index('ci-apt-install.sh qemu-utils') < wf.index(' lab-driver ')
     assert 'apt-get' not in wf, 'the workflow installs packages only through ci-apt-install.sh'
     for bad in ('|| true', '|| :', '|| echo', 'set +e', 'continue-on-error', '--allow-', '--force', '--no-check'):
         assert bad not in script.read_text(), bad
@@ -60,13 +61,49 @@ def check_apt_install(wf):
     assert subprocess.run(['bash', str(script)], capture_output=True).returncode == 2
 
 
+def check_contract(jobs, wf):
+    """Every test of release/ci-contract.json is started in its job, and nothing else is recorded."""
+    contract = json.loads((ROOT / 'release/ci-contract.json').read_text())
+    matrix = jobs['agent']
+    archs = re.search(r'arch: \[([^\]]*)\]', matrix)[1].split(', ')
+    parts = {m[1]: m[2].split(',') for m in re.finditer(r"- \{part: (\d), cases: '([^']*)'\}", matrix)}
+    assert re.search(r'part: \[([^\]]*)\]', matrix)[1].split(', ') == sorted(parts)
+    started = {f'agent-{a}-{p}': {f'agent-{a}.{c}' for c in cases} for a in archs for p, cases in parts.items()}
+    started['agent-arm64-1'].add('agent-arm64.reproducible-build')
+    assert "matrix.arch == 'arm64' && matrix.part == 1" in matrix and "matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04'" in matrix
+    linux = jobs['linux']
+    ids = set(re.findall(r'ci-evidence\.py run (?:--count (?:tap|go) )?([a-z0-9.-]+) -- ', linux))
+    suites = re.search(r'for t in ([a-z0-9 -]+); do\n            python3 -I scripts/ci-evidence\.py run "python\.\$t" -- python3 -I "scripts/\$t\.test\.py"', linux)[1].split()
+    modules = re.search(r'for m in ([a-z/: -]+); do', linux)[1].split()
+    started['linux'] = ids | {'python.' + t for t in suites} | {'go.' + m.split(':')[1] for m in modules}
+    windows = jobs['windows']
+    names = [f.name[:-len('.test.ps1')] for f in (ROOT / 'scripts').glob('*.test.ps1')]
+    started['windows'] = {'psscriptanalyzer', *re.findall(r"id='([a-z.-]+)'", windows)} | {s + n for s in ('ps51.', 'ps7.') for n in names}
+    for name, job in contract['jobs'].items():
+        assert set(job['tests']) == started[name], (name, sorted(set(job['tests']) ^ started[name]))
+    assert set(started) == set(contract['jobs'])
+    # Every Python suite of the repository is started somewhere; no file is a forgotten test.
+    others = {'home-setup-isolated', 'agent-container', 'reproducible-build'}
+    assert {f.name[:-len('.test.py')] for f in (ROOT / 'scripts').glob('*.test.py')} == {*suites, *others}
+    for name in ('linux', 'windows', 'agent'):
+        block = jobs[name]
+        assert block.count('evidence-' + ('agent-${{ matrix.arch }}-${{ matrix.part }}' if name == 'agent' else name) + '-${{ github.run_attempt }}') == 1 and block.count('ci-evidence.py job ') == 1
+        assert block.rindex('ci-evidence.py run ' if name != 'agent' else 'ci-evidence.py cases') < block.index('ci-evidence.py job ')
+    ready = jobs['release-readiness']
+    assert 'pattern: "evidence-*-${{ github.run_attempt }}"' in ready and ready.index('ci-evidence.py assemble') < ready.index('attest-build-provenance') < ready.index('name: "ci-results-${{ github.run_attempt }}"')
+    # Fixed runners, no stored token in a checkout, and rights only where something is attested.
+    assert set(re.findall(r'runs-on: (?!\$)(\S+)', wf)) == {'ubuntu-24.04', 'windows-2025'} and 'self-hosted' not in wf
+    assert wf.count('persist-credentials: false') == wf.count('actions/checkout@') == 4 and wf.count('write') == ready.count('write') == 2
+
+
 def main():
     wf = (ROOT / '.github/workflows/ci.yml').read_text()
     for bad in ('|| true', '|| echo', 'continue-on-error', '|| :', 'set +e', '|| exit 0'):
         assert bad not in wf, 'failure masking in the workflow: ' + bad
     check_apt_install(wf)
-    # No Node test is skipped: neither as the ordinary user of the runner nor as root.
-    assert "grep -qx '# skipped 0' \"$RUNNER_TEMP/node.tap\"" in wf and "grep -qx '# skipped 0' \"$RUNNER_TEMP/database-root.tap\"" in wf
+    # No Node or Go test is skipped, neither as the ordinary user of the runner nor as root: they are
+    # counted (scripts/ci-evidence.test.py), and the contract says how many there must be.
+    assert '--count tap node.suite -- node --test' in wf and '--count tap node.database-root -- sudo env' in wf and wf.count('run --count go ') == 2
     for test in (ROOT / 'scripts').glob('*.test.mjs'):
         assert not re.search(r'getuid[^\n]*skip|skip:[^\n]*getuid|\.(skip|todo)\(', test.read_text()), test.name
     # CI-02/CI-03: Windows PowerShell 5.1 needs the real SystemRoot for its cryptographic provider, and
@@ -78,7 +115,8 @@ def main():
     recovery = (ROOT / 'scripts/windows-upgrade-recovery.test.ps1').read_text()
     assert "$code -eq $killed -and $found['cut'] -ceq [string]$At" in recovery and '$points -ne $r.steps' in recovery
     jobs = job_blocks(wf)
-    assert {'linux', 'windows', 'release-readiness'} <= set(jobs), sorted(jobs)
+    assert set(jobs) == {'linux', 'agent', 'windows', 'release-readiness'}, sorted(jobs)
+    check_contract(jobs, wf)
     m = re.search(r'needs: \[([^\]]*)\]', jobs['release-readiness'])
     needs = {x.strip() for x in m.group(1).split(',')} if m else set()
     assert needs == set(jobs) - {'release-readiness'}, f'release-readiness must depend on every other job: {needs}'
@@ -98,11 +136,14 @@ def main():
     # K-23: the analyzer accepts one directory at a time; errors and findings must fail CI.
     analyzer = jobs['windows'].split('- name: PSScriptAnalyzer\n', 1)[1].split('- name:', 1)[0]
     assert "$ErrorActionPreference = 'Stop'" in analyzer
-    assert "foreach ($path in 'agents/windows','packaging','scripts')" in analyzer
-    assert 'Test-Path -LiteralPath $path -PathType Container' in analyzer
-    assert 'Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop' in analyzer
-    assert '$issues = foreach' in analyzer and 'if ($issues) { exit 1 }' in analyzer
-    assert '-Path agents/windows,packaging,scripts' not in analyzer
+    assert '-- pwsh -NoProfile -NonInteractive -File scripts/ps-analysis.ps1\n          if ($LASTEXITCODE) { exit 1 }' in analyzer
+    analysis = (ROOT / 'scripts/ps-analysis.ps1').read_text()
+    assert "$ErrorActionPreference = 'Stop'" in analysis and 'Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analysis
+    assert "foreach ($path in 'agents/windows','packaging','scripts')" in analysis
+    assert 'Test-Path -LiteralPath $path -PathType Container' in analysis
+    assert 'Invoke-ScriptAnalyzer -Path $path -Recurse -Severity Error -ErrorAction Stop' in analysis
+    assert '$issues = foreach' in analysis and 'if ($issues) { exit 1 }' in analysis
+    assert '-Path agents/windows,packaging,scripts' not in analysis
     # K-25: check the real function fixtures, launcher expansion and native bridge wiring.
     runner = (ROOT / 'agents/windows/Runner.ps1').read_text()
     defined = set(re.findall(r'^function ([\w-]+)', runner, re.M))
@@ -132,7 +173,7 @@ def main():
     assert 'go build -trimpath -o $bridge .' in windows
     assert "@('-Executable',$bridge)" in windows
     assert "foreach ($shell in 'powershell.exe','pwsh.exe')" in windows
-    assert '& $shell @testArgs' in windows and 'if ($LASTEXITCODE -ne 0)' in windows
+    assert 'run $id -- $shell @testArgs' in windows and 'if ($LASTEXITCODE -ne 0)' in windows
     assert '$failures.Add(' in windows and 'if ($failures.Count) { throw' in windows
     # K-26: both installed transport callers and the bridge fixture use the same
     # encoding-aware process startup and exact-byte writer. Preserve Guard's prior encoding fix.
@@ -159,13 +200,13 @@ def main():
     assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
     assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
     assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
-    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a'}
+    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a', 'download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333'}
     for action, commit in pins.items():
         assert set(re.findall(r'actions/' + action + r'@([^\s]+)', wf)) == {commit}, action
     assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)', wf))
     assert 'Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
     assert 'Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
-    for block in (jobs['linux'], jobs['windows']):
+    for block in (jobs['linux'], jobs['windows'], jobs['agent']):
         assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
     for suite in ('ci-workflow', 'upgrade-recovery', 'image-packages', 'windows-task-policy', 'release-gate'):
@@ -173,20 +214,18 @@ def main():
     assert re.search(r"Get-ChildItem scripts -Filter '\*\.test\.ps1'", jobs['windows']), 'Windows job must run every PowerShell test'
     # K-13/K-27: CI builds both modes, but its signed image is a throwaway
     # regression build only. Neither CI image is a release image or published.
-    assert 'docker buildx build --load --metadata-file dev-image-metadata.json' in linux and 'name: dev-image-metadata' in linux
+    assert 'docker buildx build --load --metadata-file dev-image-metadata.json' in linux and 'cp dev-image-metadata.json signed-test-image-metadata.json "$CI_EVIDENCE/"' in linux
     dev_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci build'
     signed_build = 'bash scripts/build-lab-image.sh ci'
     signed_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt'
     for command in (dev_smoke, signed_build, signed_smoke):
-        assert linux.count('run: ' + command) == 1, command
+        assert linux.count(' -- ' + command + '\n') == 1, command
     assert linux.index(dev_smoke) < linux.index(signed_build) < linux.index(signed_smoke)
-    assert 'name: signed-test-image-metadata' in linux and 'path: signed-test-image-metadata.json' in linux
     # The integration image is built, run, scanned and compared by every run, in this order.
-    steps = [f'run: bash scripts/integration-image.sh {part} "$RUNNER_TEMP/integration-image"' for part in ('build', 'runtime', 'scan', 'compare')]
+    steps = [f'run integration.{part} -- bash scripts/integration-image.sh {part} "$CI_EVIDENCE/images/integration"\n' for part in ('build', 'runtime', 'scan', 'compare')]
     assert all(linux.count(step) == 1 for step in steps), 'mandatory integration image steps'
-    positions = [linux.index(signed_smoke), *map(linux.index, steps), linux.index('name: integration-image-evidence')]
+    positions = [linux.index(signed_smoke), *map(linux.index, steps), linux.index('name: "evidence-linux-')]
     assert positions == sorted(positions)
-    assert 'agent-menu integration-scan image-packages production-pipeline; do' in linux
     integration = (ROOT / 'scripts/integration-image.sh').read_text()
     for required in ('set -euo pipefail', 'baseline=819c72a39187480c3591392c6bd750b6cf901819', '--platform linux/amd64', '--no-cache', '--target scanner-export',
                      'env -i ', '--scanners vuln --list-all-pkgs --ignorefile /dev/null', 'docker save', '--format cyclonedx',
@@ -244,7 +283,7 @@ def main():
     assert 'chmod 0555 /packages' in package_stage
     assert 'COPY --from=packages --chown=0:0 /packages/ /app/home-packages/' in dockerfile
     assert dockerfile.index('USER 1000:1000') < dockerfile.index("check('/app')")
-    print('PASS (static): no failure masking; all CI jobs are mandatory; both final image modes have mandatory non-root runtime checks and no publication')
+    print('PASS (static): no failure masking; every test of the contract runs in its job; both final image modes have mandatory non-root runtime checks and no publication')
 
 
 
