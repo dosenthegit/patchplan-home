@@ -5,7 +5,7 @@ Independent of the server image and its release gate; this result never replaces
 
   image    ARCHIVE INSPECT BUILD-METADATA DIRECTORY
   verify   REPORT DIRECTORY SCANNER [--record-findings]
-  compare  BASELINE CORRECTED REBUILT OUT
+  compare  BASELINE CORRECTED REBUILT ARCHIVES OUT
 
 image follows every digest in a `docker save` archive (index, manifest, configuration, layers), ties
 them to the inspected local image and to the build, and reads the packages and the complete file
@@ -14,6 +14,9 @@ verify compares the raw REPORT and sbom.cdx.json with these and with apk.txt and
 apk in the running image wrote. It writes trivy.json (without the raw image configuration) and
 summary.json. --record-findings is for the baseline only: every other check still applies, but
 findings are listed instead of refused.
+compare needs a documented reason for every difference between the files of BASELINE and CORRECTED.
+For the account files it reads the bytes from the archives of the three images again (ARCHIVES has
+one for each, with the name of its directory) and accepts one reviewed transition only: see REFERENCE.
 """
 import base64
 import collections
@@ -25,6 +28,7 @@ import posixpath
 import re
 import sys
 import tarfile
+import urllib.parse
 from pathlib import Path
 
 TRIVY = '0.77.0'
@@ -39,10 +43,72 @@ WORLD = '/etc/apk/world'
 APK_RECORDS = re.compile(r'/(var/log/apk\.log|(usr/)?lib/apk/db/(installed|scripts\.tar(\.gz)?|triggers|lock))')
 NPM = re.compile(r'/usr/local/lib/node_modules/npm(/.*)?|/usr/local/bin/np[mx]|/root/\.npm(/.*)?')
 APPLET = re.compile(r'/(usr/)?s?bin/[^/]+')
+# The upgrade of BusyBox runs the script of its package, which adds the system account klogd. This is
+# the reviewed observation of CI run 51295535132, repeated by the owner in a separate container. It
+# is a fixed reference: it is never made from an image that is checked. Another base image, package
+# revision or file content is refused and needs a new review.
+# One value depends on the clock: adduser writes the day of the build into the new line of /etc/shadow.
+# 'day' is the day of the observation; expected_accounts() explains how another day is checked.
+REFERENCE = {
+    'base': ('node:26.15.1-alpine3.25', 'sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33'),
+    'platform': 'linux/amd64',
+    'system': ('alpine-release', '3.25.1-r0'),
+    'diffIds': [
+        'sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3',
+        'sha256:d931432ffed1eed79f93209c0bd5f5558e9f2166e766ec62c6903b0dbc31cafd',
+        'sha256:35c37da18b187e42ce28bdbb82efbf1bfe812115545da5bd479b851b4ddd9bab',
+    ],
+    'packages': {
+        'before': {
+            'alpine-baselayout-data': ('3.8.0-r0', '83e56390c6f4cc5b6dedbe3f5b3692a251f7adda'),
+            'busybox': ('1.38.0-r9', '071cc2f73a3806b39164a0ec20cc0143a2c71570'),
+            'busybox-binsh': ('1.38.0-r9', '4521e08428d375636b2152f5084285521928db0b'),
+            'ssl_client': ('1.38.0-r9', '6c74b2455e5effb43542644fb78a1269f38d39d9'),
+        },
+        'after': {
+            'alpine-baselayout-data': ('3.8.0-r0', '83e56390c6f4cc5b6dedbe3f5b3692a251f7adda'),
+            'busybox': ('1.38.0-r13', '5ac4d0a4ada869d49931e04c33f9d80aafa2641a'),
+            'busybox-binsh': ('1.38.0-r13', '392703ad570e4158d19f32f0b7623ccb84298aeb'),
+            'ssl_client': ('1.38.0-r13', '1fa989c73cce50439385edede52e2125a3eac213'),
+        },
+    },
+    'files': {
+        '/etc/group': {
+            'type': 'file', 'mode': '0o644', 'uid': 0, 'gid': 0,
+            'before': ('ceddf0da7d501f51486190fb2a1d44dca4be170f7371abfa6ae221090c1ec4f1', 'a9f5c38b891f5c251d4ab5e8c647487146a2947e'),
+            'after': ('01380fa2499d05606a3f789c4ed73f1812b13de4794faf00b4edf6ac30601bd7', 'bbdd0755a0d4117e671c87919b3c77eae0b1be69')},
+        '/etc/group-': {
+            'type': 'file', 'mode': '0o644', 'uid': 0, 'gid': 0,
+            'before': ('86b5f8f657fe6b3ec407b15e6897a8f699633a9241406699c90ca31b7f4ea355', 'b30a64043cf34d2de7088c0a76dc0f5cae375e85'),
+            'after': ('2041cae6c144d0fa68c6d718505d7d70f3742a295ff8ad53f4b3f4e51cfc707b', '0e6161fb4136edf008a2d1b8db39244e6cce4fd8')},
+        '/etc/passwd': {
+            'type': 'file', 'mode': '0o644', 'uid': 0, 'gid': 0,
+            'before': ('17dd1d5ea465c04d1318b3e0c8d8bc22ea02527dd7d3a2be7887dd4a804ab519', '37b96afad772733480c87f586a56bc47c2f30ab6'),
+            'after': ('4711b95fb18f97dbc05b5f2714c6eb6730c5e2bb9b3221dd220e2f924b5cb6bf', '9d5afe94fb442e21f74691c973946f9c99d31455')},
+        '/etc/passwd-': {
+            'type': 'file', 'mode': '0o644', 'uid': 0, 'gid': 0,
+            'before': ('31a94f06f17bc3b9085fccab1d0fa6ee9e79c4a1e4d91f617fa5de95863be015', 'afe6cba27664032062c7f1cb812783b1ecf6d99b'),
+            'after': ('17dd1d5ea465c04d1318b3e0c8d8bc22ea02527dd7d3a2be7887dd4a804ab519', '37b96afad772733480c87f586a56bc47c2f30ab6')},
+        '/etc/shadow': {
+            'type': 'file', 'mode': '0o640', 'uid': 0, 'gid': 42,
+            'before': ('5af4c7539ca1c34845d73d9721bbfb5bc7a5033e3ea732530825216a3ad839c9', '7a98a62beaa6875afd1eef2b50b85514e8abd123'),
+            'after': ('0baba898bc9ad9b7fc773c1fc0c3fe4c9e42bd4ee6b39cff4e41a2e979e778ea', '6e8a56c7530a8d1ff7fc02120eb47ddc63c25f06')},
+        '/etc/shadow-': {
+            'type': 'file', 'mode': '0o640', 'uid': 0, 'gid': 42,
+            'before': ('d5992a27f05f380fc5faeb82a3359e2f230fd1d6ea6517b45892b771a2194ddb', 'fdcce813d9a3aa27fffcf07126d2deabf17cb057'),
+            'after': ('5af4c7539ca1c34845d73d9721bbfb5bc7a5033e3ea732530825216a3ad839c9', '7a98a62beaa6875afd1eef2b50b85514e8abd123')},
+    },
+    'account': {'name': 'klogd', 'uid': 100, 'gid': 101, 'comment': 'klogd', 'home': '/dev/null', 'shell': '/sbin/nologin'},
+    'day': 20810,
+}
+ACCOUNT_FILES = tuple(REFERENCE['files'])
 
 
 class Refused(Exception):
     pass
+
+
+ERRORS = (Refused, KeyError, IndexError, TypeError, AttributeError, ValueError, OSError, EOFError, tarfile.TarError)
 
 
 def need(condition, message):
@@ -136,7 +202,7 @@ def follow(archive):
 def filesystem(layers, diff_ids):
     """The files that a container sees: path -> [type, mode, uid, gid, content, sha1, attributes]."""
     entries, texts = {}, {}
-    wanted = {*APK_DATABASE, WORLD}
+    wanted = {*APK_DATABASE, WORLD, *ACCOUNT_FILES}
 
     def drop(path, keep=()):
         for name in [n for n in entries if (n == path or n.startswith(path.rstrip('/') + '/')) and n not in keep]:
@@ -154,6 +220,10 @@ def filesystem(layers, diff_ids):
                 path = posixpath.normpath('/' + m.name)
                 need('..' not in m.name.split('/'), 'unsafe path in a layer: ' + m.name)
                 members.append((path, m))
+            # An account file has one meaning only: no second entry in the same layer and no second name.
+            unique([path for path, _ in members if path in ACCOUNT_FILES], 'account file in a layer')
+            for path, m in members:
+                need(not m.islnk() or not {path, posixpath.normpath('/' + m.linkname)} & {*ACCOUNT_FILES}, 'hard link to an account file: ' + path)
             for path, m in members:  # removals concern the layers below only
                 parent, name = posixpath.split(path)
                 if name == '.wh..wh..opq':
@@ -438,6 +508,129 @@ def verify(raw, directory, scanner_file, record=False, now=None):
     return summary
 
 
+# --- the account files ------------------------------------------------------------------------------
+
+def records(raw, fields, what):
+    """name -> fields of a passwd, group or shadow file. Messages never show the content of a line."""
+    text = raw.decode('ascii')
+    need(text.endswith('\n'), what + ': last line is incomplete')
+    rows = [line.split(':') for line in text[:-1].split('\n')]
+    need(all(len(row) == fields and re.fullmatch(r'[a-z_][a-z0-9_-]*', row[0]) for row in rows), what + ': unreadable line')
+    unique([row[0] for row in rows], 'name in ' + what)
+    return {row[0]: row for row in rows}
+
+
+def accounts(before, after, day):
+    """What the change of the six files means, read from their bytes and not from a digest.
+
+    before, after: path -> bytes. day: the day of the build as adduser writes it. Returns the result
+    without any line and without any password field.
+    """
+    expected = REFERENCE['account']
+    name, lines = expected['name'], {}
+    for side, files in (('before', before), ('after', after)):
+        need(set(files) == set(ACCOUNT_FILES), 'account files are missing or unplanned')
+        for path, raw in files.items():
+            lines[side, path] = records(raw, {'passwd': 7, 'group': 4, 'shadow': 9}[posixpath.basename(path).rstrip('-')], f'{path} {side}')
+
+    # The active files: every line as it was, in the same order, and one more at the end.
+    added = {}
+    for path in ('/etc/passwd', '/etc/group', '/etc/shadow'):
+        old, new = lines['before', path], lines['after', path]
+        need(name not in old, f'{path}: {name} is not new')
+        need(list(new.values())[:-1] == list(old.values()) and list(new)[-1] == name, f'{path}: an existing account changed, or {name} is not the only new one')
+        added[path] = new[name]
+    users, groups, secrets = (lines['after', '/etc/' + x] for x in ('passwd', 'group', 'shadow'))
+    need(list(users) == list(secrets), 'passwd and shadow have different accounts')
+    need(all(re.fullmatch(r'0|[1-9][0-9]*', n) for row in (*users.values(), *groups.values()) for n in row[2:4 if len(row) == 7 else 3]), 'unreadable user or group ID')
+    unique([row[2] for row in users.values()], 'user ID')
+    unique([row[2] for row in groups.values()], 'group ID')
+
+    # The new account: a locked system account without a shell, a home or other rights.
+    _, password, uid, gid, comment, home, shell = added['/etc/passwd']
+    _, group_password, group_id, members = added['/etc/group']
+    need(100 <= int(uid) <= 999 and 100 <= int(gid) <= 999, f'{name} has no ID of a system account')
+    need(group_id == gid and [n for n, row in users.items() if row[3] == gid] == [name], f'{name} has no group of its own')
+    need(password == 'x' and group_password == 'x', f'{name} has a password field outside shadow')
+    need(shell == '/sbin/nologin', f'{name} has a shell')
+    need(added['/etc/shadow'][1] == '!', f'{name} is not locked')
+    need(members == name and [n for n, row in groups.items() if name in row[3].split(',')] == [name], f'{name} or its group has another membership')
+    need((int(uid), int(gid), comment, home, shell) == tuple(expected[k] for k in ('uid', 'gid', 'comment', 'home', 'shell')), f'{name} is not the reviewed account')
+    need(added['/etc/shadow'][2:] == [str(day), '0', '99999', '7', '', '', ''], f'{name} has other times in shadow than the day of the build')
+
+    # root and node, which runs the service. That their lines are unchanged was checked above.
+    need(users['root'][2:4] == ['0', '0'] and [n for n, row in users.items() if row[2] == '0'] == ['root'], 'root is not the only account with user ID 0')
+    need(users['node'][2:4] == ['1000', '1000'] and groups['node'][1:] == ['x', '1000', 'node'], 'node has another identity')
+    need([n for n, row in groups.items() if 'node' in row[3].split(',')] == ['node'], 'node has another membership')
+    need(all(secrets[n][1] in ('*', '!') for n in secrets), 'an account has a usable password')
+
+    # The backups: adduser and addgroup keep the file as it was before their last change.
+    need(after['/etc/passwd-'] == before['/etc/passwd'] and after['/etc/shadow-'] == before['/etc/shadow'], 'a backup is not the previous file')
+    need(after['/etc/group-'] == before['/etc/group'] + f'{name}:x:{gid}:\n'.encode(), '/etc/group- is not the state between the two changes')
+    for path in ('/etc/passwd-', '/etc/shadow-'):
+        old, new = (list(lines[side, path].values()) for side in ('before', 'after'))
+        need(new[:-1] == old and new[-1][0] == 'node', path + ': unplanned change')
+    old, new = (dict(lines[side, '/etc/group-']) for side in ('before', 'after'))
+    need(new.pop(name, None) and list(old) == list(new) and [n for n in old if old[n] != new[n]] == ['node']
+         and old['node'][:3] == new['node'][:3] and (old['node'][3], new['node'][3]) == ('', 'node'), '/etc/group-: unplanned change')
+    return {'added': {'name': name, 'uid': int(uid), 'gid': int(gid), 'home': home, 'shell': shell, 'interactive': False, 'locked': True, 'usablePassword': False, 'memberOf': [name]},
+            'unchanged': {'accounts': len(users) - 1, 'groups': len(groups) - 1, 'root': '0:0', 'node': '1000:1000'},
+            'backups': {'/etc/passwd-': 'previous /etc/passwd', '/etc/shadow-': 'previous /etc/shadow', '/etc/group-': f'previous /etc/group with the group {name} before its member was added'}}
+
+
+def stored(path, directory):
+    """The account files in an archive that is proven to be the image of the directory."""
+    identity, build = load(directory / 'identity.json'), load(directory / 'build-metadata.json')
+    archive = Archive(path)
+    manifest, digest, chain = follow(archive)
+    config = parse(archive.blob(manifest['config']).read(), 'image configuration')
+    need((manifest['config']['digest'], digest, chain, config['rootfs']['diff_ids']) == tuple(identity[k] for k in ('imageId', 'manifestDigest', 'digestChain', 'diffIds')), 'archive of another image')
+    need(build['containerimage.digest'] == identity['buildDigest'] and identity['buildDigest'] in (manifest['config']['digest'], *chain), 'build metadata of another image')
+    entries, texts = filesystem([archive.blob(layer) for layer in manifest['layers']], identity['diffIds'])
+    need(entries == contents(directory), 'files.json is not from this image')
+    run = config.get('config') or {}
+    return {p: texts[p] for p in ACCOUNT_FILES if p in texts}, {k: run.get(k) for k in ('User', 'Entrypoint', 'Cmd')}, identity, build['buildx.build.provenance']
+
+
+def reviewed_base(identity, provenance, packages, side):
+    """The image has the reviewed base, by the layers it consists of and by the record of its build."""
+    tag, digest = REFERENCE['base']
+    need(identity['platform'] == REFERENCE['platform'] and identity['diffIds'][:len(REFERENCE['diffIds'])] == REFERENCE['diffIds'], 'the account files were reviewed for another base image')
+    materials = [(urllib.parse.unquote(m['uri']), m['digest']) for m in provenance['materials']]
+    need(materials == [(f"pkg:docker/{tag.replace(':', '@')}?digest={digest}&platform={REFERENCE['platform']}", {'sha256': digest[7:]})], 'the build used another base image')
+    need(packages[REFERENCE['system'][0]][0] == REFERENCE['system'][1], 'the account files were reviewed for another version of Alpine')
+    for name, value in REFERENCE['packages'][side].items():
+        need(packages.get(name) == value, 'the account files were reviewed for another package: ' + name)
+
+
+def build_days(provenance):
+    """The days (UTC, counted from 1970) on which the build ran, according to BuildKit: one, or two at midnight."""
+    start, end = (moment(provenance['metadata'][k]) for k in ('buildStartedOn', 'buildFinishedOn'))
+    need(datetime.timedelta(0) <= end - start < datetime.timedelta(hours=12), 'impossible time of the build')
+    return range(int(start.timestamp()) // 86400, int(end.timestamp()) // 86400 + 1)
+
+
+def expected_accounts(before, days):
+    """path -> (entry before, entry after): the only accepted transition.
+
+    Eleven of the twelve contents are fixed. The new line of /etc/shadow has the day of the build. It
+    is not taken from the image: the reviewed file and the day that BuildKit recorded give the content,
+    and the same calculation with the day of the review must give the reviewed digest.
+    """
+    def shadow(day):
+        data = before['/etc/shadow'] + f"{REFERENCE['account']['name']}:!:{day}:0:99999:7:::\n".encode()
+        return hashlib.sha256(data).hexdigest(), hashlib.sha1(data).hexdigest()
+    result = {}
+    for path, f in REFERENCE['files'].items():
+        entry = lambda digests: [f['type'], f['mode'], f['uid'], f['gid'], *digests, {}]
+        result[path] = [entry(f['before']), [entry(f['after'])]]
+    raw = before.get('/etc/shadow', b'')
+    if hashlib.sha256(raw).hexdigest() == REFERENCE['files']['/etc/shadow']['before'][0]:
+        need(shadow(REFERENCE['day']) == REFERENCE['files']['/etc/shadow']['after'], 'the reference of /etc/shadow is inconsistent')
+        result['/etc/shadow'][1] = [[*result['/etc/shadow'][1][0][:4], *shadow(day), {}] for day in days]
+    return result
+
+
 # --- the comparison ---------------------------------------------------------------------------------
 
 def contents(directory):
@@ -474,7 +667,7 @@ def intact(entries, packages):
     return checked
 
 
-def compare(base, new, again):
+def compare(base, new, again, archives):
     a, b, c = (installed(d) for d in (base, new, again))
     changed = {n: [a.get(n, (None,))[0], b.get(n, (None,))[0]] for n in sorted(a.keys() | b.keys()) if a.get(n) != b.get(n)}
     need(set(changed) == set(FAMILY) and all(all(v) for v in changed.values()), f'other packages changed: {changed}')
@@ -488,6 +681,13 @@ def compare(base, new, again):
     for name in ('/app/service.mjs', '/app/sbom.mjs', '/usr/local/bin/node'):
         need(name in fa and fa[name] == fb.get(name) == fc.get(name), 'changed file: ' + name)
 
+    # The account files, from the bytes in the layers of the three images.
+    raw, runs, bound, provenances = zip(*(stored(archives / (d.name + '.tar'), d) for d in (base, new, again)), strict=True)
+    for identity, provenance, packages, side in zip(bound, provenances, (a, b, c), ('before', 'after', 'after'), strict=True):
+        reviewed_base(identity, provenance, packages, side)
+    need(runs[0] == runs[1] == runs[2] and runs[0]['User'] == 'node', 'the images start another program or user')
+    planned = [expected_accounts(raw[0], build_days(p)) for p in provenances[1:]]
+
     # Every other difference between the baseline and the corrected image needs a documented reason.
     owned = {side: {resolve(f, path) for n in FAMILY for path in p['apk'][n]['files']} for side, p, f in (('before', pa, fa), ('after', pb, fb))}
     reasons, unplanned = collections.defaultdict(list), []
@@ -497,6 +697,8 @@ def compare(base, new, again):
             return 'npm removed'
         if path == WORLD and before and after and before[:4] == after[:4]:
             return 'package pins'
+        if path in ACCOUNT_FILES:  # exactly the reviewed contents; nothing else is a reason for these six
+            return 'account klogd of the BusyBox package' if before == planned[0][path][0] and after in planned[0][path][1] else None
         if APK_RECORDS.fullmatch(path) and (before is None or after is None or before[:4] == after[:4]):
             return 'records of apk'
         if before is None or after is None:
@@ -521,10 +723,22 @@ def compare(base, new, again):
     checked = intact(fb, pb['apk'])
     rebuilt = sorted(n for n in fb.keys() | fc.keys() if fb.get(n) != fc.get(n))
     need(all(APK_RECORDS.fullmatch(n) and n in fb and n in fc and fb[n][:4] == fc[n][:4] for n in rebuilt), f'two builds differ: {rebuilt[:10]}')
+    for f, expected in ((fb, planned[0]), (fc, planned[1])):
+        need(all(fa.get(p) == expected[p][0] and f.get(p) in expected[p][1] for p in ACCOUNT_FILES), 'the account files did not change as reviewed')
+    observed = []
+    for i, f in ((1, fb), (2, fc)):
+        need(all(hashlib.sha256(raw[j][p]).hexdigest() == g[p][4] for j, g in ((0, fa), (i, f)) for p in ACCOUNT_FILES), 'the checked account files are not those of the image')
+        day = next(day for day in build_days(provenances[i]) if f['/etc/shadow'] in expected_accounts(raw[0], [day])['/etc/shadow'][1])
+        observed.append(accounts(raw[0], raw[i], day) | {'dayOfBuild': str(datetime.date(1970, 1, 1) + datetime.timedelta(day))})
+        owner = REFERENCE['account']
+        need(not [p for p, e in f.items() if e[2] == owner['uid'] or e[3] == owner['gid']], f"files belong to {owner['name']}")
+    need(observed[0] == observed[1], 'two builds have different accounts')
     first, second = load(base / 'runtime.json'), load(new / 'runtime.json')
     need(first and all(second.get(k) == v for k, v in first.items()), 'the images behave differently')
     ids = {k: load(d / 'identity.json') for k, d in (('baseline', base), ('corrected', new), ('rebuilt', again))}
-    return {'images': {k: v['imageId'] for k, v in ids.items()}, 'packages': changed, 'versions': versions[1], 'npmRemoved': len(reasons.pop('npm removed')), 'differences': dict(reasons),
+    transition = {'reference': hashlib.sha256(json.dumps(REFERENCE, sort_keys=True).encode()).hexdigest(), 'base': '@'.join(REFERENCE['base']),
+                  'files': {p: {'before': fa[p][4], 'corrected': fb[p][4], 'rebuilt': fc[p][4], 'equalToReviewed': fb[p][4] == REFERENCE['files'][p]['after'][0]} for p in ACCOUNT_FILES}, **observed[0]}
+    return {'accepted': True, 'accountTransition': transition, 'images': {k: v['imageId'] for k, v in ids.items()}, 'packages': changed, 'versions': versions[1], 'npmRemoved': len(reasons.pop('npm removed')), 'differences': dict(reasons),
             'checkedPackageFiles': checked, 'differencesBetweenTwoBuilds': rebuilt, 'sizes': {k: v['size'] for k, v in ids.items()},
             'sameBehaviour': sorted(first), 'onlyCorrected': sorted(set(second) - set(first))}
 
@@ -537,9 +751,13 @@ def main(args):
     elif args[:1] == ['verify'] and (len(args) == 4 or args[4:] == ['--record-findings']):
         s = verify(Path(args[1]), Path(args[2]), Path(args[3]), len(args) == 5)
         print('PASS: zero findings' if s['accepted'] else 'RECORDED:', json.dumps({k: s[k] for k in ('imageId', 'scannedAt', 'systemPackages', 'otherPackages', 'severities', 'distinct')}))
-    elif args[:1] == ['compare'] and len(args) == 5:
-        result = compare(*map(Path, args[1:4]))
-        Path(args[4]).write_text(json.dumps(result, indent=1) + '\n')
+    elif args[:1] == ['compare'] and len(args) == 6:
+        try:
+            result = compare(*map(Path, args[1:5]))
+        except ERRORS as e:  # the refusal is evidence too
+            Path(args[5]).write_text(json.dumps({'accepted': False, 'refused': f'{type(e).__name__}: {e}'}, indent=1) + '\n')
+            raise
+        Path(args[5]).write_text(json.dumps(result, indent=1) + '\n')
         print('PASS: only the planned differences', json.dumps({k: result[k] for k in ('packages', 'npmRemoved', 'differences', 'differencesBetweenTwoBuilds', 'sizes')}))
     else:
         sys.exit(__doc__)
@@ -548,5 +766,5 @@ def main(args):
 if __name__ == '__main__':
     try:
         main(sys.argv[1:])
-    except (Refused, KeyError, IndexError, TypeError, AttributeError, ValueError, OSError, EOFError, tarfile.TarError) as e:
+    except ERRORS as e:
         sys.exit(f'REFUSED: {type(e).__name__}: {e}')

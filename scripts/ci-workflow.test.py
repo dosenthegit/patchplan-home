@@ -194,6 +194,11 @@ def main():
                      'runtime.test.py "$(image corrected)" "$server"', 'runtime.test.py "$(image baseline)" "$server"', '${PATCHPLAN_SERVER_IMAGE:-patchplan-home:ci}',
                      '"$out/$name/archive.sha256"', 'cmp "$work/$name/$file" "$out/$name/$file"'):
         assert required in integration, 'integration image check: ' + required
+    # The comparison reads the account files in the images themselves, and its refusal fails the step.
+    comparison = integration[integration.index('\ncompare() {'):integration.rindex('\ncase ')]
+    for required in ('for name in baseline corrected rebuilt; do', 'identify "$name" "$work/$name" "$(image "$name")"', 'cmp "$work/$name/$file" "$out/$name/$file"',
+                     'compare "$out/baseline" "$out/corrected" "$out/rebuilt" "$work" "$out/comparison.json" || failed=1', 'return "$failed"'):
+        assert comparison.count(required) == 1, 'integration image comparison: ' + required
     assert integration.count('--record-findings') == 1 and '/baseline" "$out/scanner.json" --record-findings' in integration
     for forbidden in ('--severity', '--ignore-unfixed', '--vex', '--ignore-policy', '--skip-files', '--skip-dirs', '--push', 'docker push', 'docker login',
                       '|| true', '|| :', 'set +e', '--allow-untrusted'):

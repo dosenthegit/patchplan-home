@@ -112,8 +112,19 @@ PY
 }
 
 compare() {
-  python3 -I scripts/check-integration-scan.py compare "$out/baseline" "$out/corrected" "$out/rebuilt" "$out/comparison.json"
+  local name file failed=0
+  # The account files are checked in the images themselves. Their content stays in the working
+  # directory, which is removed; the result has digests and the meaning of the change only.
+  for name in baseline corrected rebuilt; do
+    mkdir "$work/$name"
+    identify "$name" "$work/$name" "$(image "$name")"
+    for file in identity.json packages.json files.json; do cmp "$work/$name/$file" "$out/$name/$file"; done
+    mv "$work/image.tar" "$work/$name.tar"
+  done
+  # A refusal is recorded before the step fails.
+  python3 -I scripts/check-integration-scan.py compare "$out/baseline" "$out/corrected" "$out/rebuilt" "$work" "$out/comparison.json" || failed=1
   (cd "$out" && find . -type f ! -name SHA256SUMS.txt -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+  return "$failed"
 }
 
 case "$part" in
