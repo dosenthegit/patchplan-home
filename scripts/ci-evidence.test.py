@@ -30,6 +30,8 @@ def recording(work):
     record = lambda name: json.loads((d / (name + '.record.json')).read_text())
     done = tool(d, 'run', 'a.pass', '--', 'sh', '-c', 'echo out; echo err >&2')
     assert done.returncode == 0 and record('a.pass')['result'] == 'PASS' and (d / 'a.pass.log').read_text() == 'out\nerr\n' == done.stdout
+    done = tool(d, 'run', 'a.modules', '--', 'sh', '-c', 'echo "[$PSModulePath][$KEPT]"', PSModulePath='of another PowerShell', KEPT='yes')
+    assert done.stdout == '[][yes]\n', done
     done = tool(d, 'run', 'a.fail', '--', 'sh', '-c', 'echo PASS; exit 7')
     assert done.returncode == 7 and record('a.fail')['result'] == 'FAIL'  # what a program prints does not count
     refused(tool(d, 'run', 'a.fail', '--', 'true'), 'a second result for a.fail')

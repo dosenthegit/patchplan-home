@@ -65,7 +65,10 @@ def run(args):
     need(ID.fullmatch(test), 'invalid record ' + test)
     need(not (folder() / (test + '.record.json')).exists(), 'a second result for ' + test)
     started, t, data = now(), time.time(), bytearray()
-    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # The module path of the PowerShell 7 that calls this program hides the modules of Windows
+    # PowerShell 5.1. Without the variable each of them finds its own.
+    env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}
+    p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
     for chunk in iter(lambda: p.stdout.read1(65536), b''):
         sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()

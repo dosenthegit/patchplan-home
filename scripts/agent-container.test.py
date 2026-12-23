@@ -122,6 +122,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--output', type=Path, required=True); ap.add_argument('--cases', default=','.join(CASES)); ap.add_argument('--image'); ap.add_argument('--packages', type=Path)
     ap.add_argument('--base', help='development only: another base image'); ap.add_argument('--platform', default='debian-12', help='development only'); a = ap.parse_args()
     if bool(a.image) != bool(a.packages): sys.exit('--image and --packages belong together')
+    os.environ['TZ'] = 'Europe/Stockholm'; time.tzset()  # start times are sent in the time zone of the server below, whatever that of this machine is
     names = a.cases.split(','); assert names and set(names) <= set(CASES), 'unknown case'
     if os.geteuid(): sys.exit('Run as root on a disposable machine')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))  # so that everything below is removed again
