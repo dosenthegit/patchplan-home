@@ -270,7 +270,7 @@ def main():
     assert 'PATCHPLAN_PACKAGES=prebuilt' not in wf, 'mandatory CI must use the dedicated disposable-key build'
     for required in ('set -euo pipefail', 'umask 077', 'ci) image=patchplan-home:ci-signed',
                      'test -z "${LAB_KEY:-}"', '"$work/release-sign" keygen "$key"',
-                     '--target go-agent', 'docker cp "$container":/out', 'python3 -B packaging/build.py',
+                     '--target go-agent', 'docker cp "$container":/out', 'python3 -I -B packaging/build.py',
                      '--scope signing', 'rm -f "$key"', '== 0o600', 'PATCHPLAN_PACKAGES=prebuilt'):
         assert required in build_script, 'missing signed regression build boundary: ' + required
     assert build_script.index('rm -f "$key"') < build_script.index('PATCHPLAN_PACKAGES=prebuilt')
