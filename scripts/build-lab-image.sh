@@ -45,12 +45,12 @@ docker rm "$container" >/dev/null
 container=
 PATCHPLAN_RELEASE_KEY="$key" PATCHPLAN_RELEASE_PUBKEY="$pub" \
   PATCHPLAN_RELEASE_SIGN_TOOL="$work/release-sign" \
-  python3 -B packaging/build.py . "$work/bin-home" "$work/release-packages"
+  python3 -I -B packaging/build.py . "$work/bin-home" "$work/release-packages"
 python3 -I scripts/release-gate.py "$work/release-packages" --pubkey "$pub" --scope signing
 rm -f "$key"
 # Reproduce the restrictive public artifact permissions. They must be
 # normalized inside the image, never by relaxing the private key's permissions.
-python3 - "$work/release-packages" <<'PY'
+python3 -I - "$work/release-packages" <<'PY'
 from pathlib import Path
 import sys
 directory = Path(sys.argv[1])

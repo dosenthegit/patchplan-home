@@ -44,7 +44,7 @@ What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RE
 
 | Where | Setting |
 |---|---|
-| Branch rule for `main` | Pull request, `release-readiness` as required check (it needs all other jobs), *Require review from Code Owners*, no force push, no deletion, no bypass. |
+| Branch rule for `main` | Pull request, `release-readiness` as required check (it needs all other jobs), no force push, no deletion, no bypass. *Require review from Code Owners* only if a second person can review: nobody can approve a pull request of their own, and without bypass you would lock yourself out. |
 | Tag rule for `v*` | No update, no deletion. *Immutable releases* (Settings, General) protects the files of a release too. Neither protects the package registry. |
 | Environment `production-signing` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY`. Variable `PATCHPLAN_POLICY_REVISION`. |
 | Environment `production-publish` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PUBLISH_TOKEN`, variables `PATCHPLAN_PUBLISH_USER` and `PATCHPLAN_POLICY_REVISION`. No signing key. |
@@ -85,7 +85,7 @@ A commit could weaken the checks that judge it. Therefore the control chain must
 
 The chain is (`protected` in `release/risk-policy.json`):
 
-- everything in `.github/`, `release/` except the ledger, `scripts/`, `lab/` and `tools/`; all Go tests; the package builder and both package verifiers; hidden files. Changed, removed, renamed, added, another mode or a link: all count,
+- everything in `.github/`, `release/` except the ledger, `scripts/`, `lab/` and `tools/`; all Go tests; the package builder, both package verifiers and every new file beside them; hidden files. Changed, removed, renamed, added, another mode or a link: all count,
 - every file that no component of the policy knows,
 - the stages of the `Dockerfile` that test, verify or build the scanner. The product stages and the digests of ordinary base images do not count, so such an update needs no new approval. The base images of the scanner do.
 
@@ -132,6 +132,6 @@ If the message says *has other content*, *already names other content* or *is re
 
 Only if the package registry has no tag `X.Y.Z` and there is no release or draft may you delete the branch instead. The registry is asked as well: an image without a ledger entry stops the next release even if the branch is gone.
 
-**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. A pull request that GitHub Actions opens starts no CI; close and reopen it if you want one before merging. The next release needs a green CI of the merged commit anyway.
+**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. A pull request that GitHub Actions opens starts no CI. As `release-readiness` is a required check, close and reopen the pull request; that starts CI, and it can be merged when CI is green. The next release needs a green CI of the merged commit too.
 
 **A published release is bad:** do not remove it. Raise the version, release the correction, and mark the old release in its notes. On a host, `rollback` goes one step back ([MAINTENANCE.md](MAINTENANCE.md)).

@@ -891,6 +891,21 @@ def refusals(signed, ready, published):
     w.candidate()
     w.accept()
     w.publish(revision=w.head, ok=False, needle='signed under another release policy than the one approved for publishing')
+    # A product file named as a Python module beside the package builder. The policy refuses it; and if the
+    # owner had approved it, it must still not run in the step that has the signing key.
+    count += 1
+    n = signed.copy(signed.base.parent / 'shadow')
+    shutil.rmtree(n.base / 'runner-candidate-2002-1')
+    shutil.rmtree(n.base / 'integration-1001-1')
+    with n.edit() as s:
+        s['artifacts'], s['attestations'], s['runs'], s['jobs'] = [], [], {}, {}
+    marker = n.base / 'ran-beside-the-key'
+    n.commit('a new file', **{f'packaging/{m}.py': f'open({str(marker)!r}, "a").write({m!r})\nraise SystemExit(1)\n' for m in ('hashlib', 'json', 'zipfile', 'base64')})
+    n.ci(run='1002')
+    n.candidate(ok=False, stop='policy', needle='The release chain differs from the approved policy revision')
+    n.candidate(revision=n.head, attempt=2)
+    assert not marker.exists(), 'product code ran beside the signing key'
+    shutil.rmtree(n.base)
     # The identity of the candidate job cannot write the public package; that is a right of the registry.
     count += 1
     index = next(iter(w.state()['tags'][STAGING].values()))

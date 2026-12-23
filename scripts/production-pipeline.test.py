@@ -605,6 +605,11 @@ def static():
     steps=['candidate-manifest','docker pull --platform linux/amd64','verify-candidate-config','image-runtime-smoke.sh','scan-image.sh remote "$ref"','inspect-candidate']
     assert [candidate.index(x) for x in steps]==sorted(candidate.index(x) for x in steps)
     # One scan script and one rule for CI, candidate and publication; nothing filters a finding.
+    # No program of a workflow or script takes modules from the folder that it is started in.
+    for f in [*(ROOT/'.github/workflows').glob('*.yml'),*(ROOT/'scripts').glob('*.sh')]:
+        loose=[l.strip() for l in f.read_text().splitlines() if not l.lstrip().startswith('#') and re.search(r'(^|[\s(;&"])python3?\s+(?!-I\b)(-|\S+\.py\b)',l)]
+        assert not loose,(f.name,loose)
+    assert sign.index('! -type f ! -type d')<sign.index('printf \'%s\\n\' "$PRODUCTION_KEY"')<sign.index('python3 -I -B packaging/build.py')
     verify,copy,release=(publish.split(f'\n{n}() {{\n',1)[1].split('\n}\n',1)[0] for n in ('verify','copy','release'))
     assert 'scan-image.sh local patchplan-home:ci-signed' in ci and 'scan-image.sh remote "$ref"' in verify and '--image-src remote' in scan and 'scan-check' in scan
     assert 'INTEGRATION_IMAGE: "${{ runner.temp }}/integration-image"' in ci and 'name: "integration-image-${{ github.run_attempt }}"' in ci

@@ -48,7 +48,7 @@ test "$actual_index" = "$index_sha"
 python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha" "${POLICY_REVISION:?}"
 # candidate.json names every exported file with its hash. The workflow attests it and the image.
 # Never export signed packages, keys, Docker credentials or the raw image configuration.
-python3 - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"
+python3 -I - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"
 import json,sys
 d=json.load(open(sys.argv[1]))
 print('subject_name='+d['ref'])

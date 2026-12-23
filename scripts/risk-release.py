@@ -173,7 +173,7 @@ def summary(doc):
     if doc['changes'] is not None:
         lines.append(f"Changed files: {len(doc['changes'])}")
     if doc['protectedChanges']:
-        lines += ['', f"**The release chain changed.** Review these files. A release needs `PATCHPLAN_POLICY_REVISION` = `{doc['commit']}` (or a later reviewed commit without such changes) in the environment production-publish:", *('- `%s`' % p for p in doc['protectedChanges'])]
+        lines += ['', f"**The release chain changed.** Review these files. A release needs `PATCHPLAN_POLICY_REVISION` = `{doc['commit']}` (or a later reviewed commit without such changes) in both environments, production-signing and production-publish:", *('- `%s`' % p for p in doc['protectedChanges'])]
     if doc['packageInputsChanged']:
         lines += ['', 'Input of the agent packages changed. If `agentVersion` is already published and the signed packages get other bytes, the release stops: raise `agentVersion` in a reviewed commit.']
     return '\n'.join(lines) + '\n'

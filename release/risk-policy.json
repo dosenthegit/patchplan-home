@@ -213,7 +213,8 @@
   "tools/.+",
   "(.+/)?[^/]+_test\\.go",
   "(.+/)?testdata/.+",
-  "packaging/(build\\.py|release_verify\\.py|ReleaseVerify\\.ps1|release-contents\\.json)",
+  "packaging/ReleaseVerify\\.ps1",
+  "packaging/(?!([a-z-]+-linux\\.py|check-runtime\\.py|setup\\.sh|patchplan-home-maint|[A-Za-z-]+\\.ps1)$).+",
   "(.+/)?\\.(?!env\\.example$)[^/]+",
   "(.+/)?go\\.work(\\.sum)?"
  ],

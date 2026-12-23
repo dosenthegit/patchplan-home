@@ -169,7 +169,7 @@ with tempfile.TemporaryDirectory() as work:
         refusals[f'{kind} executable'] = lambda name=name: (r / name).chmod(0o755 if not (r / name).stat().st_mode & 0o100 else 0o644)
         refusals[f'{kind} as a link'] = lambda name=name: ((r / name).unlink(), (r / name).symlink_to('/dev/null'))
     for name in ('scripts/new.test.py', 'scripts/new.test.mjs', 'scripts/new.test.ps1', 'guard/new_test.go', 'agents/go/testdata/x', 'tools/other/main.go', 'lab/new.py', '.github/workflows/new.yml', '.npmrc', '.gitattributes', 'go.work',
-                 'new-program', 'agents/other/run.py'):
+                 'new-program', 'agents/other/run.py', 'packaging/hashlib.py', 'packaging/json/__init__.py'):
         refusals['added ' + name] = write(name, 'x\n')
     refusals['a product file as a link'] = lambda: ((r / 'server.mjs').unlink(), (r / 'server.mjs').symlink_to('demo.mjs'))
     docker = (r / 'Dockerfile').read_text()
