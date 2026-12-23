@@ -117,6 +117,8 @@ jobs:
         # A release scans exactly these bytes again (docs/PRODUCTION-RELEASE.md).
         env: {INTEGRATION_IMAGE: "${{ runner.temp }}/integration-image"}
         run: python3 -I scripts/ci-evidence.py run integration.scan -- bash scripts/integration-image.sh scan "$CI_EVIDENCE/images/integration"
+      - name: Integration image, the scan of the kept image that a release repeats
+        run: python3 -I scripts/ci-evidence.py run integration.rescan -- bash scripts/integration-image.sh rescan "$RUNNER_TEMP/integration-rescan" "$RUNNER_TEMP/integration-image"
       - name: Integration image, only the planned differences
         run: python3 -I scripts/ci-evidence.py run integration.compare -- bash scripts/integration-image.sh compare "$CI_EVIDENCE/images/integration"
       - name: Keep the scanned integration image for the scan before a release

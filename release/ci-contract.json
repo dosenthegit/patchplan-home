@@ -52,6 +52,7 @@
     "integration.build": {"kind": "real image", "groups": ["R-INTEGRATION"], "count": "exit", "reason": "BuildKit has no partial result; integration.runtime then runs the image"},
     "integration.runtime": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SERVER"], "count": "marks", "minimum": 69},
     "integration.scan": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "integration.rescan": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SECURITY"], "count": "marks", "minimum": 1},
     "integration.compare": {"kind": "real image", "groups": ["R-INTEGRATION"], "count": "marks", "minimum": 1}
    }
   },
@@ -106,7 +107,7 @@
   "windows-package": {
    "system": "Windows X64",
    "tests": {
-    "windows.signed-package": {"kind": "real agent on Windows", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "case", "minimum": 60}
+    "windows.signed-package": {"kind": "real agent on Windows", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "case", "minimum": 74}
    }
   },
   "agent-amd64-1": {

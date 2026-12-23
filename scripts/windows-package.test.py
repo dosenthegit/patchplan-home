@@ -208,8 +208,10 @@ def main():
     if failed: sys.exit(1)
     if powershell(state) != before: sys.exit('An update was installed or the machine was restarted')
     print('ok   no Windows update was installed and the machine was not restarted')
-    if powershell("@(Get-ChildItem 'C:\\Program Files' | ? Name -match '^Patchplan').Count+@(Get-ScheduledTask | ? TaskName -like 'Patchplan*').Count") != '0': sys.exit('Something of the product remains')
-    print('ok   nothing of the product, its certificate or its name remains on the runner'); print('CASE PASSED windows-signed-package')
+    left = powershell("@(Get-ChildItem 'C:\\Program Files' | ? Name -match '^Patchplan' | % Name)+@(Get-ScheduledTask | ? TaskName -like 'Patchplan*' | % TaskName)+@(Get-ChildItem Cert:\\LocalMachine\\Root | ? Subject -eq 'CN=pph-lab-ci' | % Thumbprint)"
+                      f"+@(Select-String -LiteralPath \"$env:SystemRoot\\System32\\drivers\\etc\\hosts\" -SimpleMatch '{HOST}' | % Line)+@(Get-Item '{AU}' -ErrorAction SilentlyContinue | % Name) -join '|'")
+    if left: sys.exit('Something remains on the runner: ' + left)
+    print('ok   no file, task, certificate, host name or policy of the test remains on the runner'); print('CASE PASSED windows-signed-package')
 
 
 if __name__ == '__main__': main()
