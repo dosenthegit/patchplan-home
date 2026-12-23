@@ -3,6 +3,7 @@
 #   integration-image.sh build|runtime|scan|compare OUTPUT-DIRECTORY
 # The image is compared with the unchanged one of commit 819c72a. Nothing is pushed, no key or
 # credential is used, and the raw image configuration never enters OUTPUT-DIRECTORY.
+# After the build every step names the images by their ID, never by a tag that could move.
 set -euo pipefail
 umask 022
 baseline=819c72a39187480c3591392c6bd750b6cf901819
@@ -14,6 +15,14 @@ sandbox=(--rm --network none --read-only --cap-drop ALL --security-opt no-new-pr
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/patchplan-integration.XXXXXX")
 trap 'rm -rf -- "${work:?}"' EXIT
 tag() { echo "patchplan-home-integrations:ci-$1"; }
+image() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["localId"])' "$out/$1/identity.json"; }
+
+# Follow every digest from the build to the files in the image. $2: where the results go.
+identify() {
+  docker image inspect "$3" > "$work/inspect.json"
+  docker save -o "$work/image.tar" "$3"
+  python3 -I scripts/check-integration-scan.py image "$work/image.tar" "$work/inspect.json" "$out/$1/build-metadata.json" "$2"
+}
 
 build() {
   local name context cache
@@ -22,7 +31,7 @@ build() {
   if ! git cat-file -e "$baseline^{commit}" 2>/dev/null; then
     git fetch -q --no-tags --depth=1 origin "$baseline"
   fi
-  git archive "$baseline" integrations | tar -x -C "$work"
+  git -c tar.umask=022 archive "$baseline" integrations | tar -x -C "$work"
   export BUILDX_METADATA_PROVENANCE=max BUILDX_GIT_INFO=false
   for name in baseline corrected rebuilt; do
     context=integrations cache=()
@@ -33,30 +42,30 @@ build() {
       --metadata-file "$out/$name/build-metadata.json" -f "$context/Dockerfile" -t "$(tag "$name")" "$context" 2>&1 |
       tee "$out/$name/build.log"
     sha256sum < "$context/Dockerfile" | cut -d' ' -f1 > "$out/$name/dockerfile.sha256"
+    identify "$name" "$out/$name" "$(tag "$name")"
     inventory "$name"
   done
 }
 
-# What apk, Node.js and the file system of the image say themselves, independently of the scanner.
+# What apk and Node.js in the running image say, independently of the scanner and of the layers.
 inventory() {
   local image dir="$out/$1"
-  image=$(tag "$1")
-  docker run "${sandbox[@]}" "$image" apk info -v | LC_ALL=C sort > "$dir/apk.txt"
-  docker run "${sandbox[@]}" "$image" sh -c \
+  image=$(image "$1")
+  docker run --pull never "${sandbox[@]}" "$image" apk info -v | LC_ALL=C sort > "$dir/apk.txt"
+  docker run --pull never "${sandbox[@]}" "$image" sh -c \
     'for f in /lib/apk/db/installed /usr/lib/apk/db/installed; do if [ -f $f ]; then cat $f; exit; fi; done; exit 1' |
     awk '/^C:/{c=substr($0,3)} /^P:/{p=substr($0,3)} /^V:/{print p, substr($0,3), c}' | LC_ALL=C sort > "$dir/apk-hashes.txt"
-  docker run "${sandbox[@]}" "$image" node -p 'JSON.stringify(process.versions)' > "$dir/versions.json"
-  docker run "${sandbox[@]}" "$image" sh -c \
+  docker run --pull never "${sandbox[@]}" "$image" node -p 'JSON.stringify(process.versions)' > "$dir/versions.json"
+  docker run --pull never "${sandbox[@]}" "$image" sh -c \
     'for t in npm npx yarn corepack; do command -v $t || echo "$t: absent"; done; ls -A /usr/local/lib/node_modules' > "$dir/tools.txt"
-  # Root without the right to change anything, only to read every directory.
-  docker run "${sandbox[@]}" --user 0 --cap-add DAC_READ_SEARCH "$image" sh -c \
-    'find / -xdev -type f ! -path "/proc/*" ! -path "/sys/*" ! -path "/dev/*" ! -path /etc/hosts ! -path /etc/hostname ! -path /etc/resolv.conf ! -path /.dockerenv -exec sha256sum {} +' |
-    LC_ALL=C sort -k2 > "$dir/files.txt"
 }
 
 runtime() {
-  python3 -I scripts/integration/runtime.test.py "$(tag baseline)" "$out/baseline/runtime.json" 2>&1 | tee "$out/baseline/runtime.log"
-  python3 -I scripts/integration/runtime.test.py "$(tag corrected)" "$out/corrected/runtime.json" "$(tag baseline)" 2>&1 | tee "$out/corrected/runtime.log"
+  local server
+  # The real server for the end-to-end test: the image that CI has built and started before.
+  server=$(docker image inspect --format '{{.Id}}' "${PATCHPLAN_SERVER_IMAGE:-patchplan-home:ci}")
+  python3 -I scripts/integration/runtime.test.py "$(image baseline)" "$server" "$out/baseline/runtime.json" 2>&1 | tee "$out/baseline/runtime.log"
+  python3 -I scripts/integration/runtime.test.py "$(image corrected)" "$server" "$out/corrected/runtime.json" "$(image baseline)" 2>&1 | tee "$out/corrected/runtime.log"
 }
 
 # An empty working directory and environment: no local configuration or ignore file can take part.
@@ -64,14 +73,8 @@ trivy() {
   (cd "$work/empty" && env -i PATH=/usr/bin:/bin HOME="$work/empty" "$work/scanner/trivy" "$@")
 }
 
-identify() {
-  docker image inspect "$(tag "$1")" > "$work/inspect.json"
-  docker save -o "$work/image.tar" "$(tag "$1")"
-  python3 -I scripts/check-integration-scan.py identity "$work/image.tar" "$work/inspect.json" "$out/$1/identity.json"
-}
-
 scan() {
-  local name started update=() failed=0
+  local name file started update=() failed=0
   # The reviewed scanner of the server image, exported and run outside every image.
   docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" .
   test -f "$work/scanner/trivy" && test ! -L "$work/scanner/trivy"
@@ -79,16 +82,20 @@ scan() {
   trivy --version | tee "$out/scanner-version.txt"
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   for name in baseline corrected; do
-    identify "$name"
+    mkdir "$work/$name"
+    identify "$name" "$work/$name" "$(image "$name")"
+    for file in identity.json packages.json files.json; do cmp "$work/$name/$file" "$out/$name/$file"; done
+    sha256sum < "$work/image.tar" | cut -d' ' -f1 > "$out/$name/archive.sha256"
     # The first scan loads a current database; every later one uses the same copy.
     trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" "${update[@]}" \
       --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/$name.trivy.json"
     update=(--skip-db-update)
     trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" "${update[@]}" \
       --format cyclonedx --output "$out/$name/sbom.cdx.json"
-    docker image inspect "$(tag "$name")" | cmp - "$work/inspect.json"
+    # Both runs read the archive whose digests were checked, and the image is still the same.
+    test "$(sha256sum < "$work/image.tar" | cut -d' ' -f1)" = "$(cat "$out/$name/archive.sha256")"
+    docker image inspect "$(image "$name")" | cmp - "$work/inspect.json"
   done
-  identify rebuilt
   python3 -I - "$work" "$out" "$started" <<'PY'
 import hashlib, json, sys
 from pathlib import Path

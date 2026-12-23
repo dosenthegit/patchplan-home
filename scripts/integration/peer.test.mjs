@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import https from 'node:https';
 import tls from 'node:tls';
+import net from 'node:net';
+import http from 'node:http';
+import {lookup} from 'node:dns/promises';
 import {createInterface} from 'node:readline';
 import {DatabaseSync} from 'node:sqlite';
 
@@ -55,7 +58,63 @@ function receiver(){
   tls.createServer({key:read('receiver.key'),cert:read('receiver.pem')},socket=>{
     const body=[];socket.on('data',x=>body.push(x));socket.on('error',()=>{});
     socket.on('end',()=>{say({port:6514,frame:Buffer.concat(body).toString()});socket.end()});
-  }).listen(6514,()=>say({ready:true}));
+  }).listen(6514);
+  // Destinations that offer nothing newer than TLS 1.1, and one that accepts a connection and is silent.
+  const old={key:read('receiver.key'),cert:read('receiver.pem'),minVersion:'TLSv1',maxVersion:'TLSv1.1',ciphers:'DEFAULT@SECLEVEL=0'};
+  https.createServer(old,(req,res)=>{req.resume();say({port:9446,body:'over '+req.socket.getProtocol()});res.writeHead(204).end()}).on('tlsClientError',()=>say({port:9446,refused:true})).listen(9446);
+  tls.createServer(old,socket=>{socket.on('error',()=>{});say({port:6515,body:'over '+socket.getProtocol()})}).on('tlsClientError',()=>say({port:6515,refused:true})).listen(6515);
+  net.createServer(socket=>{socket.on('error',()=>{});socket.resume();say({port:9447,silent:true,at:Date.now()})}).listen(9447,()=>say({ready:true}));
+}
+
+// What a client that accepts old TLS versions reaches at each address: the version, or the error.
+async function versions(){
+  const read=name=>fs.readFileSync('/certs/'+name),out={};
+  const connect=(host,port,version)=>new Promise(done=>{
+    const s=tls.connect({host,port,minVersion:version,maxVersion:version,ciphers:'DEFAULT@SECLEVEL=0',rejectUnauthorized:false,key:read('client.key'),cert:read('client.pem')},()=>{done(s.getProtocol());s.destroy()});
+    s.on('error',e=>done(e.code||e.message));s.setTimeout(8000,()=>{done('timeout');s.destroy()});
+  });
+  for(const address of process.argv.slice(3)){
+    const [host,port]=address.split(':');out[address]={};
+    for(const version of ['TLSv1','TLSv1.1','TLSv1.2','TLSv1.3'])out[address][version]=await connect(host,Number(port),version);
+  }
+  say(out);
+}
+
+// Clients that stop in the middle: how long the service keeps them, and that it answers nothing.
+async function stalled(){
+  const host=process.argv[3],certs={key:fs.readFileSync('/certs/client.key'),cert:fs.readFileSync('/certs/client.pem')};
+  const watch=(socket,event,text)=>new Promise(done=>{
+    let began,answer='';socket.on('error',()=>{});socket.on('data',x=>answer+=x);
+    socket.on(event,()=>{began=Date.now();if(text)socket.write(text)});
+    socket.on('close',()=>done({ms:began?Date.now()-began:-1,answer}));
+    setTimeout(()=>{done({ms:-2,answer});socket.destroy()},25000).unref();
+  });
+  const secure=()=>tls.connect({host,port:8443,servername:'integrations.example.test',ca:fs.readFileSync('/certs/ca.pem'),...certs});
+  const [handshake,silent,partial]=await Promise.all([watch(net.connect(8443,host),'connect'),watch(secure(),'secureConnect'),
+    watch(secure(),'secureConnect','GET /v1/health HTTP/1.1\r\nHost: integrations.example.test\r\n')]);
+  say({handshake,silent,partial});
+}
+
+// The way out of the network that this container has or shares. The addresses are for documentation
+// only (RFC 5737) and .invalid never exists (RFC 6761): nothing answers even without isolation.
+async function outside(){
+  const route=fs.readFileSync('/proc/net/route','utf8').split('\n').some(line=>line.split('\t')[1]==='00000000');
+  const connect=route?'not tried':await new Promise(done=>{const s=net.connect(443,'192.0.2.1',()=>done('connected'));s.on('error',e=>done(e.code));s.setTimeout(5000,()=>{done('timeout');s.destroy()})});
+  const name=route?'not tried':await Promise.race([lookup('outside.invalid').then(()=>'resolved',()=>'unknown'),new Promise(done=>setTimeout(done,8000,'unknown'))]);
+  say({route,connect,name});process.exit(0);
+}
+
+// The HTTPS proxy in front of the server: one request per line, with the header that such a proxy adds.
+function proxy(){
+  const [host,origin]=process.argv.slice(3);
+  createInterface({input:process.stdin}).on('line',line=>{
+    const {method,path,headers,body}=JSON.parse(line);
+    const req=http.request({host,port:3000,method,path,agent:false,timeout:15000,headers:{host:new URL(origin).host,'x-forwarded-proto':'https',...headers}},res=>{
+      const out=[];res.on('data',x=>out.push(x));res.on('end',()=>say({status:res.statusCode,cookie:res.headers['set-cookie']?.[0].split(';')[0],body:Buffer.concat(out).toString()}));
+    });
+    req.on('timeout',()=>req.destroy(Error('timeout')));req.on('error',e=>say({error:e.code||e.message}));req.end(body);
+  });
+  say({ready:true});
 }
 
 async function client(){
@@ -108,4 +167,4 @@ async function limits(){
   say({count:10000,event:65536,total:100000000,days:30});
 }
 
-await ({producer,receiver,client,connections,stored,limits}[process.argv[2]])();
+await ({producer,receiver,client,connections,versions,stalled,outside,proxy,stored,limits}[process.argv[2]])();

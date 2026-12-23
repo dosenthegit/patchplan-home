@@ -191,12 +191,26 @@ def main():
     for required in ('set -euo pipefail', 'baseline=819c72a39187480c3591392c6bd750b6cf901819', '--platform linux/amd64', '--no-cache', '--target scanner-export',
                      'env -i ', '--scanners vuln --list-all-pkgs --ignorefile /dev/null', 'docker save', '--format cyclonedx',
                      'verify "$work/corrected.trivy.json" "$out/corrected" "$out/scanner.json" || failed=1', 'return "$failed"',
-                     'runtime.test.py "$(tag corrected)"', 'runtime.test.py "$(tag baseline)"'):
+                     'runtime.test.py "$(image corrected)" "$server"', 'runtime.test.py "$(image baseline)" "$server"', '${PATCHPLAN_SERVER_IMAGE:-patchplan-home:ci}',
+                     '"$out/$name/archive.sha256"', 'cmp "$work/$name/$file" "$out/$name/$file"'):
         assert required in integration, 'integration image check: ' + required
     assert integration.count('--record-findings') == 1 and '/baseline" "$out/scanner.json" --record-findings' in integration
     for forbidden in ('--severity', '--ignore-unfixed', '--vex', '--ignore-policy', '--skip-files', '--skip-dirs', '--push', 'docker push', 'docker login',
                       '|| true', '|| :', 'set +e', '--allow-untrusted'):
         assert forbidden not in integration, 'integration image check: ' + forbidden
+    assert 'PATCHPLAN_SERVER_IMAGE' not in wf, 'the end-to-end test in CI uses the server image that CI built'
+    # G09: no container of these tests may load an image, have a way out or ask for names outside.
+    assert integration.count('docker run ') == integration.count('docker run --pull never "${sandbox[@]}"') > 3 and '--network none' in integration
+    containers = (ROOT / 'scripts/integration/runtime.test.py').read_text()
+    runs = re.findall(r"'run', [^\n]*(?:\n[^\n]*)?", containers)
+    assert len(runs) == containers.count("'run', '") > 6
+    for run in runs:
+        assert "'--pull', 'never'" in run or '*SANDBOX' in run, 'container may load an image: ' + run[:120]
+        assert "'--dns', DNS" in run or '*SANDBOX' in run or "'container:'" in run, 'container may ask for names outside: ' + run[:120]
+    assert containers.count("'internal': self.internal") == 1 and containers.count("'default': {'internal': True") == 1 and containers.count("'dns': [DNS]") == 2
+    assert containers.count('network(internal=False)') == 1 and "'ip', 'route', 'del', 'default'" in containers and containers.count('== CLOSED') >= 4
+    for part in ('combined', 'published', 'push_only', 'failing_destinations', 'dead_letter', 'upgrade', 'refused_policies', 'end_to_end'):
+        assert re.search(r'for part in \([^)]*\b' + part + r'\b', containers), 'missing part of the integration test: ' + part
     build_script = (ROOT / 'scripts/build-lab-image.sh').read_text()
     smoke = (ROOT / 'scripts/image-runtime-smoke.sh').read_text()
     for source in (wf, build_script, smoke):
