@@ -16,7 +16,7 @@
     "start": "node scripts/image-integrity.mjs"
   },
   "dependencies": {
-    "nodemailer": "^10.6.6",
+    "nodemailer": "^10.6.10",
     "pdf-lib": "^1.17.1"
   }
 }
