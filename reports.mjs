@@ -9,8 +9,9 @@ import { makeReportPdf } from './report-pdf.mjs';
 const day = 86_400_000;
 const detailsLimit = 500;
 const scopeFields = ['os','site','env','group','team','system','distribution'];
+// The mail library names no mailbox for an address that starts with a dot and leaves it out.
 const email = value => typeof value === 'string' && value.length <= 254 &&
-  /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z0-9]{2,}$/i.test(value);
+  /^(?!\.)[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z0-9]{2,}$/i.test(value);
 const requireValue = (ok,message,status) => { if (!ok) throw new InputError(message,status); };
 
 function smtpConfig(env,requireTls) {
@@ -208,9 +209,9 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
       const attachment = await pdf(report);
       const result = await smtp.transporter.sendMail({from:smtp.sender,to:report.recipients,subject:report.name,
         text:'The requested Patchplan report is attached.',attachments:[{filename:'patchplan-report.pdf',content:attachment,contentType:'application/pdf'}]});
-      const rejected=result.rejected.length;
-      updateDelivery.run(rejected?'partial':'sent',rejected?`${result.accepted.length} accepted, ${rejected} rejected by the SMTP server.`:
-        `Accepted by the SMTP server for ${result.accepted.length} recipient(s).`,clock(),id);
+      const accepted=result.accepted.length,missed=report.recipients.length-accepted;
+      updateDelivery.run(missed?'partial':'sent',missed?`${accepted} accepted, ${missed} rejected by the SMTP server or left out as unusable.`:
+        `Accepted by the SMTP server for ${accepted} recipient(s).`,clock(),id);
     } catch (error) {
       const code=typeof error.code==='string' && /^[A-Z0-9]+$/.test(error.code)?error.code:'';
       const response=Number.isInteger(error.responseCode)?' (SMTP '+error.responseCode+')':'';

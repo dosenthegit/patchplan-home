@@ -37,6 +37,7 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 - "Restart required" no longer depends on a distribution hook: a kernel placed after the last boot is enough. Alpine no longer reports a restart that is not needed.
 - The database has an identity and a schema version. A migration first writes a verified copy.
 - The demo works again with the current agent generation, and has a test.
+- A mail address that starts with a dot is refused where it is entered: the mail library leaves it out. A report that did not go to every recipient is recorded as partial, never as sent.
 
 ### Simpler
 

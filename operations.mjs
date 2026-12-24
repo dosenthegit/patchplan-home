@@ -27,7 +27,7 @@ export function validateSettings(s) {
       ['team','system','group'].includes(w?.key)&&valid(w.value)&&time(w.start)&&time(w.end)&&w.start!==w.end&&
       Array.isArray(w.days)&&w.days.length>0&&w.days.length<=7&&w.days.every(n=>Number.isInteger(n)&&n>=0&&n<=6)) &&
     ['days','securityDays','keep','backupHours'].every(k=>Number.isInteger(s[k])&&s[k]>=(k==='backupHours'?0:1)&&s[k]<=(k==='keep'?90:k==='backupHours'?168:365)) &&
-    typeof s.alerts==='string' && s.alerts.length<=1000 && (!s.alerts||s.alerts.split(',').every(a=>/^[\w.+-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(a.trim())));
+    typeof s.alerts==='string' && s.alerts.length<=1000 && (!s.alerts||s.alerts.split(',').every(a=>/^(?!\.)[\w.+-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(a.trim())));
 }
 
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {

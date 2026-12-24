@@ -12,7 +12,7 @@
     "go.helper-windows": {"kind": "unit", "groups": ["R-WINDOWS"], "count": "go", "minimum": 19},
     "go.guard": {"kind": "unit", "groups": ["R-LINUX", "R-WINDOWS", "R-SECURITY"], "count": "go", "minimum": 17},
     "go.release-sign": {"kind": "unit", "groups": ["R-BUILD", "R-SECURITY"], "count": "go", "minimum": 2},
-    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 139},
+    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 141},
     "node.database-root": {"kind": "component", "groups": ["R-SERVER"], "count": "tap", "minimum": 7},
     "npm-audit": {"kind": "static", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "npm audit fails for every vulnerability it knows"},
     "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 7},
