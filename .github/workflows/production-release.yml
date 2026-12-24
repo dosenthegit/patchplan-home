@@ -26,9 +26,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.12'}
       - name: Version, reviewers, exact main and the complete green CI of this commit
         run: |
@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           printf 'DOCKER_CONFIG=%s/patchplan-release-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0  # the ledger of published packages is checked with its history
@@ -71,9 +71,9 @@ jobs:
           git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
           python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
           echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: '1.27.5', cache: false}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.12'}
       - name: Require pinned source, independent keys, verified CI and private registry
         run: |
@@ -121,13 +121,13 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Attest the privately staged candidate digest
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.candidate.outputs.subject_name }}
           subject-digest: ${{ steps.candidate.outputs.subject_digest }}
           push-to-registry: false
       - name: Attest the description of the candidate
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/patchplan-release/candidate-metadata/candidate.json
       - name: Keep the non-secret description, build metadata and scan
@@ -158,9 +158,9 @@ jobs:
         run: |
           set -euo pipefail
           printf 'DOCKER_CONFIG=%s/patchplan-release-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: {go-version: '1.27.5', cache: false}
       # The system's own Python 3.12 is used: root cannot start the one of setup-python.
       - name: Install raw registry config verification tool
@@ -175,7 +175,7 @@ jobs:
           unset REGISTRY_TOKEN
           bash scripts/production-accept.sh
       - name: Attest the evidence
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/patchplan-accept/evidence/release-evidence.json
       - name: Keep the evidence
@@ -220,7 +220,7 @@ jobs:
         run: |
           set -euo pipefail
           printf 'DOCKER_CONFIG=%s/patchplan-release-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
       - name: The approved release policy judges this commit
         # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
@@ -231,7 +231,7 @@ jobs:
           git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
           python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
           echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: {python-version: '3.12'}
       - name: Install digest-preserving registry copy tool
         run: bash scripts/ci-apt-install.sh skopeo
@@ -254,7 +254,7 @@ jobs:
       - name: Release with the approved files, receipt and ledger pull request
         run: bash scripts/production-publish.sh release
       - name: Attest the receipt
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/patchplan-release-publish/release-receipt.json
       - name: Keep the receipt
