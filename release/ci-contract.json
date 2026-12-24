@@ -1,0 +1,177 @@
+{
+ "schema": "patchplan-home-ci-contract-v2",
+ "rule": "Every test below runs in every CI run and must be PASS. A test without a result, a skipped test, an unknown test and another runner are refused. 'count' says what in the log proves that the test ran to its end and 'minimum' how many results it must have; 'exit' is only for tools whose exit status is their whole result. Adding or removing a test is a change of the release policy.",
+ "resultSchema": "patchplan-home-ci-results-v2",
+ "jobs": {
+  "linux": {
+   "system": "Linux X64",
+   "tests": {
+    "actionlint": {"kind": "static", "groups": ["R-POLICY"], "count": "exit", "reason": "actionlint prints only errors and fails for each of them"},
+    "shell-syntax": {"kind": "static", "groups": ["R-POLICY"], "count": "marks", "minimum": 15},
+    "go.agent-linux": {"kind": "unit", "groups": ["R-LINUX"], "count": "go", "minimum": 61},
+    "go.helper-windows": {"kind": "unit", "groups": ["R-WINDOWS"], "count": "go", "minimum": 19},
+    "go.guard": {"kind": "unit", "groups": ["R-LINUX", "R-WINDOWS", "R-SECURITY"], "count": "go", "minimum": 17},
+    "go.release-sign": {"kind": "unit", "groups": ["R-BUILD", "R-SECURITY"], "count": "go", "minimum": 2},
+    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 139},
+    "node.database-root": {"kind": "component", "groups": ["R-SERVER"], "count": "tap", "minimum": 7},
+    "npm-audit": {"kind": "static", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "npm audit fails for every vulnerability it knows"},
+    "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 7},
+    "python.risk-release": {"kind": "regression", "groups": ["R-POLICY"], "count": "marks", "minimum": 6},
+    "python.acceptance-catalogue": {"kind": "static", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},
+    "python.lab-driver": {"kind": "simulated", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},
+    "python.lab-observations": {"kind": "regression", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},
+    "python.upgrade-recovery": {"kind": "component", "groups": ["R-LINUX", "R-WINDOWS"], "count": "marks", "minimum": 6},
+    "python.release-verify": {"kind": "component", "groups": ["R-BUILD", "R-SECURITY"], "count": "marks", "minimum": 7},
+    "python.release-gate": {"kind": "regression", "groups": ["R-POLICY", "R-SECURITY"], "count": "marks", "minimum": 14},
+    "python.home-build": {"kind": "component", "groups": ["R-BUILD"], "count": "marks", "minimum": 2},
+    "python.home-online": {"kind": "component", "groups": ["R-LINUX", "R-SECURITY"], "count": "unittest", "minimum": 11},
+    "python.home-enrollment": {"kind": "component", "groups": ["R-LINUX", "R-WINDOWS"], "count": "unittest", "minimum": 2},
+    "python.uninstall-receipt": {"kind": "component", "groups": ["R-LINUX"], "count": "unittest", "minimum": 2},
+    "python.local-guard-policy": {"kind": "component", "groups": ["R-LINUX", "R-WINDOWS", "R-SECURITY"], "count": "unittest", "minimum": 5},
+    "python.reproducible-build": {"kind": "build", "groups": ["R-BUILD"], "count": "marks", "minimum": 1},
+    "python.ci-workflow": {"kind": "static", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},
+    "python.windows-task-policy": {"kind": "static", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "python.agent-menu": {"kind": "component", "groups": ["R-LINUX", "R-WINDOWS"], "count": "marks", "minimum": 1},
+    "python.integration-scan": {"kind": "regression", "groups": ["R-INTEGRATION"], "count": "marks", "minimum": 14},
+    "python.image-packages": {"kind": "component", "groups": ["R-BUILD"], "count": "marks", "minimum": 3},
+    "python.production-pipeline": {"kind": "simulated", "groups": ["R-POLICY", "R-SECURITY"], "count": "marks", "minimum": 21},
+    "python.ci-evidence": {"kind": "regression", "groups": ["R-POLICY"], "count": "marks", "minimum": 2},
+    "python.release-flow": {"kind": "simulated", "groups": ["R-POLICY", "R-SECURITY"], "count": "marks", "minimum": 5},
+    "python.check-shared-sources": {"kind": "static", "groups": ["R-LINUX", "R-WINDOWS"], "count": "marks", "minimum": 2},
+    "python.check-git-files": {"kind": "static", "groups": ["R-BUILD"], "count": "marks", "minimum": 1},
+    "python.check-ps-structure": {"kind": "static", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "provenance.buildkit": {"kind": "build", "groups": ["R-BUILD", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "linux.chroot-install": {"kind": "component", "groups": ["R-LINUX"], "count": "marks", "minimum": 11},
+    "image.build": {"kind": "build", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "BuildKit has no partial result; image.start then runs the image"},
+    "image.start": {"kind": "real image", "groups": ["R-SERVER", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "image.signed-build": {"kind": "build", "groups": ["R-BUILD", "R-SECURITY"], "count": "exit", "reason": "BuildKit has no partial result; image.signed-start then runs the image"},
+    "image.signed-start": {"kind": "real image", "groups": ["R-SERVER", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "image.scan": {"kind": "real image", "groups": ["R-SERVER", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "server.browser": {"kind": "real server and browser", "groups": ["R-UI", "R-SERVER"], "count": "marks", "minimum": 1},
+    "server.upgrade": {"kind": "real server", "groups": ["R-SERVER"], "count": "case", "minimum": 18},
+    "integration.build": {"kind": "real image", "groups": ["R-INTEGRATION"], "count": "exit", "reason": "BuildKit has no partial result; integration.runtime then runs the image"},
+    "integration.runtime": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SERVER"], "count": "marks", "minimum": 69},
+    "integration.scan": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "integration.rescan": {"kind": "real image", "groups": ["R-INTEGRATION", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "integration.compare": {"kind": "real image", "groups": ["R-INTEGRATION"], "count": "marks", "minimum": 1}
+   }
+  },
+  "windows": {
+   "system": "Windows X64",
+   "tests": {
+    "go.helper-native": {"kind": "native", "groups": ["R-WINDOWS"], "count": "go", "minimum": 19},
+    "go.guard-native": {"kind": "native", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "go", "minimum": 18},
+    "psscriptanalyzer": {"kind": "static", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps51.home-guard": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps7.home-guard": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps51.home-tls": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "ps7.home-tls": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "ps51.home-windows-lifecycle": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.home-windows-lifecycle": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-command-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps7.windows-command-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps51.windows-defined-commands": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps7.windows-defined-commands": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps51.windows-full-removal": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-full-removal": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-go-bridge": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-go-bridge": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-journal": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-journal": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-local-profile": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "ps7.windows-local-profile": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 2},
+    "ps51.windows-maintenance-entry": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-maintenance-entry": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-release-components": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-release-components": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-restart-worker": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-restart-worker": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-stdin-encoding": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-stdin-encoding": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-task-native": {"kind": "native", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-task-native": {"kind": "native", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-task-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps7.windows-task-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps51.windows-uninstall-receipt": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps7.windows-uninstall-receipt": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-upgrade-recovery": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 2},
+    "ps7.windows-upgrade-recovery": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 2}
+   }
+  },
+  "packages": {
+   "system": "Linux X64",
+   "tests": {
+    "packages.signed-test-set": {"kind": "build", "groups": ["R-BUILD", "R-WINDOWS"], "count": "marks", "minimum": 3}
+   }
+  },
+  "windows-package": {
+   "system": "Windows X64",
+   "tests": {
+    "windows.signed-package": {"kind": "real agent on Windows", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "case", "minimum": 74}
+   }
+  },
+  "agent-amd64-1": {
+   "system": "Linux X64",
+   "tests": {
+    "agent-amd64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
+    "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-amd64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+    "agent-amd64.agent-crash": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+    "agent-amd64.claim-abandoned": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},
+    "agent-amd64.outcome-unknown": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 15},
+    "agent-amd64.offline-repair": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 10}
+   }
+  },
+  "agent-amd64-2": {
+   "system": "Linux X64",
+   "tests": {
+    "agent-amd64.local-policy": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 33},
+    "agent-amd64.online-uninstall": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 21},
+    "agent-amd64.offline-uninstall": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},
+    "agent-amd64.signed-upgrade": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 16},
+    "agent-amd64.rollback": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 14},
+    "agent-amd64.revoked-token": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 10},
+    "agent-amd64.tampered-package": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 29},
+    "agent-amd64.compromised-server": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 20}
+   }
+  },
+  "agent-arm64-1": {
+   "system": "Linux ARM64",
+   "tests": {
+    "agent-arm64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
+    "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-arm64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+    "agent-arm64.agent-crash": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+    "agent-arm64.claim-abandoned": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},
+    "agent-arm64.outcome-unknown": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 15},
+    "agent-arm64.offline-repair": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 10},
+    "agent-arm64.reproducible-build": {"kind": "build", "groups": ["R-BUILD"], "count": "marks", "minimum": 1}
+   }
+  },
+  "agent-arm64-2": {
+   "system": "Linux ARM64",
+   "tests": {
+    "agent-arm64.local-policy": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 33},
+    "agent-arm64.online-uninstall": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 21},
+    "agent-arm64.offline-uninstall": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},
+    "agent-arm64.signed-upgrade": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 16},
+    "agent-arm64.rollback": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 14},
+    "agent-arm64.revoked-token": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 10},
+    "agent-arm64.tampered-package": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 29},
+    "agent-arm64.compromised-server": {"kind": "real agent in a container", "groups": ["R-LINUX", "R-SECURITY"], "count": "case", "minimum": 20}
+   }
+  }
+ },
+ "reproducibleBuilds": [
+  "linux",
+  "agent-arm64-1"
+ ],
+ "reproducedFiles": 16,
+ "candidateCases": [
+  "install-clean",
+  "patch-exact",
+  "online-uninstall",
+  "tampered-package",
+  "compromised-server"
+ ]
+}

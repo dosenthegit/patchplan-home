@@ -32,3 +32,4 @@ if (Test-LocalJob ([pscustomobject]@{action='winget';packages=@()})) { throw 'Bu
 if (-not (Test-LocalJob ([pscustomobject]@{action='winget';packages=@('Vendor.App')}))) { throw 'Targeted patch denied.' }
 if (Test-JobPackages ([pscustomobject]@{action='reboot';packages=@()})) { throw 'WinGet reboot accepted.' }
 if (Test-JobPackages ([pscustomobject]@{action='winget';packages=@("Vendor.App`n")})) { throw 'Trailing newline accepted.' }
+Write-Output 'PASS: exact WinGet identifiers, exclusions, bulk, reboot and trailing characters follow the local policy.'

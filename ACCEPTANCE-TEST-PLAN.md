@@ -1,6 +1,6 @@
-# Acceptance test plan
+# Plan for the extended validation
 
-What must be tested, and why, is in [ACCEPTANCE-MATRIX.md](ACCEPTANCE-MATRIX.md) (generated; 272 results on 12 platforms). This plan says how to do it. What the gate requires of evidence is in [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md).
+**No release needs this.** What every release must pass runs by itself ([docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md)). This is the wider programme on real machines: 272 results on 12 platforms, listed in [ACCEPTANCE-MATRIX.md](ACCEPTANCE-MATRIX.md) (generated). Use it before a large change of the agents, or for a new system.
 
 Test only disposable machines in an isolated lab. Never a production machine, never with production credentials.
 
@@ -12,14 +12,14 @@ Test only disposable machines in an isolated lab. Never a production machine, ne
 | Container or CI runner | no | build, scan and CI cases |
 | Chroot, mocks, cross-compilation, static checks | no | no |
 
-- A result is `PASS`, `FAIL`, `BLOCKED`, `NOT RUN` or, for reused evidence, `REUSED`. Only PASS with a signed document counts.
+- A result is `PASS`, `FAIL`, `BLOCKED` or `NOT RUN`. Only PASS with a signed document counts.
 - A case that was shortened or checked only in part is not PASS. The lab ends such a case with `CASE PARTIAL`.
 - Never repeat a failed case until it passes. Keep the log, find the cause.
 - The tested packages must be the production-signed packages of the candidate. Results with lab-signed packages are development results.
 
 ## 2. Order of work
 
-1. Build the candidate ([docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md)) and import its observations.
+1. Take the signed packages and the image of a candidate or a published release.
 2. Set up the lab once ([lab/README.md](lab/README.md)) and run `lab.py check`.
 3. `lab.py run` for every platform. It records every case with full coverage and leaves the others pending.
 4. Do the cases of section 3 and record them:
@@ -31,7 +31,7 @@ Test only disposable machines in an isolated lab. Never a production machine, ne
 
    Server cases also need `--image sha256:<manifest digest>`.
 5. `lab.py summary --evidence "$E"` shows what is missing.
-6. Assemble, review every log, sign offline, run the full gate.
+6. Assemble, review every log, sign offline, run the gate with `--scope extended`.
 
 ## 3. Cases for a person
 
@@ -45,7 +45,6 @@ Notes must contain what was done, on which machine, at what time, and the output
 | `winget-upgrade` | Two old applications in the snapshot, one more excluded. First one selected package, then all. |
 | `local-policy` (Windows) | The lab does all but two parts: as administrator put a window that excludes now into the Guard policy (`startUTC`, `endUTC`; code 12), and change locally to Full. |
 | `online-uninstall` (Windows) | The lab does all but two parts: use the old token once (401), and queue a job before the removal; it must not resume. |
-| `reproducible-build` | Build the packages of the commit on a second machine and compare `RELEASE-INDEX.json` after signing with the same key, or the unsigned ZIP files. |
 | `synology-proxy` | Sign in, enroll and run a job through the kind of proxy the deployment uses. The `PPH_AUTH` line must show the client address. Present a wrong certificate: the agent refuses it. |
 | `direct-backend-denied` | The three `curl` checks in README from another machine, and a packet capture during a login and an agent contact. |
 | `backup-restore-during-job` | Snapshot during a job, restore with `revoke` and with `keep` as in README, on a copy of the volume. |

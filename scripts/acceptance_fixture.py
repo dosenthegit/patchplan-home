@@ -14,8 +14,10 @@ Real evidence comes from the procedure in ACCEPTANCE-TEST-PLAN.md.
 """
 import base64
 import copy
+import datetime
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,9 +37,13 @@ def _canon(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
 
-def server_image(commit, external_images, pubkey, build_args=None, platform='linux/amd64', index_sha='f'*64):
+def image_config(commit):
+    return _canon({'SYNTHETIC': 'TEST FIXTURE image config, not a real image', 'commit': commit, 'os': 'linux', 'architecture': 'amd64'})
+
+
+def server_image(commit, external_images, pubkey, build_args=None, platform='linux/amd64', index_sha='f'*64, repository='registry.invalid/patchplan-home', created='2026-12-01T12:00:00.123456789Z'):
     """Synthetic build outputs: (build, image, scan, files) for a server-image document."""
-    config = _canon({'SYNTHETIC': 'TEST FIXTURE image config, not a real image', 'commit': commit})
+    config = image_config(commit)
     image_id = 'sha256:' + hashlib.sha256(config).hexdigest()
     manifest = _canon({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.manifest.v1+json',
                        'config': {'mediaType': 'application/vnd.oci.image.config.v1+json', 'digest': image_id, 'size': len(config)},
@@ -64,11 +70,11 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
                                           'locals': [{'name': 'context'}, {'name': 'dockerfile'}, {'name': 'release-input'}]},
                            'environment': {'platform': platform}},
             'metadata': {'https://mobyproject.org/buildkit@v1#metadata': {'vcs': {'revision': commit, 'source': 'https://example.invalid/synthetic.git'}}}}})
-    ref = 'registry.invalid/patchplan-home@' + manifest_digest
-    report = _canon({'SchemaVersion': 2, 'CreatedAt': '2026-12-01T12:00:00.123456789Z', 'ArtifactName': ref, 'ArtifactType': 'container_image',
+    ref = repository + '@' + manifest_digest
+    report = _canon({'SchemaVersion': 2, 'CreatedAt': created, 'ArtifactName': ref, 'ArtifactType': 'container_image',
                      'Metadata': {'ImageID': image_id, 'RepoDigests': [ref], 'RepoTags': [], 'SYNTHETIC': 'TEST FIXTURE report'},
                      'Results': [{'Target': 'synthetic (alpine 3.25)', 'Class': 'os-pkgs', 'Type': 'alpine', 'Packages': [{'Name': 'musl'}],
-                                  'Vulnerabilities': [{'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'HIGH'}]},
+                                  'Vulnerabilities': []},
                                  {'Target': 'Node.js', 'Class': 'lang-pkgs', 'Type': 'node-pkg', 'Packages': [{'Name': 'pdf-lib'}]},
                                  {'Target': 'usr/local/bin/trivy', 'Class': 'lang-pkgs', 'Type': 'gobinary',
                                   'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}]}]})
@@ -163,6 +169,58 @@ def write(directory, docs, seed):
         raw = V['canonical'](doc)
         (directory / (pid + '.json')).write_bytes(raw)
         (directory / (pid + '.json.sig')).write_bytes(base64.b64encode(F['sign'](seed, raw)) + b'\n')
+
+
+def ci_results(contract, contract_raw, commit, repository, at, run='1001', attempt=1):
+    """Synthetic results of one complete CI run, in the form of scripts/ci-evidence.py."""
+    hex64 = lambda text: hashlib.sha256(('SYNTHETIC ' + text).encode()).hexdigest()
+    scan = lambda name: {'imageId': 'sha256:' + hex64(name), 'scannedAt': at, 'accepted': True, 'files': {n: hex64(name + n) for n in ('summary.json', 'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt')},
+                         'severities': dict.fromkeys(('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), 0)}
+    return {'schema': contract['resultSchema'], 'repository': repository, 'commit': commit, 'run': run, 'attempt': attempt, 'event': 'push', 'ref': 'refs/heads/main',
+            'contractSha256': hashlib.sha256(contract_raw).hexdigest(),
+            'jobs': {n: {'system': j['system'], 'environment': 'github-hosted', 'image': 'SYNTHETIC', 'kernel': 'SYNTHETIC'} for n, j in contract['jobs'].items()},
+            'tests': {t: {'job': n, 'result': 'PASS', 'startedAt': at, 'finishedAt': at, 'seconds': 0, 'passed': w.get('minimum'), 'logSha256': hex64(t)} for n, j in contract['jobs'].items() for t, w in j['tests'].items()},
+            'reproducedFiles': {f'file-{i}': hex64(str(i)) for i in range(contract['reproducedFiles'])},
+            'scans': {'server': scan('server'), 'integration': dict(scan('integration'), archive=hex64('archive'), comparison={'accepted': True, 'sha256': hex64('comparison')})}, 'finishedAt': at}
+
+
+def release_evidence(packages_dir, root, commit, external_images, pubkey, now, repository='example/patchplan-home', synthetic=True):
+    """(manifest, {path: bytes}) in the form of scripts/production-pipeline.py collect. `root` is the checkout
+    whose contract, policy and trust roots count. By default "synthetic": true, which the gate refuses."""
+    stamp = lambda minutes: (now + datetime.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    index_raw = (Path(packages_dir) / 'RELEASE-INDEX.json').read_bytes()
+    index_sha = hashlib.sha256(index_raw).hexdigest()
+    git = lambda *a: subprocess.run(['git', '-C', str(root), *a], capture_output=True, check=True).stdout
+    build, image, scan, files = server_image(commit, external_images, pubkey, index_sha=index_sha, repository='ghcr.io/' + repository + '-candidate', created=stamp(-30))
+    build.update(dockerfileSha256=hashlib.sha256(git('show', commit + ':Dockerfile')).hexdigest(), sourceTree=git('rev-parse', commit + '^{tree}').decode().strip())
+    contract_raw = (root / 'release/ci-contract.json').read_bytes()
+    contract = json.loads(contract_raw)
+    key = json.loads((root / 'release/trust-roots.json').read_text())['roots']['production']['keyId']
+    files.update({
+        'ci/ci-results.json': _canon(ci_results(contract, contract_raw, commit, repository, stamp(-120))),
+        'candidate/agent-container.json': _canon({'kind': 'container', 'system': 'debian-12 linux-amd64', 'packagesSha256': index_sha, 'keyId': key, 'server': image['ref'],
+            'cases': [{'id': 'container.' + c, 'result': 'PASS', 'startedAt': stamp(-20), 'finishedAt': stamp(-10), 'logSha256': '0' * 64} for c in contract['candidateCases']]}),
+        'scan/server-image.cdx.json': _canon({'bomFormat': 'CycloneDX', 'components': [{'name': 'SYNTHETIC'}], 'metadata': {'component': {'properties': [{'name': 'aquasecurity:trivy:RepoDigest', 'value': image['ref']}]}}}),
+        'scan/database.json': _canon({'startedAt': stamp(-32), 'database': {'Version': 2, 'UpdatedAt': stamp(-300), 'DownloadedAt': stamp(-31), 'NextUpdate': stamp(1140)}}),
+    })
+    risk = runpy.run_path(str(root / 'scripts/risk-release.py'))
+    info = json.loads((root / 'package.json').read_text())
+    doc = {'schema': GATE['RELEASE_EVIDENCE'], 'state': 'READY', 'synthetic': synthetic, 'product': 'patchplan-home', 'edition': 'home',
+           'release': {'serverVersion': info['version'], 'agentVersion': info['agentVersion'], 'guardVersion': info['components']['guard'], 'apiVersion': info['components']['api'], 'gitCommit': commit,
+                       'sourceTree': build['sourceTree'], 'dockerfileSha256': build['dockerfileSha256'], 'releaseIndexSha256': index_sha, 'packages': {f['name']: f['sha256'] for f in json.loads(index_raw)['files']}},
+           'workflow': {'repository': repository, 'path': '.github/workflows/production-release.yml', 'run': '2002', 'attempt': 1, 'candidateAttempt': 1, 'ref': 'refs/heads/main'},
+           'ci': {'run': '1001', 'attempt': 1}, 'policy': {'revision': commit, 'protectedSha256': risk['policy_digest'](root, commit)}, 'plan': risk['plan'](root, commit), 'build': build, 'image': image, 'scan': scan,
+           'files': {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}, 'startedAt': stamp(-60), 'finishedAt': stamp(-1)}
+    return doc, files
+
+
+def write_release_evidence(directory, doc, files):
+    directory = Path(directory)
+    for name, data in files.items():
+        (directory / name).parent.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_bytes(data)
+    (directory / 'release-evidence.json').write_bytes(_canon(doc))
+    return directory
 
 
 def clone(docs):

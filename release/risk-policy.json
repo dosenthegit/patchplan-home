@@ -1,7 +1,17 @@
 {
- "schema": "patchplan-home-risk-policy-v3",
- "maxAgeDays": 180,
- "rule": "A platform family may reuse its original signed document only while the digest of every file that can affect it is unchanged. The first match decides; a path without a match affects every family. A component with sentinels does not affect the family, but one named platform of it must meet the change.",
+ "schema": "patchplan-home-risk-policy-v5",
+ "rule": "Every component that matches a path counts; their groups are added together. A path without a match, a history that cannot be compared or a file that is no ordinary file means every group. CI always runs every group. The plan can only add a reason, never remove a test.",
+ "initialBaseline": "436424872c710e727ed2ce7c9e974dea9eb2d85f",
+ "groups": {
+  "R-LINUX": "The real Linux agent and Guard, amd64 and arm64",
+  "R-WINDOWS": "Agent, Guard, task and packages on Windows",
+  "R-SERVER": "Server, database, upgrade and transport",
+  "R-UI": "Pages in a real browser",
+  "R-BUILD": "Packages, toolchains and dependencies",
+  "R-INTEGRATION": "The integration image, G01-G09",
+  "R-SECURITY": "Boundaries and refusals",
+  "R-POLICY": "The release chain itself"
+ },
  "components": [
   {
    "id": "documentation",
@@ -11,8 +21,18 @@
     "LICENSE",
     "licenses/.+"
    ],
-   "families": [],
+   "groups": [],
    "why": "Read by people only. Nothing executes it and no package or image contains it."
+  },
+  {
+   "id": "ledger",
+   "paths": [
+    "release/published-packages\\.json"
+   ],
+   "groups": [
+    "R-BUILD"
+   ],
+   "why": "The history of published packages. The gate checks it against its own Git history and the live releases."
   },
   {
    "id": "release-identity",
@@ -20,49 +40,66 @@
     "package\\.json",
     "package-lock\\.json"
    ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-SERVER",
+    "R-UI",
+    "R-BUILD",
+    "R-SECURITY"
    ],
-   "why": "Agent, Guard and protocol versions and every server dependency. The product version alone is removed before comparison."
+   "why": "Versions of every component and every dependency of the server."
   },
   {
    "id": "server-image",
    "paths": [
-    "Dockerfile"
+    "Dockerfile",
+    "\\.dockerignore"
    ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-SERVER",
+    "R-BUILD",
+    "R-SECURITY"
    ],
-   "why": "Builds agents, packages and image. Only the digest-pinned Node and Trivy references are removed here; they are compared as server-runtime."
+   "why": "Toolchains, base images and the build of agents, packages and server."
   },
   {
    "id": "interface",
    "paths": [
-    "public/.+",
-    "integrations/.+"
+    "public/.+"
    ],
-   "families": [
-    "server"
+   "groups": [
+    "R-UI",
+    "R-SERVER"
    ],
-   "why": "Pages in the browser of an administrator. They use the same documented server calls as the lab; agents never load them. The browser and refresh cases of the server image are run for every release."
+   "why": "Pages in the browser of an administrator. Agents never load them."
+  },
+  {
+   "id": "integration",
+   "paths": [
+    "integrations/.+",
+    "compose\\.integrations\\.yaml",
+    "integration-export\\.mjs"
+   ],
+   "groups": [
+    "R-INTEGRATION",
+    "R-SERVER",
+    "R-SECURITY"
+   ],
+   "why": "The separate integration image, its data from the server and the checks G01-G09."
   },
   {
    "id": "server-process",
    "paths": [
-    "(reports|report-pdf|demo|integration-export|trivy-central|home-login|backup|server-lock)\\.mjs"
+    "(reports|report-pdf|demo|trivy-central|backup|server-lock)\\.mjs"
    ],
-   "families": [
-    "server"
+   "groups": [
+    "R-SERVER",
+    "R-UI"
    ],
-   "sentinels": [
-    "linux",
-    "windows"
-   ],
-   "why": "Not part of the agent protocol, but loaded in the process that answers agents: a fault can stop or slow every contact. One real agent of each family must therefore meet the new server."
+   "why": "Loaded in the server process, but not part of the agent protocol."
   },
   {
    "id": "server-deployment",
@@ -71,24 +108,27 @@
     "\\.env\\.example",
     "healthcheck\\.mjs"
    ],
-   "families": [
-    "server"
+   "groups": [
+    "R-SERVER",
+    "R-SECURITY"
    ],
-   "why": "Configuration files, not code. They decide how the server is reached; the proxy and direct-access cases of the server image cover that for every release."
+   "why": "Decides how the server is reached and with which rights it runs."
   },
   {
-   "id": "server-agent-protocol",
+   "id": "server-boundary",
    "paths": [
-    "(server|schedule|database|operations|vulnerabilities|package-inventory|home-packages|home-access|home-https|network-boundary|inventory|patch-management|windows-central|timezone)\\.mjs",
+    "(server|schedule|database|operations|vulnerabilities|package-inventory|home-packages|home-access|home-login|home-https|network-boundary|inventory|patch-management|windows-central|timezone)\\.mjs",
     "database/.+",
     "worker/.+"
    ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-SERVER",
+    "R-UI",
+    "R-SECURITY"
    ],
-   "why": "Everything an agent can observe: calls, jobs, inventory, transport, database."
+   "why": "Everything that an agent or a sign-in can observe: calls, jobs, inventory, transport, sessions, database."
   },
   {
    "id": "agent-linux",
@@ -96,11 +136,12 @@
     "agents/(go|linux)/.+",
     "packaging/([a-z-]+-linux\\.py|setup\\.sh|patchplan-home-maint)"
    ],
-   "families": [
-    "linux",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-BUILD",
+    "R-SECURITY"
    ],
-   "why": "Contained in Linux packages only."
+   "why": "Contained in the Linux packages."
   },
   {
    "id": "agent-windows",
@@ -108,117 +149,83 @@
     "agents/windows/.+",
     "packaging/[A-Za-z-]+\\.ps1"
    ],
-   "families": [
-    "windows",
-    "server"
+   "groups": [
+    "R-WINDOWS",
+    "R-BUILD",
+    "R-SECURITY"
    ],
-   "why": "Contained in Windows packages only."
+   "why": "Contained in the Windows packages."
   },
   {
    "id": "guard",
    "paths": [
     "guard/.+"
    ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-BUILD",
+    "R-SECURITY"
    ],
    "why": "The local security boundary on every platform."
   },
   {
    "id": "packages-and-signing",
    "paths": [
-    "packaging/.+",
+    "packaging/(?!([a-z-]+-linux\\.py|setup\\.sh|patchplan-home-maint|[A-Za-z-]+\\.ps1)$).+",
     "tools/.+"
    ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-BUILD",
+    "R-SECURITY"
    ],
    "why": "Content, format or signature of every package."
   },
   {
-   "id": "native-tests-linux",
-   "paths": [
-    "lab/linux/.+"
-   ],
-   "families": [
-    "linux"
-   ],
-   "why": "The implementation of the Linux evidence itself."
-  },
-  {
-   "id": "native-tests-windows",
-   "paths": [
-    "lab/windows/.+",
-    "scripts/[a-z-]+\\.test\\.ps1"
-   ],
-   "families": [
-    "windows",
-    "server"
-   ],
-   "why": "The implementation of the Windows evidence, including the PowerShell suites that are acceptance cases."
-  },
-  {
-   "id": "native-tests-shared",
-   "paths": [
-    "lab/.+",
-    "scripts/(native-acceptance|acceptance-evidence|acceptance-catalogue)\\.py"
-   ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
-   ],
-   "why": "How native evidence is made and recorded."
-  },
-  {
-   "id": "release-policy",
-   "paths": [
-    "release/.+",
-    "scripts/(release-gate|risk-release)\\.py"
-   ],
-   "families": [
-    "linux",
-    "windows",
-    "server"
-   ],
-   "why": "What evidence is demanded and how it is judged."
-  },
-  {
-   "id": "delivery-chain",
+   "id": "verification",
    "paths": [
     "\\.github/.+",
-    "scripts/(production-pipeline|candidate-observations|check-[a-z-]+)\\.py",
-    "scripts/[a-z-]+\\.sh",
-    "scripts/(build|image-integrity)\\.mjs",
-    "\\.dockerignore",
+    "release/(?!published-packages\\.json$).+",
+    "lab/.+",
+    "scripts/.+",
     "\\.gitignore"
    ],
-   "families": [
-    "server"
+   "groups": [
+    "R-LINUX",
+    "R-WINDOWS",
+    "R-SERVER",
+    "R-UI",
+    "R-BUILD",
+    "R-INTEGRATION",
+    "R-SECURITY",
+    "R-POLICY"
    ],
-   "why": "Builds and publishes; it cannot change what was tested, because reuse also demands byte-identical signed packages, and image, provenance, scan and CI are verified again for every release. A changed gate, requirement or packaging script is not in this class."
-  },
-  {
-   "id": "regression-tests",
-   "paths": [
-    "scripts/.+\\.test\\.(mjs|py)",
-    "scripts/[a-z_]+fixture\\.py",
-    "scripts/test-release-(key|signer)\\.mjs",
-    "scripts/windows-release-fixture\\.go",
-    "scripts/benchmark\\.mjs"
-   ],
-   "families": [
-    "server"
-   ],
-   "why": "Produce no native evidence. CI runs them again on the release commit, and ci-linux and ci-windows are mandatory for every release. Weakened tests are caught by review (CODEOWNERS), not by repeating a virtual machine test."
+   "why": "Workflows, gate, policy, tests and harness: what is demanded, how it is run and how it is judged. A change of a test is never a small change."
   }
  ],
- "sentinels": {
-  "linux": "ubuntu-24.04",
-  "windows": "windows-server-2025"
- }
+ "protected": [
+  "\\.github/.+",
+  "release/(?!published-packages\\.json$).+",
+  "scripts/.+",
+  "lab/.+",
+  "tools/.+",
+  "(.+/)?[^/]+_test\\.go",
+  "(.+/)?testdata/.+",
+  "packaging/ReleaseVerify\\.ps1",
+  "packaging/(?!([a-z-]+-linux\\.py|check-runtime\\.py|setup\\.sh|patchplan-home-maint|[A-Za-z-]+\\.ps1)$).+",
+  "(.+/)?\\.(?!env\\.example$)[^/]+",
+  "(.+/)?go\\.work(\\.sum)?"
+ ],
+ "protectedRule": "The control chain. It must equal the approved policy revision before the key is used and before anything is published. Broad on purpose: a new test or helper is protected without being named. A file that no component knows is protected too.",
+ "productStages": [
+  "build",
+  "(final)"
+ ],
+ "scannerStages": [
+  "trivy",
+  "patched-scanner",
+  "scanner-export"
+ ]
 }

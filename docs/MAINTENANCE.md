@@ -9,7 +9,7 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 3. If the release has a newer database schema, the server first writes `/data/backups/before-schema-<n>-<time>.sqlite`, checks that copy and then migrates in one transaction. An interruption leaves the old schema; start the server again.
 4. Check that you can sign in, that hosts report, and `docker compose logs workspace` for `PPH_` messages.
 
-**Go back:** start the earlier digest. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the `before-schema` file to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
+**Go back:** start the earlier digest. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the newest `before-schema` file (the log names it; an older one can be the unfinished copy of an interrupted start) to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
 
 | Message | Meaning and action |
 |---|---|

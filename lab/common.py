@@ -1,7 +1,8 @@
 """One disposable guest, one lab server and the switchboard between them (shared by all platforms)."""
-import hashlib, http.client, io, json, os, pty, re, runpy, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
+import contextlib, hashlib, http.client, io, json, os, re, runpy, select, socket, ssl, subprocess, sys, time, urllib.parse, uuid, zipfile
 from pathlib import Path
 
+with contextlib.suppress(ImportError): import pty  # not on Windows, where scripts/windows-package.test.py answers the questions itself
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from driver import driver, fail, strict_ssh
 

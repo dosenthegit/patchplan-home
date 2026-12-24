@@ -1,6 +1,6 @@
-# Acceptance lab
+# Lab for the extended validation
 
-Runs the native acceptance cases on disposable virtual machines, with any hypervisor. Nothing here creates, clones or deletes a machine, connects to production, signs, or publishes.
+Optional: no release depends on it. It runs the native cases on disposable virtual machines, with any hypervisor. CI runs 15 of the Linux cases by itself, in a container (`scripts/agent-container.test.py`). Nothing here creates, clones or deletes a machine, connects to production, signs, or publishes.
 
 ```
 lab.py          check, try, run, summary

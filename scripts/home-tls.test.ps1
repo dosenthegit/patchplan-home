@@ -76,3 +76,4 @@ Write-Output 'PASS: TLS policy, fallback order, error boundaries, restoration'
  if ($seen.Count -ne 3 -or ($seen -join ',') -ne (@($selected,$selected,$selected) -join ',')) {throw 'TLS selection was lost'}
  Assert-Restored
 }
+Write-Output 'PASS: the policy that worked for the download is used for enroll, poll and report'

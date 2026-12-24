@@ -12,14 +12,18 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 
 ### Security
 
-- One CVE decision rule for candidate, gate and publication. A waiver covers one finding at one location, in one image and one scan report, has a named approver and at most 30 days, and is checked again when publishing.
+- One CVE decision rule for CI, candidate, gate and publication: no finding of any severity, in the server and the integration image, with a vulnerability database loaded by that run. A release has no exceptions.
+- The release chain, with every test, helper, signer, package verifier and the scanner, must equal a policy revision that the owner approves outside the commit. It is compared before the signing key is used and again before anything is published. A candidate cannot lower its own demands.
+- The public image is written by a separate account with one right, behind the second approval. The job that signs cannot write it. A version is reserved before its first public byte, so an interrupted publication cannot lead to other contents under the same package version.
+- The newest CI run of the commit decides; an older green one never hides a failed or unfinished one. Both images are scanned again right before publishing.
+- CI records every test with its log, and the log must prove the expected number of results: a missing, skipped, empty, partial or unknown one refuses the run. New for every commit: 15 agent cases with systemd and apt on amd64 and arm64, the signed Windows package installed and removed on Windows Server 2025, all pages in Chrome, the server upgrade, equal packages from two machines, and a scan of the server image.
 - Server image on Alpine 3.25 with Node.js 26.15.1; older Node.js 26 is refused (CVE-2026-143945). CVE-2023-45853 is gone with Debian 12.
 - The server image has BusyBox 1.38.0-r13 instead of the base image's r9 (CVE-2026-124747, CVE-2026-38753, CVE-2026-38755, CVE-2025-60876). The separate integration image has the same packages and Node.js floor, and no npm; CI builds, runs and scans it, also together with the real server, and accepts no finding and no undocumented change.
 - The security review of a Dockerfile accepts only the syntax this repository uses.
 - Tracked files are checked for credentials, dependencies are audited in CI, and the candidate gets a CycloneDX bill of materials.
 - Rejected results are bounded to 50 files and 16 MiB per host. Before, a hostile server could fill a disk. Evidence of an unresolved hold is never removed.
 
-- Acceptance observations are bound to the tested package set, release index and candidate image (evidence schema v3), and to the operating system, version and architecture that the machine reports. A published package version can never get other contents, also not under a new product version.
+- Extended observations are bound to the tested package set, release index and candidate image (evidence schema v3), and to the operating system, version and architecture that the machine reports. A published package version can never get other contents, also not under a new product version.
 - A refused database is inspected without creating a file beside it. After an unclean stop a private temporary folder is used, and only that one is removed.
 
 ### Reliability
@@ -37,8 +41,8 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 ### Simpler
 
 - One read-only Guard call reports version, profile and rights; before, up to nine calls each verified all files.
-- Evidence reuse compares the digest of the files that can affect a platform (`release/risk-policy.json`).
-- Acceptance: a catalogue ties every requirement to cases, criteria and implementation; a lab for any hypervisor runs them. The 3.2.3 migration is replaced by interrupted upgrades and a server upgrade to a controlled newer release.
+- One release workflow: started by hand, approved twice. It finds the CI of the commit, tests the signed candidate with a real agent, writes attested evidence, publishes the exact digest and proposes the ledger entry. No artifact ID, offline signature or test machine is needed. The publication can be resumed and never overwrites.
+- Extended validation: a catalogue ties every requirement to cases, criteria and implementation; a lab for any hypervisor runs them. The 3.2.3 migration is replaced by interrupted upgrades and a server upgrade to a controlled newer release.
 - Removed: PowerShell job engine, TUF client, WinGet user mode, old Drizzle migrations, build simulator, MiniZip special case, Synology lab variant, retired lab workflows, iteration reports.
 
 ## Before 3.3.0

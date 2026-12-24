@@ -235,7 +235,8 @@ def fixture_repo(work, dockerfile_text):
     The positive CLI path uses a disposable clean checkout and synthetic signatures,
     never the production keys or evidence. The gate code is copied unchanged."""
     repo = Path(tempfile.mkdtemp(dir=work, prefix='repo-'))
-    for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'release/acceptance-requirements.json', 'release/published-packages.json'):
+    for rel in ('package.json', 'packaging/release_verify.py', 'scripts/release-gate.py', 'scripts/risk-release.py', 'scripts/check-integration-scan.py', 'release/acceptance-requirements.json',
+                'release/published-packages.json', 'release/risk-policy.json', 'release/ci-contract.json', 'release/trust-roots.json'):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, repo / rel)
     (repo / 'Dockerfile').write_text(dockerfile_text)
@@ -511,7 +512,7 @@ def evidence_tests(rel, good):
     refused('empty results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [])))
     refused('malformed results', 'missing or malformed scan Results', docs=report(lambda r: r.__setitem__('Results', [{}])))
     refused('malformed vulnerabilities', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0].__setitem__('Vulnerabilities', {})))
-    refused('invalid severity', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0]['Vulnerabilities'][0].__setitem__('Severity', 'critical')))
+    refused('invalid severity', 'missing or malformed scan Results', docs=report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'critical'})))
     refused('missing OS scan', 'missing OS package scan result', docs=report(lambda r: r['Results'][0].__setitem__('Class', 'lang-pkgs')))
     refused('another distribution', 'missing OS package scan result for alpine', docs=report(lambda r: r['Results'][0].__setitem__('Type', 'debian')))
     refused('no scanned packages', 'missing node-pkg package scan result', docs=report(lambda r: r['Results'][1].pop('Packages')))
@@ -522,6 +523,8 @@ def evidence_tests(rel, good):
             docs=report(lambda r: r['Results'][2].__setitem__('Vulnerabilities', [{'VulnerabilityID': 'CVE-2026-97044', 'Severity': 'LOW'}])))
     critical = report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0002', 'Severity': 'CRITICAL', 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}))
     refused('critical finding', 'findings without a written exception: CVE-0000-0002', docs=critical)
+    for severity in ('HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'):  # no severity is let through any more
+        refused(severity, 'findings without a written exception: CVE-0000-0001', docs=report(lambda r: r['Results'][0]['Vulnerabilities'].append({'VulnerabilityID': 'CVE-0000-0001', 'Severity': severity})))
     # a waiver is scoped, approved and time-limited; anything else blocks the release.
     stamp = lambda days: (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
     waiver = {'id': 'CVE-0000-0002', 'package': 'fixture', 'installedVersion': '1.0', 'location': 'usr/lib/fixture', 'approver': 'SYNTHETIC FIXTURE',
@@ -583,7 +586,7 @@ def evidence_tests(rel, good):
     print('PASS: K-13 build binding: obsolete v1 evidence, Dockerfile hash and name, source tree, target/platform, build arguments, '
           'build contexts, provenance (args, contexts, locals, Dockerfile, revision, resolved base digests; SLSA v0.2 and v1), '
           'index/manifest/image ID distinct and linked, tag never approved, scan of exactly this image, stale scan, '
-          'CRITICAL only with written exception, logs of another build, altered metadata/manifest/report')
+          'findings of any severity only with written exception in extended evidence, logs of another build, altered metadata/manifest/report')
 
     # The recording tool (scripts/acceptance-evidence.py) produces documents the gate accepts, and a
     # failed command is recorded as FAIL, never as PASS. It takes the Dockerfile hash from the commit.
@@ -738,18 +741,17 @@ def evidence_tests(rel, good):
 
     full = Path(tempfile.mkdtemp(dir=work, prefix='full-'))
     AF['write'](full, base_docs, seed)
-    common = (good, '--pubkey', owner_key, '--evidence', full, '--evidence-pubkey', acceptance)
+    # Signed lab evidence is extended validation. The rules of source, Dockerfile and commit are common to both scopes.
+    common = (good, '--pubkey', owner_key, '--evidence', full, '--evidence-pubkey', acceptance, '--scope', 'extended')
     code, out = cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', commit)
-    assert code == 0 and 'RELEASE GATE: PASS' in out and 'Dockerfile sha256 ' + dockerfile_sha in out \
-        and 'approved server image: ' + base_docs[S][0]['image']['ref'] in out and 'tags are not approved' in out, out
-    print('PASS: complete synthetic release passes the CLI only with every check satisfied and names the approved manifest digest '
-          '(fixture key, never release evidence)')
+    assert code == 0 and 'EXTENDED VALIDATION: the signed lab evidence is complete' in out and 'NOT a release approval' in out and 'approved server image' not in out, out
+    print('PASS: complete synthetic lab evidence passes the CLI only with every check satisfied, and is no release approval (fixture key)')
     minimal = work / 'minimal'; minimal.mkdir()
     for name in ('windows-native.json', 'linux-native.json'):
         (minimal / name).write_text(json.dumps({'result': 'PASS', 'version': info['agentVersion']}))
-    code, out = cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile', '--evidence', minimal, '--evidence-pubkey', acceptance, '--git-commit', commit)
+    code, out = cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile', '--evidence', minimal, '--evidence-pubkey', acceptance, '--scope', 'extended', '--git-commit', commit)
     assert code == 1 and 'missing document or signature' in out and 'unknown platform' in out, out
-    expect_fail(cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile'), 'No acceptance evidence')
+    expect_fail(cli(good, '--pubkey', owner_key, '--dockerfile', repo / 'Dockerfile'), 'No release evidence')
     expect_fail(cli(*common, '--git-commit', commit), 'No --dockerfile')
     expect_fail(cli(*common, '--dockerfile', repo / 'Dockerfile', '--git-commit', 'abc'), 'full 40-hex commit')
     # Alternative Dockerfile (same bytes, other path) and a symlink cannot approve the image.
@@ -800,7 +802,7 @@ def immutable_tests(rel, good):
     owner, index = rel.keys['owner'], hashlib.sha256((good / 'RELEASE-INDEX.json').read_bytes()).hexdigest()
     version = json.loads((ROOT / 'package.json').read_text())['agentVersion']
     a, b, c = map(int, version.split('.'))
-    entry = lambda product, packages, sha: {'product': product, 'packages': packages, 'releaseIndexSha256': sha}
+    entry = lambda product, packages, sha: {'product': product, 'packages': packages, 'releaseIndexSha256': sha, 'commit': 'a' * 40}
 
     def result(*entries, raw=None):
         (repo / 'release/published-packages.json').write_text(raw if raw is not None else json.dumps({'schema': 'patchplan-home-published-packages-v1', 'releases': list(entries)}))
@@ -831,54 +833,176 @@ def immutable_tests(rel, good):
     print('PASS: a published package version is immutable across product versions; other content, older numbers, a repeated product and a rewritten or missing ledger are refused')
 
 
-def reuse_tests(rel, good):
-    repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c'*64 + '\n')
-    for name in ('scripts/risk-release.py', 'release/risk-policy.json', 'release/trust-roots.json'):
-        shutil.copy2(ROOT/name, repo/name)
-    git(repo,'add','-A');git(repo,'commit','-qm','fixture policy')
-    old, old_sha, old_tree = repo_state(repo)
-    (repo/'README.md').write_text('Synthetic documentation change\n')
-    git(repo,'add','-A');git(repo,'commit','-qm','documentation only')
-    new, new_sha, new_tree = repo_state(repo)
-    _, refs = G['check_dockerfile']((repo/'Dockerfile').read_text())
+def release_evidence_tests(rel, good):
+    """The automatic evidence through the real command line. Synthetic files, a throwaway key and a
+    disposable repository; the gate, the policy and the contract are the real ones."""
+    repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c' * 64 + '\n')
     owner = rel.keys['owner']
+    raw_key = V['parse_public_key'](owner)
+    roots = json.loads((repo / 'release/trust-roots.json').read_text())
+    roots['roots']['production'] = {'publicKey': owner, 'keyId': V['key_id'](raw_key), 'sha256': hashlib.sha256(raw_key).hexdigest()}
+    (repo / 'release/trust-roots.json').write_text(json.dumps(roots))
+    git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'fixture key')
+    commit = git(repo, 'rev-parse', 'HEAD')
+    _, refs = G['check_dockerfile']((repo / 'Dockerfile').read_text())
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def make(synthetic=False, at=now, c=commit):
+        return AF['release_evidence'](good, repo, c, refs, owner, at, synthetic=synthetic)
+
+    def cli(doc, files, extra=None, args=(), c=commit):
+        d = AF['write_release_evidence'](Path(tempfile.mkdtemp(dir=rel.work, prefix='rel-')), doc, files)
+        if extra:
+            extra(d)
+        r = subprocess.run([sys.executable, '-I', str(repo / 'scripts/release-gate.py'), str(good), '--pubkey', owner, '--dockerfile', str(repo / 'Dockerfile'), '--evidence', str(d), '--git-commit', c, *args],
+                           capture_output=True, text=True, cwd=repo)
+        assert not r.stderr, r.stderr
+        return r.returncode, r.stdout
+    base = make()
+    code, out = cli(*base)
+    assert code == 0 and 'RELEASE GATE: PASS' in out and 'Dockerfile sha256 ' + base[0]['release']['dockerfileSha256'] in out \
+        and 'approved server image: ' + base[0]['image']['ref'] in out and 'tags are not approved' in out, out
+    count = 0
+
+    def refused(needle, doc=None, file=None, change=None, **kw):
+        """Change the manifest, or one file together with its hash, or something in the directory."""
+        nonlocal count
+        d, files = copy.deepcopy(base)
+        if file:
+            content = json.loads(files[file]); change(content); files[file] = canon(content); d['files'][file] = hashlib.sha256(files[file]).hexdigest()
+            if file == d['scan']['report']['file']:
+                d['scan']['report']['sha256'] = d['files'][file]
+        if doc:
+            doc(d)
+        code, out = cli(d, files, **kw)
+        assert code == 1 and needle in out and 'RELEASE GATE: FAIL (NOT RELEASE-APPROVED)' in out, (needle, out)
+        count += 1
+    CI, AGENT, SCAN, DB = 'ci/ci-results.json', 'candidate/agent-container.json', 'scan/server-image.trivy.json', 'scan/database.json'
+
+    # Synthetic, unfinished, unknown or incomplete manifests.
+    refused('synthetic test fixture evidence', lambda d: d.update(synthetic=True))
+    refused('not a ready Home release', lambda d: d.update(state='BLOCKED'))
+    refused('not a ready Home release', lambda d: d.update(edition='rc'))
+    refused('unknown schema', lambda d: d.update(schema='patchplan-home-acceptance-evidence-v3'))
+    refused('unknown schema', lambda d: d.update(waiver='please'))
+    refused('unknown schema', lambda d: d.pop('plan'))
+    refused('not made by the release workflow', lambda d: d['workflow'].update(path='.github/workflows/ci.yml'))
+    refused('not made by the release workflow', lambda d: d['workflow'].update(ref='refs/heads/feature'))
+    # Files: exactly the named ones, with their bytes.
+    refused('other files than the manifest names', extra=lambda d: (d / 'ci/note.txt').write_text('x'))
+    refused('other files than the manifest names', extra=lambda d: (d / 'scan/version.log').symlink_to('/etc/hostname'))
+    refused('other files than the manifest names', extra=lambda d: (d / DB).unlink())
+    refused('missing or altered file', extra=lambda d: (d / CI).write_text('{}'))
+    refused('missing or altered file', extra=lambda d: ((d / DB).rename(d.parent / 'db'), (d / DB).symlink_to(d.parent / 'db')))
+    refused('no release-evidence.json', extra=lambda d: (d / 'release-evidence.json').unlink())
+    # Identity of the release.
+    for key, value in (('gitCommit', 'b' * 40), ('serverVersion', '3.2.3'), ('releaseIndexSha256', '0' * 64), ('sourceTree', '1' * 40), ('dockerfileSha256', '2' * 64), ('packages', {})):
+        refused('is for another release, commit', lambda d: d['release'].update({key: value}))
+    # CI: every mandatory test, this commit, main, github-hosted, the contract of this commit.
+    first = next(iter(json.loads(base[1][CI])['tests']))
+    ci = lambda needle, change: refused(needle, file=CI, change=change)
+    ci('mandatory tests without a result: ' + first, lambda c: c['tests'].pop(first))
+    ci('is not PASS', lambda c: c['tests'][first].update(result='FAIL'))
+    ci('is not PASS', lambda c: c['tests'][first].update(result='SKIPPED'))
+    ci('tests that the contract does not name', lambda c: c['tests'].update(invented=c['tests'][first]))
+    ci('ran in another job', lambda c: c['tests'][first].update(job='windows'))
+    ci('no log or an impossible time', lambda c: c['tests'][first].update(logSha256=None))
+    ci('no log or an impossible time', lambda c: c['tests'][first].update(finishedAt='2020-01-01T00:00:00Z'))
+    ci('results, at least 139 are required', lambda c: c['tests']['node.suite'].update(passed=138))
+    ci('results, at least 139 are required', lambda c: c['tests']['node.suite'].update(passed=None))
+    ci('0 results, at least 2 are required', lambda c: c['tests']['ps51.windows-upgrade-recovery'].update(passed=0))
+    ci('ps7.home-guard: None results', lambda c: c['tests']['ps7.home-guard'].update(passed=None))
+    ci('jobs differ from the contract', lambda c: c['jobs'].pop('agent-arm64-1'))
+    ci('did not run on Linux ARM64 of GitHub', lambda c: c['jobs']['agent-arm64-1'].update(system='Linux X64'))
+    ci('did not run on Windows X64 of GitHub', lambda c: c['jobs']['windows'].update(environment='self-hosted'))
+    ci('another commit', lambda c: c.update(commit='b' * 40))
+    ci('another ref', lambda c: c.update(ref='refs/heads/feature'))
+    ci('another repository', lambda c: c.update(repository='another/fork'))
+    ci('not started by a push', lambda c: c.update(event='pull_request'))
+    ci('another CI run', lambda c: c.update(attempt=2))
+    ci('used another contract', lambda c: c.update(contractSha256='0' * 64))
+    ci('no equal builds on two machines', lambda c: c['reproducedFiles'].popitem())
+    ci('integration image: findings', lambda c: c['scans']['integration']['severities'].update(LOW=1))
+    ci('server image: findings', lambda c: c['scans']['server'].update(accepted=False))
+    ci('unplanned differences', lambda c: c['scans']['integration']['comparison'].update(accepted=False))
+    ci('cannot be identified for a later scan', lambda c: c['scans']['integration'].pop('archive'))
+    ci('cannot be identified for a later scan', lambda c: c['scans']['integration']['files'].pop('apk.txt'))
+    ci('is older than seven days', lambda c: c['scans']['server'].update(scannedAt='2026-01-01T00:00:00Z'))
+    # Risk and policy are calculated again; what the evidence says about them must agree.
+    refused('risk plan is not the one calculated from Git', lambda d: d['plan'].update(groups=[]))
+    refused('risk plan is not the one calculated from Git', lambda d: d.update(plan={}))
+    refused('made with another release policy', lambda d: d['policy'].update(protectedSha256='0' * 64))
+    refused('made with another release policy', lambda d: d['policy'].pop('revision'))
+    refused('the release policy cannot be read', lambda d: d['policy'].update(revision='0' * 40))
+    # The agent with the signed packages of the candidate.
+    agent = lambda needle, change: refused(needle, file=AGENT, change=change)
+    agent('incomplete or not PASS', lambda a: a['cases'].pop())
+    agent('incomplete or not PASS', lambda a: a['cases'][0].update(result='PARTIAL'))
+    agent('incomplete or not PASS', lambda a: a['cases'].append(a['cases'][0]))
+    agent('other packages, another key', lambda a: a.update(packagesSha256='0' * 64))
+    agent('other packages, another key', lambda a: a.update(keyId='0' * 16))
+    agent('other packages, another key', lambda a: a.update(server='source'))
+    # The CVE rule: every severity, and no exception however it is written.
+    for severity in ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'):
+        refused('findings without a written exception: CVE-0000-0001', file=SCAN, change=lambda r: r['Results'][0]['Vulnerabilities'].append(
+            {'VulnerabilityID': 'CVE-0000-0001', 'Severity': severity, 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}))
+    z = lambda days: (now + datetime.timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def waived(d):
+        d['scan']['exceptions'] = [dict(id='CVE-0000-0001', package='fixture', installedVersion='1.0', location='usr/lib/fixture', imageDigest=d['image']['manifestDigest'], scanReportSha256=d['scan']['report']['sha256'],
+                                        reason='A valid waiver in every other respect', approver='SYNTHETIC', approvedAt=z(-1), expiresAt=z(10))]
+    refused('an automatic release has no scan exceptions', waived, file=SCAN, change=lambda r: r['Results'][0]['Vulnerabilities'].append(
+        {'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'LOW', 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}))
+    refused('covers another image', file=SCAN, change=lambda r: r['Metadata'].update(ImageID='sha256:' + '7' * 64))
+    refused('database was not current', file=DB, change=lambda d: d['database'].update(UpdatedAt=z(-3), NextUpdate=z(-2)))
+    refused('database was not current', file=DB, change=lambda d: d['database'].update(DownloadedAt=z(-0.5)))
+    refused('bill of materials is not that of the image', file='scan/server-image.cdx.json', change=lambda b: b['metadata'].clear())
+    refused('metadata', lambda d: d['build']['metadata'].update(sha256='0' * 64))
+    code, out = cli(*make(at=now - datetime.timedelta(days=8)))
+    assert code == 1 and 'is older than seven days' in out, out
+    # Another commit with the evidence of this one, and a checkout that is not clean.
+    (repo / 'README.md').write_text('SYNTHETIC later commit\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'later')
+    later = git(repo, 'rev-parse', 'HEAD')
+    code, out = cli(*base, c=later)
+    assert code == 1 and 'is for another release, commit' in out and 'CI results: another commit' in out, out
+    code, out = cli(*make(c=later), c=later)
+    assert code == 0, out
+    (repo / 'release/ci-contract.json').write_text('{}')
+    code, out = cli(*base, c=later)
+    assert code == 1 and 'uncommitted changes' in out, out
+    git(repo, 'checkout', '-q', '--', '.')
+    print(f'PASS: automatic release evidence through the real gate: 2 complete sets accepted, {count + 3} incomplete, altered, foreign, stale or synthetic ones refused')
+
+    # The signed lab evidence of earlier releases is extended validation. It never approves a release,
+    # and one scope is never accepted in the place of another.
     seed = os.urandom(32)
+    commit2, dockerfile_sha, tree = repo_state(repo)
+    docs = AF['documents'](good, commit2, refs, synthetic=False, dockerfile_sha256=dockerfile_sha, source_tree=tree, pubkey=owner)
+    lab = rel.work / 'lab-evidence'
+    AF['write'](lab, docs, seed)
+
+    def scoped(directory, *args):
+        r = subprocess.run([sys.executable, '-I', str(repo / 'scripts/release-gate.py'), str(good), '--pubkey', owner, '--dockerfile', str(repo / 'Dockerfile'), '--evidence', str(directory),
+                            '--git-commit', commit2, *args], capture_output=True, text=True, cwd=repo)
+        return r.returncode, r.stdout
     pub = RF['public_b64'](seed)
-    prior = AF['documents'](good, old, refs, synthetic=False, dockerfile_sha256=old_sha, source_tree=old_tree, pubkey=owner)
-    fresh = AF['documents'](good, new, refs, synthetic=False, dockerfile_sha256=new_sha, source_tree=new_tree, pubkey=owner)
-    mixed = copy.deepcopy(prior)
-    mixed['server-image'] = fresh['server-image']
-    evidence = rel.work/'mixed'
-    AF['write'](evidence,mixed,seed)
-    def cli(commit=new):
-        return subprocess.run([sys.executable,'-I',str(repo/'scripts/release-gate.py'),str(good),'--pubkey',owner,
-            '--dockerfile',str(repo/'Dockerfile'),'--evidence',str(evidence),'--evidence-pubkey',pub,'--git-commit',commit],
-            capture_output=True,text=True,cwd=repo)
-    r=cli()
-    assert r.returncode==0,r.stdout+r.stderr
-    # Substitution of an old signed document must preserve the tested package hashes.
-    bad=copy.deepcopy(mixed);bad['debian-12'][0]['artifacts'][0]['sha256']='0'*64
-    AF['write'](evidence,bad,seed)
-    assert 'artifact hash does not match' in cli().stdout
-    bad=copy.deepcopy(mixed);bad['debian-12'][0]['synthetic']=True
-    AF['write'](evidence,bad,seed)
-    assert 'synthetic test fixture' in cli().stdout
-    bad=copy.deepcopy(mixed);bad['debian-12'][0]['startedAt']='2020-01-01T00:00:00Z'
-    AF['write'](evidence,bad,seed)
-    assert 'prior evidence requires fresh' in cli().stdout
-    AF['write'](evidence,prior,seed)
-    assert 'Evidence server-image: evidence is for another release' in cli().stdout
-    # Reused observations keep the binding to the release that was tested.
-    bad=copy.deepcopy(mixed);doc,logs,_=bad['debian-12'];t=doc['tests'][0]
-    logs[t['log']]=logs[t['log']].replace(doc['release']['candidateManifestDigest'].encode(),b'sha256:'+b'7'*64);t['logSha256']=hashlib.sha256(logs[t['log']]).hexdigest()
-    AF['write'](evidence,bad,seed)
-    assert 'names other packages' in cli().stdout
-    AF['write'](evidence,mixed,seed)
-    # A change in the security boundary cannot use the old platform reports.
-    (repo/'server.mjs').write_text('// synthetic changed boundary\n')
-    git(repo,'add','-A');git(repo,'commit','-qm','unknown source change')
-    assert 'prior evidence requires fresh' in cli(git(repo,'rev-parse','HEAD')).stdout
-    print('PASS: full gate with signed ancestor evidence, package mismatches, synthetic/stale evidence, server and unknown-change refusal')
+    code, out = scoped(lab, '--scope', 'extended', '--evidence-pubkey', pub)
+    assert code == 0 and 'EXTENDED VALIDATION' in out and 'NOT a release approval' in out and 'RELEASE GATE: PASS' not in out, out
+    code, out = scoped(lab)
+    assert code == 1 and 'no release-evidence.json' in out, out
+    code, out = scoped(lab, '--evidence-pubkey', pub)
+    assert code == 1 and 'does not use signed lab evidence' in out, out
+    doc, files = make(c=commit2)
+    automatic = AF['write_release_evidence'](rel.work / 'automatic', doc, files)
+    code, out = scoped(automatic, '--scope', 'extended', '--evidence-pubkey', pub)
+    assert code == 1 and 'RELEASE GATE: PASS' not in out, out
+    # The approval of another edition or an older release has no place here: evidence may only be of this commit.
+    AF['write'](lab, AF['documents'](good, commit, refs, synthetic=False, dockerfile_sha256=dockerfile_sha, source_tree=tree, pubkey=owner), seed)
+    code, out = scoped(lab, '--scope', 'extended', '--evidence-pubkey', pub)
+    assert code == 1 and 'another release' in out, out
+    code, out = gate(good, '--pubkey', owner, '--scope', 'signing', '--evidence', automatic)
+    assert 'NOT a release approval' in out and 'RELEASE GATE: PASS' not in out, out
+    print('PASS: signing and extended scope never approve a release, and neither kind of evidence is accepted for the other')
 
 
 def main():
@@ -890,7 +1014,7 @@ def main():
         dockerfile_tests()
         evidence_tests(rel, good)
         immutable_tests(rel, good)
-        reuse_tests(rel, good)
+        release_evidence_tests(rel, good)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

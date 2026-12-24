@@ -187,11 +187,12 @@ class Linux(Lab):
     def hold(self): return self.sh(f'{MAINT} hold-status', ok=False).stdout
     def maint(self, *words, ok=True, **k): return self.sh(MAINT + ' ' + ' '.join(shlex.quote(w) for w in words), ok=ok, **k)
     def uninstall(self):
-        """Local removal of an idle agent. A cycle that happens to run is refused by design; wait for it."""
+        """Local removal of an idle agent. A cycle that happens to run is refused by design, and so is a job
+        whose executor was started less than 90 seconds ago; wait for them."""
         for _ in range(60):
             r = self.maint('--confirm', 'REMOVE', 'uninstall', ok=False)
             if r.returncode == 0: return r.stdout
-            if 'is busy' not in r.stdout + r.stderr: break
+            if not re.search('is busy|executor starting', r.stdout + r.stderr): break
             time.sleep(10)
         raise SystemExit('Removal failed: ' + (r.stdout + r.stderr)[-600:])
 

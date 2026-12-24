@@ -4,7 +4,9 @@ Builds Guard, the Linux agent (amd64, arm64) and the Windows helper twice in fre
 directories with the Dockerfile's flags, packages both with build.py and compares every byte.
 Uses the local Go toolchain; when it is older than agents/go/go.mod requires, agents/go/alt.mod
 (same module, older go line) must exist and the deviation is reported.
+With --output FILE it writes the hash of every file. CI compares the lists of two machines, amd64 and arm64.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -55,6 +57,9 @@ def digests(folder):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--output', type=Path)
+    output = ap.parse_args().output
     if not shutil.which('go'):
         raise SystemExit('BLOCKED: Go toolchain missing')
     work = Path(tempfile.mkdtemp(prefix='pph-repro-'))
@@ -66,6 +71,9 @@ def main():
         assert a.keys() == b.keys(), (sorted(set(a) ^ set(b)))
         different = [name for name in a if a[name] != b[name]]
         assert not different, 'Not reproducible: ' + ', '.join(different)
+        if output:
+            assert not deviated, 'the required Go version is needed for a comparison'
+            output.write_text(json.dumps(a, indent=1, sort_keys=True) + '\n')
         print(f'PASS: two clean builds identical ({len(a)} files) with {local}' + (' (alt.mod toolchain deviation)' if deviated else ''))
     finally:
         shutil.rmtree(work, ignore_errors=True)

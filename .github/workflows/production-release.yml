@@ -1,0 +1,269 @@
+# The one way to release Patchplan Home. Start it on main ("Run workflow"); everything else is found,
+# built, tested, checked and written here. Two approvals by the owner are the only stops:
+# production-signing before the key is used, production-publish before anything becomes public. Behind each
+# of them the approved release policy judges this commit first, with its own program.
+# States, recovery and the one-time setup: docs/PRODUCTION-RELEASE.md.
+name: production release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release. It must be the version in package.json; empty means that version
+        required: false
+        type: string
+permissions: {}
+concurrency:
+  group: patchplan-home-production
+  cancel-in-progress: false
+jobs:
+  plan:
+    # No secret, no environment and no write access: everything that can be refused early.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {contents: read, actions: read, attestations: read, packages: read}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - name: Version, reviewers, exact main and the complete green CI of this commit
+        run: |
+          set -euo pipefail
+          test -n "$VERSION" || VERSION=$(python3 -I -c 'import json; print(json.load(open("package.json"))["version"])')
+          python3 -I scripts/production-pipeline.py start "$VERSION"
+          python3 -I scripts/production-pipeline.py verify-ci "$RUNNER_TEMP/ci"
+      - name: Risk of the change since the last release
+        run: python3 -I scripts/risk-release.py plan --commit "$GITHUB_SHA" --summary | tee -a "$GITHUB_STEP_SUMMARY"
+  candidate:
+    needs: plan
+    environment: production-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions: {contents: read, actions: read, packages: write, attestations: write, id-token: write}
+    env:
+      PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
+      ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
+      LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
+      POLICY_REVISION: ${{ vars.PATCHPLAN_POLICY_REVISION }}
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Set runner-local Docker configuration path
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/patchplan-release-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0  # the ledger of published packages is checked with its history
+          persist-credentials: false
+      - name: The approved release policy judges this commit
+        # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
+        # program that compares comes from that approved commit, not from the one to be released.
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
+          git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
+          python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
+          echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version: '1.27.5', cache: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - name: Require pinned source, independent keys, verified CI and private registry
+        run: |
+          set -euo pipefail
+          python3 -I scripts/production-pipeline.py preflight
+          python3 -I scripts/production-pipeline.py private-candidate
+          umask 077
+          mkdir "$RUNNER_TEMP/patchplan-release"
+          python3 -I scripts/production-pipeline.py verify-ci "$RUNNER_TEMP/patchplan-release/ci"
+      - name: Build tested agent binaries and signer without any private key
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/patchplan-release"
+          mkdir "$DOCKER_CONFIG"
+          docker buildx create --driver docker-container --use
+          (cd tools/release-sign && go build -trimpath -o "$work/release-sign" .)
+          docker buildx build --platform linux/amd64 --load --target go-agent -t patchplan-release-go .
+          cid=$(docker create patchplan-release-go)
+          trap 'docker rm "$cid" >/dev/null' EXIT
+          docker cp "$cid":/out "$work/bin-home"
+      - name: Verify actual BuildKit named-context provenance before signing
+        run: bash scripts/check-buildkit-provenance.sh existing
+      - name: Install raw registry config verification tool
+        run: bash scripts/ci-apt-install.sh skopeo
+      - name: Sign release packages using the protected production key
+        env:
+          PRODUCTION_KEY: ${{ secrets.PATCHPLAN_PRODUCTION_RELEASE_KEY }}
+        run: bash scripts/production-sign.sh
+      - name: Build, push privately, smoke-test and scan the exact candidate
+        id: candidate
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          bash scripts/production-candidate.sh
+      - name: Keep safe digest diagnostics even when the candidate fails
+        if: ${{ always() && (steps.candidate.outcome == 'success' || steps.candidate.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-digest-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/patchplan-release/candidate-digest-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Attest the privately staged candidate digest
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ${{ steps.candidate.outputs.subject_name }}
+          subject-digest: ${{ steps.candidate.outputs.subject_digest }}
+          push-to-registry: false
+      - name: Attest the description of the candidate
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/patchplan-release/candidate-metadata/candidate.json
+      - name: Keep the non-secret description, build metadata and scan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ github.run_attempt }}-NOT-RELEASE-APPROVED
+          path: ${{ runner.temp }}/patchplan-release/candidate-metadata/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove local private material and registry credentials
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/patchplan-release" "$RUNNER_TEMP/patchplan-release-docker"
+  accept:
+    # The exact candidate with its real signed packages, without the key and without an environment.
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions: {contents: read, actions: read, packages: read, attestations: write, id-token: write}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_ATTEMPT: ${{ needs.candidate.outputs.attempt }}
+    outputs:
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Set runner-local Docker configuration path
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/patchplan-release-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with: {go-version: '1.27.5', cache: false}
+      # The system's own Python 3.12 is used: root cannot start the one of setup-python.
+      - name: Install raw registry config verification tool
+        run: bash scripts/ci-apt-install.sh skopeo
+      - name: Test the candidate and write its evidence
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$DOCKER_CONFIG"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          bash scripts/production-accept.sh
+      - name: Attest the evidence
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/patchplan-accept/evidence/release-evidence.json
+      - name: Keep the evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/patchplan-accept/evidence/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Rehearse the publication with the real services; this job has no right to write there
+        env:
+          EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
+          REHEARSAL: 'true'
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/patchplan-release-publish"
+          bash scripts/production-publish.sh verify
+      - name: Keep the logs of the agent cases, also of a failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "candidate-agent-logs-${{ github.run_attempt }}", path: "${{ runner.temp }}/patchplan-accept/agent", if-no-files-found: warn}
+      - name: Remove registry credentials
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/patchplan-release-docker"
+  publish:
+    needs: accept
+    environment: production-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # GITHUB_TOKEN reads packages only. The public package is written by a separate account, whose token
+    # is a secret of this environment and is given to one step.
+    permissions: {contents: write, pull-requests: write, actions: read, packages: read, attestations: write, id-token: write}
+    env:
+      PRODUCTION_PUBKEY: ${{ vars.PATCHPLAN_PRODUCTION_RELEASE_PUBKEY }}
+      ACCEPTANCE_PUBKEY: ${{ vars.PATCHPLAN_ACCEPTANCE_PUBKEY }}
+      LAB_PUBKEY: ${{ vars.PATCHPLAN_LAB_RELEASE_PUBKEY }}
+      POLICY_REVISION: ${{ vars.PATCHPLAN_POLICY_REVISION }}
+      GH_TOKEN: ${{ github.token }}
+      EVIDENCE_ATTEMPT: ${{ needs.accept.outputs.attempt }}
+    steps:
+      - name: Set runner-local Docker configuration path
+        run: |
+          set -euo pipefail
+          printf 'DOCKER_CONFIG=%s/patchplan-release-publish-docker\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {ref: "${{ github.sha }}", fetch-depth: 0, persist-credentials: false}
+      - name: The approved release policy judges this commit
+        # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
+        # program that compares comes from that approved commit, not from the one to be released.
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
+          git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
+          python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
+          echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - name: Install digest-preserving registry copy tool
+        run: bash scripts/ci-apt-install.sh skopeo
+      - name: Verify the full release gate again, with new scans of both images
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          PUBLISHER_PRESENT: ${{ secrets.PATCHPLAN_PUBLISH_TOKEN != '' }}
+          PUBLISH_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/patchplan-release-publish" "$DOCKER_CONFIG"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset REGISTRY_TOKEN
+          bash scripts/production-publish.sh verify
+      - name: Reserve the version, then publish only the approved digest
+        env:
+          PUBLISH_TOKEN: ${{ secrets.PATCHPLAN_PUBLISH_TOKEN }}
+          PUBLISH_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}
+        run: bash scripts/production-publish.sh copy
+      - name: Release with the approved files, receipt and ledger pull request
+        run: bash scripts/production-publish.sh release
+      - name: Attest the receipt
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/patchplan-release-publish/release-receipt.json
+      - name: Keep the receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/patchplan-release-publish/release-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remove registry credentials
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/patchplan-release-publish-docker"

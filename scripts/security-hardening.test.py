@@ -35,7 +35,7 @@ print('PASS: cached tool paths cleared and residual npm or npx rejected')
 import json
 gate=pipeline['G']
 rule=json.loads((root/'release/acceptance-requirements.json').read_text())['serverImage']
-for name in ('production-pipeline.py','candidate-observations.py','production-candidate.sh','production-publish.sh','acceptance-evidence.py'):
+for name in ('production-pipeline.py','production-candidate.sh','production-accept.sh','production-publish.sh','scan-image.sh','acceptance-evidence.py'):
     text=(root/'scripts'/name).read_text()
     assert 'zlib' not in text and "'CRITICAL'" not in text and not __import__('re').search(r'CVE-\d{4}-\d{4,}',text), name
 text=(root/'scripts/production-pipeline.py').read_text()

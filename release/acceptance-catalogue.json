@@ -37,7 +37,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -62,7 +62,7 @@
     "guard",
     "interface",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -86,7 +86,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -110,7 +110,7 @@
     "agent-linux",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -129,7 +129,7 @@
     "agent-linux",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -148,7 +148,7 @@
     "agent-linux",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -168,7 +168,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -192,7 +192,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -217,7 +217,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -241,7 +241,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -265,7 +265,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -289,7 +289,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -313,7 +313,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -338,7 +338,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -362,7 +362,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -387,7 +387,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -411,7 +411,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -435,7 +435,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -459,7 +459,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -483,7 +483,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -507,7 +507,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -531,7 +531,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -555,7 +555,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "linux": {
@@ -579,7 +579,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "windows": {
@@ -598,7 +598,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "windows": {
@@ -617,7 +617,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "windows": {
@@ -670,7 +670,7 @@
     "agent-windows",
     "guard",
     "packages-and-signing",
-    "server-agent-protocol"
+    "server-boundary"
    ],
    "automation": {
     "windows": {
@@ -687,13 +687,13 @@
    "procedure": "Build the candidate in the protected workflow.",
    "criterion": "Commit, Dockerfile, base images, signed packages and image digest are bound by BuildKit provenance.",
    "components": [
-    "delivery-chain",
-    "server-image"
+    "server-image",
+    "verification"
    ],
    "automation": {
     "server": {
      "coverage": "full",
-     "implementation": ".github/workflows/production-candidate.yml"
+     "implementation": ".github/workflows/production-release.yml"
     }
    }
   },
@@ -702,15 +702,15 @@
    "requirement": "R-SUPPLY",
    "class": 7,
    "procedure": "Scan the exact candidate digest.",
-   "criterion": "No unresolved CRITICAL finding under the one CVE rule (scripts/release-gate.py scan_decision).",
+   "criterion": "No finding of any severity under the one CVE rule (scripts/release-gate.py scan_decision).",
    "components": [
-    "delivery-chain",
-    "server-image"
+    "server-image",
+    "verification"
    ],
    "automation": {
     "server": {
      "coverage": "full",
-     "implementation": ".github/workflows/production-candidate.yml"
+     "implementation": ".github/workflows/production-release.yml"
     }
    }
   },
@@ -728,9 +728,8 @@
    ],
    "automation": {
     "server": {
-     "coverage": "partial",
-     "implementation": "scripts/reproducible-build.test.py",
-     "missing": "the second machine"
+     "coverage": "full",
+     "implementation": "scripts/reproducible-build.test.py"
     }
    }
   },
@@ -741,8 +740,7 @@
    "procedure": "Linux job of the ci workflow for this commit, with verified attestation.",
    "criterion": "Every step passes.",
    "components": [
-    "delivery-chain",
-    "regression-tests"
+    "verification"
    ],
    "automation": {
     "server": {
@@ -759,7 +757,7 @@
    "criterion": "Every step passes.",
    "components": [
     "agent-windows",
-    "delivery-chain"
+    "verification"
    ],
    "automation": {
     "server": {
@@ -775,7 +773,7 @@
    "procedure": "Sign in, enroll and run a job through the reverse proxy the owner uses (README).",
    "criterion": "Everything works; the real client address reaches the login limit; an agent refuses an invalid certificate.",
    "components": [
-    "server-agent-protocol",
+    "server-boundary",
     "server-deployment",
     "server-process"
    ],
@@ -794,7 +792,7 @@
    "procedure": "From another machine: use the published port directly, also with a forged X-Forwarded-Proto header; capture the traffic.",
    "criterion": "Blocked by the documented firewall rule or refused with 403; no password or token in clear text.",
    "components": [
-    "server-agent-protocol",
+    "server-boundary",
     "server-deployment",
     "server-process"
    ],
@@ -813,7 +811,7 @@
    "procedure": "Take a snapshot during a job and restore it with both token modes.",
    "criterion": "The job becomes unknown, revoked tokens stay revoked, the live database is never replaced in place.",
    "components": [
-    "server-agent-protocol",
+    "server-boundary",
     "server-deployment",
     "server-process"
    ],
@@ -832,7 +830,7 @@
    "procedure": "Start a controlled newer lab server on the data of this release, cut the power during the migration, go back to this release.",
    "criterion": "Data kept, verified copy written first, no half migration, the older server refuses the newer database unchanged and starts again from the copy; a database from before 3.3.0 is refused unchanged.",
    "components": [
-    "server-agent-protocol",
+    "server-boundary",
     "server-deployment",
     "server-process"
    ],

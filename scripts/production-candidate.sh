@@ -7,7 +7,7 @@ python3 -I scripts/production-pipeline.py preflight
 python3 -I scripts/production-pipeline.py private-candidate
 work=${RUNNER_TEMP:?}/patchplan-release
 evidence="$work/candidate-metadata"
-mkdir -p "$evidence/build" "$evidence/scan"
+mkdir -p "$evidence/build"
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 tag="$candidate:commit-$GITHUB_SHA-run-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT"
@@ -36,32 +36,19 @@ ref=$(python3 -I scripts/production-pipeline.py candidate-manifest "$evidence")
 docker pull --platform linux/amd64 "$ref"
 python3 -I scripts/production-pipeline.py verify-candidate-config "$evidence"
 bash scripts/image-runtime-smoke.sh "$ref" prebuilt
-# Export the isolated scanner stage, never execute a binary taken from the candidate on the runner.
-docker buildx build --platform linux/amd64 --target scanner-export --output "type=local,dest=$work/scanner" .
-test -f "$work/scanner/trivy" && test ! -L "$work/scanner/trivy"
-mv "$work/scanner/trivy" "$work/trivy"
-expected=$(sha256sum "$work/trivy" | cut -d' ' -f1)
+bash scripts/scan-image.sh remote "$ref" "$evidence/scan"
+# The scanner inside the image is the reviewed one that has just been used.
 actual=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --entrypoint sha256sum "$ref" /usr/local/bin/trivy | cut -d' ' -f1)
-test "$actual" = "$expected"
-"$work/trivy" --version > "$evidence/scan/version.txt"
-printf "Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, SHA256 %s\n" "$expected" >> "$evidence/scan/version.txt"
-"$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
-  --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/server-image.trivy.raw.json" "$ref"
-# Software bill of materials of the same digest, from the same reviewed scanner and database.
-"$work/trivy" image --cache-dir "$work/trivy-cache" --image-src remote --platform linux/amd64 \
-  --skip-db-update --format cyclonedx --output "$evidence/scan/server-image.cdx.json" "$ref"
-python3 -I scripts/production-pipeline.py export-scan "$work/server-image.trivy.raw.json" "$evidence/scan/server-image.trivy.json"
-python3 -I scripts/production-pipeline.py scan-diagnostics "$evidence"
+grep -q "SHA256 $actual\$" "$evidence/scan/version.txt"
 # Recheck the index actually delivered by the exact pulled image.
 actual_index=$(docker run --rm --network none --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --entrypoint sha256sum "$ref" /app/home-packages/RELEASE-INDEX.json | cut -d' ' -f1)
 test "$actual_index" = "$index_sha"
-python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha"
-python3 -I scripts/candidate-observations.py emit "$evidence" "$work/ci" "$work/observations" "$started" "$GITHUB_RUN_ID" "$CI_RUN_ID"
-# Metadata contains only build information and a dependency scan. Never upload
-# signed release-input/, keys, Docker credentials or native test evidence here.
-python3 - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"
+python3 -I scripts/production-pipeline.py inspect-candidate "$evidence" "$started" "$index_sha" "${POLICY_REVISION:?}"
+# candidate.json names every exported file with its hash. The workflow attests it and the image.
+# Never export signed packages, keys, Docker credentials or the raw image configuration.
+python3 -I - "$evidence/candidate.json" <<'PY' >> "$GITHUB_OUTPUT"
 import json,sys
 d=json.load(open(sys.argv[1]))
 print('subject_name='+d['ref'])

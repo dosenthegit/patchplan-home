@@ -1,13 +1,16 @@
 """Patchplan Home release gate. Exit 0 only if a package set may be released.
 
+  Release (called by scripts/production-pipeline.py approve, which also verifies GitHub and the registry live):
+    python3 -I scripts/release-gate.py <packages-dir> --pubkey <release-key> --dockerfile Dockerfile \\
+        --evidence <evidence-dir> --git-commit <40-hex commit>
+
   Signing check (staging images, inside docker build; never a release approval):
     python3 -I scripts/release-gate.py <packages-dir> --pubkey <release-key> --scope signing
 
-  Full release acceptance:
-    python3 -I scripts/release-gate.py <packages-dir> --pubkey <release-key> --dockerfile Dockerfile \\
-        --evidence <evidence-dir> --evidence-pubkey <acceptance-key> --git-commit <40-hex commit>
+  Extended validation (optional lab results on real machines; never a release approval):
+    ... --scope extended --evidence <evidence-dir> --evidence-pubkey <acceptance-key>
 
-Checks (release scope runs all of them; signing scope runs 1-3):
+Checks (release scope runs 1-7; signing scope runs 1-3; extended scope has its own evidence in 5):
   1. Release set (K-06): RELEASE-STATUS is SIGNED; RELEASE-INDEX.json is canonical, signed by the
      pinned release key and lists exactly the complete artifact set of
      packaging/release-contents.json (no duplicates, no case collisions, no other files);
@@ -19,18 +22,17 @@ Checks (release scope runs all of them; signing scope runs 1-3):
   3. Launchers embed the pinned release key.
   4. Dockerfile: only the syntax this repository uses; every external image is pinned by a full
      sha256 digest and every stage reference names an earlier stage. Anything else is refused.
-  5. Acceptance evidence (K-01, K-13): one signed document per required platform of
-     release/acceptance-requirements.json, see verify_evidence() and docs/RELEASE-ACCEPTANCE.md.
-     Schema v2 binds the server image to the chain commit -> Dockerfile -> build configuration
-     -> image -> CVE scan: --dockerfile must be the repository's Dockerfile with exactly the bytes
-     of --git-commit, every document carries its SHA-256, and the server-image document carries
-     the build metadata, the OCI manifest (and index), the image ID and the scan report, all
-     cross-checked here (verify_server_image()). Obsolete v1 evidence is refused by name.
+  5. Release evidence (verify_release_evidence()): one manifest that the release workflow made and
+     GitHub attested. Every mandatory test of release/ci-contract.json with its number of cases,
+     the risk plan calculated again, the server image bound commit -> Dockerfile -> build ->
+     image -> scan (verify_server_image()), the signed packages with a real agent, and no finding
+     of any severity in either image. No exception is possible.
   6. The gate runs from a clean checkout of exactly --git-commit.
   7. Published packages are immutable: release/published-packages.json, including every earlier
      version of that file, has no other content for this package version and no higher one.
 
 It never signs anything and never needs a private key. Synthetic test evidence is always refused.
+A file alone never proves an attestation: only the live verification in production-pipeline.py does.
 """
 import argparse
 import datetime
@@ -295,13 +297,6 @@ def verify_evidence(directory, evidence_public, release_public, V, expected, ent
                    'guardVersion': expected['guardVersion'], 'apiVersion': expected['apiVersion'],
                    'gitCommit': expected['gitCommit'], 'releaseIndexSha256': index_sha,
                    'dockerfileSha256': expected['dockerfileSha256'], 'candidateManifestDigest': candidate}
-        if isinstance(rel, dict) and rel.get('gitCommit') != expected['gitCommit'] and platform['family'] != 'server':
-            try:
-                policy = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))
-                binding = policy['reused_release'](doc, platform, expected, index_sha, now)
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-                # Leave current binding in place. The normal mismatch check fails closed.
-                check(False, where + ': prior evidence requires fresh acceptance or verified unchanged scope')
         check(isinstance(rel, dict) and rel == binding, where + ': evidence is for another release, commit, Dockerfile or release index')
         src = doc['source']
         ok_src = isinstance(src, dict) and set(src) == {'kind', 'id', 'url', 'operator', 'attestation'} and src['kind'] in req['sourceKinds'] \
@@ -698,7 +693,7 @@ def verify_scan_exceptions(exceptions, policy, check, now, basis):
     return listed if ok else None
 
 
-UNRESOLVED = 'unresolved CRITICAL findings without a written exception: '
+UNRESOLVED = 'unresolved findings without a written exception: '
 
 
 def finding_location(result, vulnerability):
@@ -895,6 +890,213 @@ def verify_server_image(doc, directory, where, expected, external_images, policy
     return [manifest_digest] + ([index_digest] if index_digest else [])
 
 
+# --- 5: evidence of the automatic release ----------------------------------------------------------
+RELEASE_EVIDENCE = 'patchplan-home-release-evidence-v1'
+SEVERITIES = ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN')
+MAX_SCAN_AGE = datetime.timedelta(days=7)
+
+
+def recent(value, now, check, where):
+    try:
+        age = now - _report_time(value)
+        return check(datetime.timedelta(minutes=-5) <= age <= MAX_SCAN_AGE, where + ' is older than seven days or future-dated; run CI again for this commit')
+    except (ValueError, TypeError):
+        return check(False, where + ' has no valid time')
+
+
+COUNTS = ('tap', 'go', 'unittest', 'marks', 'case', 'exit')
+UNFINISHED = re.compile(r'^\W*(SKIP|SKIPPED|BLOCKED|NOT RUN|TODO|PARTIAL)\b', re.M)
+
+
+def count_results(kind, text):
+    """How many checks a test log proves: (passed, reason to refuse or None). An exit status of zero says
+    only that a program ended. Only "exit" is judged by it, for the tools whose own contract that is."""
+    if kind == 'exit':
+        return None, None
+    text = text.replace('\r\n', '\n')
+    halted = UNFINISHED.search(text)
+    if halted:
+        return 0, 'a skipped or unfinished check: ' + halted[0].strip()[:40]
+    if kind == 'tap':
+        rows = re.findall(r'^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$', text, re.M)
+        n = {k: int(v) for k, v in rows}
+        if len(rows) != 6 or len(n) != 6:
+            return 0, 'no summary, or not exactly one'
+        if n['tests'] != n['pass'] or n['fail'] or n['cancelled'] or n['skipped'] or n['todo'] or re.search(r'^\s*not ok\b|^\s*ok\b.* # (SKIP|TODO)\b', text, re.M | re.I):
+            return n['pass'], 'not every test passed, or the summary contradicts itself: ' + ', '.join(f'{k} {v}' for k, v in n.items())
+        return n['pass'], None
+    if kind == 'go':
+        passed, begun = (len(re.findall(p, text, re.M)) for p in (r'^\s*--- PASS: ', r'^=== RUN '))
+        bad = re.search(r'^\s*--- (FAIL|SKIP): .*|^(FAIL|panic:)\b.*', text, re.M)
+        ended = re.search(r'^ok\s+\S+\s+[0-9.]+s', text, re.M)
+        return passed, bad[0].strip()[:80] if bad else None if ended and begun == passed else f'{begun} tests began, {passed} passed, ' + ('' if ended else 'no ') + 'package result'
+    if kind == 'unittest':
+        ran, verdicts = re.findall(r'^Ran (\d+) tests? in [0-9.]+s$', text, re.M), re.findall(r'^(OK|FAILED)\b(.*)$', text, re.M)
+        return int(ran[0]) if len(ran) == 1 else 0, None if len(ran) == 1 and verdicts == [('OK', '')] else 'no complete unittest result'
+    lines = text.rstrip().split('\n')
+    if kind == 'case':
+        return len(re.findall(r'^ok   \S', text, re.M)), None if re.fullmatch(r'CASE PASSED [a-z0-9-]+', lines[-1]) else 'the case did not reach its end'
+    if kind == 'marks':
+        bad = re.search(r'^FAIL(ED)?\b.*', text, re.M)
+        return len(re.findall(r'^PASS\b', text, re.M)), bad[0][:80] if bad else None
+    return 0, 'unknown way of counting'
+
+
+def enough(test, kind, minimum, text):
+    """(passed, problem) of one mandatory test."""
+    passed, problem = count_results(kind, text)
+    if not problem and kind != 'exit' and passed < minimum:
+        problem = f'{passed} results, at least {minimum} are required'
+    return passed, problem and f'{test}: {problem}'
+
+
+def check_contract(contract, check, where):
+    """Every test says how it proves that it ran, and how many results it must have."""
+    ok = isinstance(contract, dict) and contract.get('schema') == 'patchplan-home-ci-contract-v2' and bool(contract.get('jobs'))
+    for job in (contract['jobs'].values() if ok else ()):
+        for test, w in job['tests'].items():
+            exact = {'kind', 'groups', 'count', *(('reason',) if w.get('count') == 'exit' else ('minimum',))}
+            ok &= bool(check(set(w) == exact and w['count'] in COUNTS and (w['count'] == 'exit' and bool(w['reason']) or type(w.get('minimum')) is int and w['minimum'] > 0), where + test + ' has no rule for its results'))
+    return ok
+
+
+def check_ci(doc, contract, expected, check, now=None):
+    """The results of one complete CI run against release/ci-contract.json. Every test, no unknown one."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    where = 'CI results: '
+    fields = {'schema', 'repository', 'commit', 'run', 'attempt', 'event', 'ref', 'contractSha256', 'jobs', 'tests', 'reproducedFiles', 'scans', 'finishedAt'}
+    if not check(check_contract(contract, check, where) and isinstance(doc, dict) and set(doc) == fields
+                 and doc['schema'] == contract['resultSchema'] and isinstance(doc['jobs'], dict) and isinstance(doc['tests'], dict) and isinstance(doc['scans'], dict), where + 'unknown format'):
+        return
+    for k, v in expected.items():
+        check(doc[k] == v, where + 'another ' + k)
+    check(re.fullmatch(r'[1-9][0-9]{0,19}', str(doc['run'])) and type(doc['attempt']) is int and doc['attempt'] > 0, where + 'run and attempt required')
+    check(set(doc['jobs']) == set(contract['jobs']), where + 'jobs differ from the contract: ' + ', '.join(sorted(set(doc['jobs']) ^ set(contract['jobs']))))
+    for name, job in contract['jobs'].items():
+        found = doc['jobs'].get(name) or {}
+        check(found.get('system') == job['system'] and found.get('environment') == 'github-hosted', where + name + ' did not run on ' + job['system'] + ' of GitHub')
+    wanted = {t: dict(v, job=name) for name, job in contract['jobs'].items() for t, v in job['tests'].items()}
+    missing, unknown = sorted(set(wanted) - set(doc['tests'])), sorted(set(doc['tests']) - set(wanted))
+    check(not missing, where + 'mandatory tests without a result: ' + ', '.join(missing[:20]))
+    check(not unknown, where + 'tests that the contract does not name: ' + ', '.join(unknown[:20]))
+    for test in sorted(set(wanted) & set(doc['tests'])):
+        r, w = doc['tests'][test], wanted[test]
+        if not check(isinstance(r, dict) and set(r) == {'job', 'result', 'startedAt', 'finishedAt', 'seconds', 'passed', 'logSha256'}, where + test + ': invalid record'):
+            continue
+        check(r['result'] == 'PASS', where + test + ': ' + str(r['result']) + ' is not PASS')
+        check(r['job'] == w['job'], where + test + ' ran in another job')
+        check(r['passed'] is None if w['count'] == 'exit' else type(r['passed']) is int and r['passed'] >= w['minimum'], where + f"{test}: {r['passed']} results, at least {w.get('minimum')} are required")
+        try:
+            check(_parse_time(r['startedAt']) <= _parse_time(r['finishedAt']) <= now + datetime.timedelta(minutes=5) and HEX64.fullmatch(r['logSha256']), where + test + ': no log or an impossible time')
+        except (ValueError, TypeError):
+            check(False, where + test + ': no log or an impossible time')
+    check(isinstance(doc['reproducedFiles'], dict) and len(doc['reproducedFiles']) >= contract['reproducedFiles'] and all(HEX64.fullmatch(str(v)) for v in doc['reproducedFiles'].values()), where + 'no equal builds on two machines')
+    if check(set(doc['scans']) == {'integration', 'server'}, where + 'both image scans are required'):
+        for name, scan in doc['scans'].items():
+            check(scan.get('severities') == dict.fromkeys(SEVERITIES, 0) and scan.get('accepted') is True and SHA256_REF.fullmatch(str(scan.get('imageId'))) and scan.get('files'), where + name + ' image: findings or no accepted scan')
+            recent(scan.get('scannedAt'), now, check, where + 'scan of the ' + name + ' image')
+        exact = doc['scans']['integration']
+        check(HEX64.fullmatch(str(exact.get('archive'))) and {'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt'} <= set(exact.get('files') or {}), where + 'the integration image cannot be identified for a later scan')
+        compared = exact.get('comparison') or {}
+        check(compared.get('accepted') is True and HEX64.fullmatch(str(compared.get('sha256'))), where + 'the integration image has unplanned differences')
+
+
+def verify_release_evidence(directory, V, expected, entries, index_raw, external_images, check, now=None):
+    """The manifest release-evidence.json and every file that it names. Nothing else may be there."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    where = 'Release evidence'
+    contract = json.loads((ROOT / 'release/ci-contract.json').read_text())
+    policy = json.loads((ROOT / 'release/acceptance-requirements.json').read_text())['serverImage']
+    if not check(check_contract(contract, check, where + ': ') and contract.get('candidateCases'), 'release/ci-contract.json has an unknown format'):
+        return []
+    path = directory / 'release-evidence.json'
+    if not check(path.is_file() and not path.is_symlink(), where + ': no release-evidence.json'):
+        return []
+    try:
+        doc = strict_json(path.read_bytes())
+    except ValueError as exc:
+        check(False, where + ': ' + str(exc))
+        return []
+    fields = {'schema', 'state', 'synthetic', 'product', 'edition', 'release', 'workflow', 'ci', 'policy', 'plan', 'build', 'image', 'scan', 'files', 'startedAt', 'finishedAt'}
+    if not check(isinstance(doc, dict) and doc.get('schema') == RELEASE_EVIDENCE and set(doc) == fields, where + ': unknown schema, or missing or additional fields'):
+        return []
+    check(doc['synthetic'] is False, where + ': synthetic test fixture evidence can never be release acceptance')
+    check(doc['state'] == 'READY' and doc['product'] == 'patchplan-home' and doc['edition'] == 'home', where + ': not a ready Home release')
+    index_sha = hashlib.sha256(index_raw).hexdigest()
+    identity = {k: expected[k] for k in ('serverVersion', 'agentVersion', 'guardVersion', 'apiVersion', 'gitCommit', 'sourceTree', 'dockerfileSha256')}
+    check(doc['release'] == dict(identity, releaseIndexSha256=index_sha, packages={n: e['sha256'] for n, e in entries.items()}), where + ' is for another release, commit, Dockerfile or package set')
+    # Exactly the named files, each with its hash. Links, folders and strangers are refused.
+    present = {p.relative_to(directory).as_posix() for p in directory.rglob('*') if not p.is_dir() or p.is_symlink()} - {'release-evidence.json'}
+    files = doc['files'] if isinstance(doc['files'], dict) else {}
+    if not check(files and present == set(files), where + ': other files than the manifest names: ' + ', '.join(sorted(present ^ set(files))[:10])):
+        return []
+    raw = {}
+    for name, digest in files.items():
+        f = directory / name
+        if check(re.fullmatch(r'(ci|candidate|build|image|scan)/[A-Za-z0-9._-]+', name) and not f.is_symlink() and f.is_file() and hashlib.sha256(f.read_bytes()).hexdigest() == digest, where + ': missing or altered file ' + name):
+            raw[name] = f.read_bytes()
+    if set(raw) != set(files) or not check({'ci/ci-results.json', 'candidate/agent-container.json', 'scan/server-image.cdx.json', 'scan/database.json'} <= set(raw), where + ': incomplete'):
+        return []
+    flow = doc['workflow'] if isinstance(doc['workflow'], dict) else {}
+    check(set(flow) == {'repository', 'path', 'run', 'attempt', 'candidateAttempt', 'ref'} and flow['path'] == '.github/workflows/production-release.yml' and flow['ref'] == 'refs/heads/main'
+          and re.fullmatch(r'[1-9][0-9]{0,19}', str(flow['run'])) and all(type(flow[k]) is int and flow[k] > 0 for k in ('attempt', 'candidateAttempt')), where + ': not made by the release workflow on main')
+    # CI: the whole contract, for exactly this commit on main.
+    ci = _json(raw['ci/ci-results.json'], where, 'CI results', check)
+    if ci is not None:
+        check(ci.get('contractSha256') == hashlib.sha256((ROOT / 'release/ci-contract.json').read_bytes()).hexdigest(), where + ': CI used another contract')
+        check_ci(ci, contract, dict(repository=flow.get('repository'), commit=expected['gitCommit'], ref='refs/heads/main'), check, now)
+        check(ci.get('event') in ('push', 'workflow_dispatch', 'schedule'), where + ': CI was not started by a push, by hand or by its schedule')
+        check(doc['ci'] == {k: ci.get(k) for k in ('run', 'attempt')}, where + ': another CI run')
+    # Risk: calculated again from Git with the policy of this checkout.
+    risk = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))
+    try:
+        plan = risk['plan'](ROOT, expected['gitCommit'])
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        plan = None
+    check(plan is not None and doc['plan'] == plan, where + ': the risk plan is not the one calculated from Git')
+    try:
+        # Which policy is approved is decided outside this commit, by the protected environment.
+        check(set(doc['policy']) == {'revision', 'protectedSha256'} and doc['policy']['protectedSha256'] == risk['approved_policy'](ROOT, doc['policy']['revision'], expected['gitCommit']), where + ': made with another release policy')
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        check(False, where + ': the release policy cannot be read')
+    tests = [t for job in contract['jobs'].values() for t in job['tests'].values()]
+    for group in (plan or {}).get('groups', []):
+        check(any(group in t['groups'] for t in tests), where + ': no automatic test for group ' + group)
+    # The signed packages of the candidate with a real agent.
+    agent = _json(raw['candidate/agent-container.json'], where, 'candidate tests', check)
+    if agent is not None:
+        results = {c.get('id'): c.get('result') for c in agent.get('cases', []) if isinstance(c, dict)}
+        root = json.loads((ROOT / 'release/trust-roots.json').read_text())['roots']['production']
+        check(len(results) == len(agent.get('cases', [])) and results == dict.fromkeys(('container.' + c for c in contract['candidateCases']), 'PASS') and agent.get('kind') == 'container', where + ': the agent tests of the candidate are incomplete or not PASS')
+        check(agent.get('packagesSha256') == index_sha and agent.get('keyId') == root['keyId'] and isinstance(doc['image'], dict) and agent.get('server') == doc['image'].get('ref'), where + ': the agent tests used other packages, another key or another server image')
+    check(isinstance(doc['scan'], dict) and doc['scan'].get('exceptions') == [], where + ': an automatic release has no scan exceptions')
+    approved = []
+    try:
+        approved = verify_server_image(doc, directory, where, dict(expected, releaseIndexSha256=index_sha), external_images, policy, V, check, now)
+        for key in ('metadata',):
+            check(files.get(doc['build'][key]['file']) == doc['build'][key]['sha256'], where + ': build metadata is not part of the evidence')
+        check(files.get(doc['scan']['report']['file']) == doc['scan']['report']['sha256'], where + ': scan report is not part of the evidence')
+        report = _json(raw.get(doc['scan']['report']['file'], b'{}'), where, 'scan report', check) or {}
+        recent(report.get('CreatedAt'), now, check, where + ': scan of the server image')
+        bill = _json(raw['scan/server-image.cdx.json'], where, 'bill of materials', check) or {}
+        check(bill.get('bomFormat') == 'CycloneDX' and bill.get('components') and doc['image']['manifestDigest'] in json.dumps(bill.get('metadata')) and not bill.get('vulnerabilities'), where + ': the bill of materials is not that of the image')
+        check(check_database(raw['scan/database.json'], report.get('CreatedAt')), where + ': the vulnerability database was not current at the scan')
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        check(False, where + ': malformed server image record (' + type(exc).__name__ + ')')
+    return [(doc['image']['ref'], doc['image']['manifestDigest'], doc['image']['imageId'])] if approved else []
+
+
+def check_database(raw, scanned):
+    """The rule G03 of the integration scan: built, loaded by this scan, and not outdated."""
+    rules = runpy.run_path(str(ROOT / 'scripts/check-integration-scan.py'))
+    try:
+        doc = strict_json(raw)
+        rules['current_database'](doc['database'], rules['moment'](doc['startedAt']), _report_time(scanned))
+        return True
+    except (rules['Refused'], ValueError, KeyError, TypeError):
+        return False
+
+
 # --- Dockerfile from the commit (K-13) -----------------------------------------------------------
 def committed_dockerfile(path, commit, check):
     """Return (bytes the gate checks, sha256 of the committed Dockerfile or None, git tree of the commit or None)."""
@@ -923,8 +1125,8 @@ def read_ledger(raw):
     if not isinstance(doc, dict) or set(doc) != {'schema', 'releases'} or doc['schema'] != 'patchplan-home-published-packages-v1' or not isinstance(doc['releases'], list):
         raise ValueError(LEDGER + ' has an unknown format')
     for r in doc['releases']:
-        if not isinstance(r, dict) or set(r) != {'product', 'packages', 'releaseIndexSha256'} or not all(isinstance(v, str) for v in r.values()) \
-                or not all(re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', r[k]) for k in ('product', 'packages')) or not re.fullmatch(r'[a-f0-9]{64}', r['releaseIndexSha256']):
+        if not isinstance(r, dict) or set(r) != {'product', 'packages', 'releaseIndexSha256', 'commit'} or not all(isinstance(v, str) for v in r.values()) \
+                or not all(re.fullmatch(r'\d{1,5}\.\d{1,5}\.\d{1,5}', r[k]) for k in ('product', 'packages')) or not re.fullmatch(r'[a-f0-9]{64}', r['releaseIndexSha256']) or not COMMIT.fullmatch(r['commit']):
             raise ValueError(LEDGER + ' has an invalid entry')
     if len({r['product'] for r in doc['releases']}) != len(doc['releases']):
         raise ValueError(LEDGER + ' lists a product version twice')
@@ -979,7 +1181,7 @@ def main(argv):
     ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument('packages', type=Path)
     ap.add_argument('--pubkey', required=True)
-    ap.add_argument('--scope', choices=('release', 'signing'), default='release')
+    ap.add_argument('--scope', choices=('release', 'signing', 'extended'), default='release')
     ap.add_argument('--dockerfile', type=Path)
     ap.add_argument('--evidence', type=Path)
     ap.add_argument('--evidence-pubkey')
@@ -1022,19 +1224,25 @@ def main(argv):
             check(False, 'Published packages are immutable: ' + conflict)
         product = json.loads((ROOT / 'package.json').read_text())['version']
         check(product not in {r['product'] for r in published}, 'Product version ' + product + ' is already published')
-    approved = []
-    if check(args.evidence is not None and args.evidence_pubkey, 'No acceptance evidence (--evidence and --evidence-pubkey)'):
-        try:
-            evidence_public = V['parse_public_key'](args.evidence_pubkey)
-        except ValueError as exc:
-            check(False, 'Acceptance key: ' + str(exc))
-        else:
-            info = json.loads((ROOT / 'package.json').read_text())
-            expected = dict(serverVersion=info['version'], agentVersion=info['agentVersion'], guardVersion=info['components']['guard'],
-                            apiVersion=info['components']['api'], gitCommit=args.git_commit, dockerfileSha256=dockerfile_sha,
-                            sourceTree=tree, releasePubkey=args.pubkey.strip())
-            if version and check(dockerfile_sha is not None, 'No committed Dockerfile: the evidence cannot be bound to the build'):
-                approved = verify_evidence(args.evidence, evidence_public, public, V, expected, entries, index_raw, externals, check)
+    approved, extended = [], args.scope == 'extended'
+    info = json.loads((ROOT / 'package.json').read_text())
+    expected = dict(serverVersion=info['version'], agentVersion=info['agentVersion'], guardVersion=info['components']['guard'],
+                    apiVersion=info['components']['api'], gitCommit=args.git_commit, dockerfileSha256=dockerfile_sha,
+                    sourceTree=tree, releasePubkey=args.pubkey.strip())
+    if check(args.evidence is not None, 'No release evidence (--evidence)') and version and check(dockerfile_sha is not None, 'No committed Dockerfile: the evidence cannot be bound to the build'):
+        if not extended:
+            check(args.evidence_pubkey is None, 'A release does not use signed lab evidence; use --scope extended for that')
+            approved = verify_release_evidence(args.evidence, V, expected, entries, index_raw, externals, check)
+        elif check(args.evidence_pubkey, 'Extended evidence needs --evidence-pubkey'):
+            try:
+                approved = verify_evidence(args.evidence, V['parse_public_key'](args.evidence_pubkey), public, V, expected, entries, index_raw, externals, check)
+            except ValueError as exc:
+                check(False, 'Acceptance key: ' + str(exc))
+    if extended:
+        print('EXTENDED VALIDATION:', 'FAIL' if failures else 'the signed lab evidence is complete', '- this is NOT a release approval (NOT RELEASE-APPROVED)')
+        for f in failures:
+            print('  -', f)
+        return 1 if failures else 0
     if failures:
         print('RELEASE GATE: FAIL (NOT RELEASE-APPROVED)')
         for f in failures:

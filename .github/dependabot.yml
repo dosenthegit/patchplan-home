@@ -1,0 +1,6 @@
+# Proposals only: every one is a pull request with the complete CI. Exact versions stay pinned.
+version: 2
+updates:
+  - {package-ecosystem: github-actions, directory: /, schedule: {interval: weekly}, groups: {actions: {patterns: ['*']}}}
+  - {package-ecosystem: npm, directory: /, schedule: {interval: weekly}}
+  - {package-ecosystem: docker, directories: [/, /integrations], schedule: {interval: weekly}}

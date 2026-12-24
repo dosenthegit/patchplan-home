@@ -1,68 +1,137 @@
 # Making a release
 
-There is one CI (`ci`), one protected candidate workflow (`Production candidate`), one authoritative gate (`scripts/release-gate.py`) and one protected publication (`Production release`). A lab key, a local build or a tag is never a release. The owner decides; nothing here approves itself.
+There is one CI (`ci`), one release workflow (`production release`) and one gate (`scripts/release-gate.py`). You start the release once and approve twice. Nothing has to be copied, downloaded, signed offline or tested by hand.
 
-## 1. Configure GitHub once
+## The normal way
+
+1. Merge the change to `main` and wait for a green `ci`.
+2. *Actions → production release → Run workflow* on `main`. The version field may stay empty.
+3. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
+4. Approve `production-publish` when `accept` is green.
+5. Merge the pull request *Ledger: Patchplan Home X.Y.Z*.
+
+Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by the digest in `APPROVED-IMAGE.txt`.
+
+```mermaid
+flowchart LR
+  A[Run workflow on main] --> B[plan<br>finds the green CI of this commit]
+  B --> C{{Approval<br>production-signing}}
+  C --> D[candidate<br>approved policy, then sign,<br>build, private registry, scan]
+  D --> E[accept<br>real agent, evidence, gate<br>READY]
+  E --> F{{Approval<br>production-publish}}
+  F --> G[publish<br>approved policy, gate again, new scans,<br>reserve the version, copy the digest,<br>GitHub release, ledger pull request<br>PUBLISHED]
+```
+
+| State | Meaning | Where it is written |
+|---|---|---|
+| BLOCKED | A demand is not met. Nothing public has changed, unless the message says that a publication was interrupted. | the failed job, first `RELEASE BLOCKED` line |
+| NOT RELEASE-APPROVED | A signed candidate exists in the private registry. | `candidate-<n>-NOT-RELEASE-APPROVED` |
+| READY | The evidence is complete and attested. **Still not published.** | `release-evidence-<n>` |
+| PUBLISHED | Image tag, GitHub release and assets are public and were read back. | `release-receipt-<n>`, attested |
+
+## What is decided where
+
+| Job | Rights | Does |
+|---|---|---|
+| `plan` | read | Version equals `package.json` and is new; the commit is the head of `main`; both environments have a reviewer, allow only `main` and cannot be bypassed; no earlier release is unfinished; the **newest** CI of exactly this commit is green, every job and test of the contract, live attestation. |
+| `candidate` | signing key in one step, private registry | Compares the control chain with the approved policy before anything of the commit runs. Signs without Docker, builds without the key, binds registry bytes, manifest, configuration and local pull, starts and scans the exact digest. |
+| `accept` | read | Tests that digest and its signed packages with the real agent, writes the evidence and runs the gate. Then it rehearses the publication up to the first write, with the real registry, attestations and scans. |
+| `publish` | releases, branch `ledger/*`; the publishing token in one step | Compares the control chain again, verifies everything again live, scans the server image and the integration image again, reserves the version, copies the digest. No signing key, no build. Never writes to `main`. |
+
+What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md).
+
+## Set up GitHub once
 
 | Where | Setting |
 |---|---|
-| Branch rule for `main` | Pull request, green CI, *Require review from Code Owners* (`.github/CODEOWNERS` lists the files that could weaken a release), no force push. Verification code must never be able to approve its own weakening: with one maintainer, review such a change on another day or with an independent reviewer. |
-| Environment `production-signing` | Required reviewer, `main` only. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY` (PKCS#8 PEM). |
-| Environment `production-publish` | Required reviewer, `main` only. Secrets `PATCHPLAN_PRIVATE_EVIDENCE_REPO` (owner/name of a private repository) and `PATCHPLAN_PRIVATE_EVIDENCE_TOKEN` (read access to its Actions artifacts only). No signing key. |
-| Variables | `PATCHPLAN_PRODUCTION_RELEASE_PUBKEY`, `PATCHPLAN_ACCEPTANCE_PUBKEY`, `PATCHPLAN_LAB_RELEASE_PUBKEY`. They must equal `release/trust-roots.json`. |
-| Packages | `<repository>` and `<repository>-candidate` exist in GHCR; the candidate package is private. |
+| Branch rule for `main` | Pull request, `release-readiness` as required check (it needs all other jobs), no force push, no deletion, no bypass. *Require review from Code Owners* only if a second person can review: nobody can approve a pull request of their own, and without bypass you would lock yourself out. |
+| Tag rule for `v*` | No update, no deletion. *Immutable releases* (Settings, General) protects the files of a release too. Neither protects the package registry. |
+| Environment `production-signing` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY`. Variable `PATCHPLAN_POLICY_REVISION`. |
+| Environment `production-publish` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PUBLISH_TOKEN`, variables `PATCHPLAN_PUBLISH_USER` and `PATCHPLAN_POLICY_REVISION`. No signing key. |
+| Variables of the repository | `PATCHPLAN_PRODUCTION_RELEASE_PUBKEY`, `PATCHPLAN_ACCEPTANCE_PUBKEY`, `PATCHPLAN_LAB_RELEASE_PUBKEY`, equal to `release/trust-roots.json`. |
+| Actions, General | Workflow permissions: read. *Allow GitHub Actions to create and approve pull requests*, for the ledger. Without it the release still completes, and you open the pull request from `ledger/vX.Y.Z` yourself. |
 | Code security | Secret scanning with push protection, Dependabot alerts. |
 
-Compare the three fingerprints in `release/trust-roots.json` with your offline records before the first signing. The acceptance private key stays offline and is never a GitHub secret. If required reviewers are not available on your plan, stop and use an environment that has them; do not remove the review.
+If you are the only reviewer, leave *Prevent self-review* off; otherwise nobody can approve. The workflow checks reviewers, branch and bypass at every start, and never changes a setting.
 
-## 2. Freeze and run CI
+The secrets `PATCHPLAN_PRIVATE_EVIDENCE_REPO` and `PATCHPLAN_PRIVATE_EVIDENCE_TOKEN` are no longer used; delete them. The acceptance key is only for extended validation, stays offline and is never a GitHub secret.
 
-Freeze the commit on `main`. `ci` must be green for exactly that commit: Go, Node, Python and PowerShell suites, dependency audit, chroot installation flows, real image builds in both package modes and a start as UID 1000. `release-readiness` attests the result.
+### Who may write which package
 
-## 3. Build the candidate
+`packages: write` in a workflow is not limited to one package. The limit is the access list of each package in GHCR, so set it there:
 
-Run **Production candidate** with the CI run ID and approve the environment. The workflow verifies the CI attestation, signs the packages in a step without Docker, builds from a clean checkout, pushes to the private registry, binds registry bytes, manifest, config and local pull, starts the image, scans the exact digest, writes a CycloneDX bill of materials and exports:
+| Package | *Manage Actions access* for this repository | People |
+|---|---|---|
+| `<repository>-candidate`, private | **Write** | you: Admin |
+| `<repository>`, public | **Read** | you: Admin; the publishing account: **Write** |
+| `<repository>-acl-test`, only for the check below | **Read** | you: Admin; the publishing account: **Write** |
 
-- `candidate-metadata-NOT-RELEASE-APPROVED`: provenance, index, manifest, scan, SBOM
-- `candidate-observations`: attested results for docker-build, ci-linux, ci-windows and, without CRITICAL findings, image-scan
-- `candidate-digest-diagnostics-NOT-RELEASE-APPROVED`: also when the build is refused; fixed fields, digests and counts only
+The publishing account is a GitHub account of its own (a *machine user*), with two-factor sign-in, no access to the repository, and Write on the public package only. GitHub Packages accepts neither a fine-grained token nor a GitHub App, only a *personal access token (classic)*. The token of this account can therefore do exactly what the account can: write one package. A token of your own account could write and delete everything you own, and the workflow refuses it.
 
-Refused? Read `checkpoint`, `candidateGate` and `scanDecision` in the diagnostics. Never relax a check to get a green run.
+1. Create the account and turn on its two-factor sign-in.
+2. In *Package settings* of the public package: note the present settings, turn off *Inherit access from repository*, set this repository to **Read** under *Manage Actions access*, and invite the account with the role **Write** under *Manage access*. Accept the invitation as that account.
+3. Do the same for the candidate package, with **Write** for the repository and without the account.
+4. As the account: *Settings → Developer settings → Tokens (classic)*, scope `write:packages` only (clear `repo` if GitHub selects it), expiry 90 days. Save it as the secret `PATCHPLAN_PUBLISH_TOKEN` of the environment `production-publish`, not of the repository, and the name of the account as the variable `PATCHPLAN_PUBLISH_USER` there.
+5. Run *registry access check* with *create*. It makes the empty package `<repository>-acl-test`. Give that package the settings of the table.
+6. Run *registry access check* without *create* and approve it. It begins and cancels an upload with each identity: the workflow may write the candidate package and not the test package, the account the opposite. The public package is never tried. Then compare its settings with those of the test package by eye: that is the one thing no program can read.
 
-### The CVE rule
+*Rotation:* before the token expires, make a new one as in step 4, replace the secret, delete the old one. A release refuses a token without an expiry date, with another scope or of another account before it writes anything. *Suspicion of misuse:* delete the token and set the role of the account to Read; no release is then possible, and existing images are unchanged.
 
-`scan_decision` in `scripts/release-gate.py` is the only rule. Candidate, gate and publication call it with the same policy.
+*Going back:* if a release cannot write, nothing is public yet. Check the role in the public package and the account name, then *Re-run failed jobs*. To undo the change, turn *Inherit access from repository* on again and remove the account; hosts and servers that pull the image notice nothing in either direction. The workflow does not publish without the separate account.
 
-- No CRITICAL finding may be unresolved. Prefer a newer base image. HIGH and lower are counted, shown and reviewed.
-- Missing or malformed results, an operating system out of support, an uncovered scanner binary, and findings that were fixed before are refused; a waiver cannot override that.
-- A waiver covers one finding. It is written by the owner, in the signed evidence, never by a tool:
+### The approved policy
 
-```json
-{"id": "CVE-2026-0000", "package": "example", "installedVersion": "1.2.3-r0", "location": "app/node_modules/example",
- "imageDigest": "sha256:…", "scanReportSha256": "…", "reason": "Why it cannot be exploited here (at least 20 characters)",
- "approver": "Name", "approvedAt": "2027-01-10T12:00:00Z", "expiresAt": "2027-02-09T12:00:00Z"}
-```
+A commit could weaken the checks that judge it. Therefore the control chain must be byte for byte the one of `PATCHPLAN_POLICY_REVISION`, the full ID of a commit on `main` that you have reviewed. The variable is outside every commit, only an administrator can change it, and both the rules and the program that compares are taken from the approved commit. It is compared twice: in `candidate` before the signing key is used, and in `publish` before anything is written. Both environments must name the same commit; a release that was signed under one and is published under another is refused.
 
-Copy the first four values from `scanDecision.unresolved` and the next two from `scanDecision`. Another package, version, location, image or scan needs its own decision. The maximum is 30 days and the time is checked again when publishing.
+The chain is (`protected` in `release/risk-policy.json`):
 
-## 4. Collect acceptance evidence
+- everything in `.github/`, `release/` except the ledger, `scripts/`, `lab/` and `tools/`; all Go tests; the package builder, both package verifiers and every new file beside them; hidden files. Changed, removed, renamed, added, another mode or a link: all count,
+- every file that no component of the policy knows,
+- the stages of the `Dockerfile` that test, verify or build the scanner. The product stages and the digests of ordinary base images do not count, so such an update needs no new approval. The base images of the scanner do.
 
-1. Import the observations: `python3 -I scripts/candidate-observations.py import <observations> <candidate.json> <evidence> --repo <owner/repo> --scan-report <report>`.
-2. Extract the signed packages from the candidate image and run the lab: [lab/README.md](../lab/README.md).
-3. Record what a person must judge: [ACCEPTANCE-TEST-PLAN.md](../ACCEPTANCE-TEST-PLAN.md).
-4. Assemble one document per platform (`scripts/acceptance-evidence.py assemble`), review the logs, sign offline with the acceptance key.
-5. Run the full gate locally: [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md).
+What this means in practice:
 
-Every tool in this step needs the signed package set and the candidate metadata (`--packages`, `--candidate`). An observation carries their digests, so it cannot be used for another set, also not one with the same version number.
+- Most releases change nothing in the chain, and the variable stays as it is. Server, agents, Guard, installers, dependencies, base images and documentation are ordinary changes.
+- A new or changed **test** is a change of the chain. When a fix comes with its test, `plan` lists the files. Read them in the pull request, then set the variable in both environments to the commit on `main`. That is no third approval of a release: it is needed once for a change, not once for a release.
+- No variable, an unknown commit, or a commit that is not part of `main` means BLOCKED.
 
-For a later release, [RISK-BASED-RELEASE.md](RISK-BASED-RELEASE.md) tells which platforms can reuse evidence.
+What remains: the entry point is the workflow file of the release commit, because GitHub always runs that one. A commit that replaces the workflow could leave out the comparison. The branch rule, code owners and both reviewers stop that, not a program. With one maintainer, all of them are you: review changes of the chain on another day, or ask somebody else. An attacker with your administrator account can publish; keep hardware-backed two-factor sign-in on it.
 
-If the scan is older than seven days at publication, scan the same digest again, renew possible waivers, and record and sign the server-image document again. Do not rebuild.
+## Versions
 
-## 5. Publish
+- Every release needs a new `version` in `package.json`, in a reviewed commit. Nothing raises it by itself.
+- When the bytes of the agent packages change, raise `agentVersion` and `components` too. When they do not, keep them: the packages are then signed again with identical bytes and hosts have nothing to upgrade.
+- If you forget, the candidate stops before anything is pushed: *package version … was published with other content; raise agentVersion*.
 
-Upload the evidence directory as artifact `patchplan-release-evidence` in the private repository. Run **Production release** with the CI run ID, the candidate index digest and the artifact ID, and approve the environment. The workflow repeats the full gate and the CVE rule, checks the registry bytes and attestation, refuses an existing version, copies the approved digest without rebuilding and publishes the signed packages.
+## When something stops
 
-The job log ends with one entry (product version, package version, index digest) for `release/published-packages.json`. Commit it at once: the gate and the workflow then refuse the same package version with other contents, also under another product version. The workflow compares with the published GitHub releases as well, so a forgotten entry is noticed.
+**Before `publish`:** nothing is public. Correct the cause on `main`, wait for CI, start again. Unused candidates in the private registry are harmless.
 
-Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by digest. If publication stops half-way, keep everything and investigate: never overwrite a version.
+| Message | Do |
+|---|---|
+| There is no CI for this commit on main | Run `ci` on `main`, then start the release again. |
+| CI run … of this commit is queued, in progress | Wait, then start again. Any unfinished CI run of the commit on `main` blocks, also after the second approval. |
+| The newest CI run … ended with failure, cancelled | An older green run does not count. Correct the cause, or run `ci` again. |
+| An earlier release is not recorded | Merge the pull request from the branch that the message names (below: *During `publish`*). |
+| run all jobs again, not only the failed ones | In that CI run: *Re-run all jobs*. |
+| main has a newer commit | Start the release again. |
+| CVE rule refused the scan | Take the corrected version (base image, package, module) in a commit. There is no exception. |
+| older than seven days; artifact integration-image … is expired | Run `ci` again on `main`, then start the release again. |
+| The release chain differs from the approved policy revision | Review the listed files, set the variable in both environments, *Re-run failed jobs*. |
+| signed under another release policy | Both environments must name the same revision. Correct them and start a new release. |
+
+**During `publish`:** before the first public byte the job writes the ledger entry of this release (version, package version, hash of the release index, commit) to the branch `ledger/vX.Y.Z`. That is the reservation; its pull request later puts the same entry on `main`. The job may stop after that, after the image was copied or while files are uploaded. Nothing is overwritten or removed. Correct the cause and use ***Re-run failed jobs*** in the same run. It finds out what is there, compares every byte with the approved ones and completes it: reservation only, image tag only, draft without or with some files, or everything published but no receipt. A new commit on `main` does not matter now. Do not start a new run: it would build another image, and it is refused.
+
+If the message says *has other content*, *already names other content* or *is reserved for other packages*, something else wrote there. Keep everything, find out who, and raise the version. Never delete or move a tag.
+
+**If the run can no longer be repeated** (GitHub keeps it for 30 days, or its artifacts are gone): every later release stops with *An earlier release is not recorded* until you decide.
+
+1. Open a pull request from `ledger/vX.Y.Z` to `main` and merge it. The identity of its packages is then taken for good: the same package version can only be published again with identical bytes.
+2. Raise `version`, and `agentVersion` too if the packages have changed since, and release again.
+3. The unfinished version stays unfinished: delete only its draft, by hand, and say so in the changelog.
+
+Only if the package registry has no tag `X.Y.Z` and there is no release or draft may you delete the branch instead. The registry is asked as well: an image without a ledger entry stops the next release even if the branch is gone.
+
+**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. A pull request that GitHub Actions opens starts no CI. As `release-readiness` is a required check, close and reopen the pull request; that starts CI, and it can be merged when CI is green. The next release needs a green CI of the merged commit too.
+
+**A published release is bad:** do not remove it. Raise the version, release the correction, and mark the old release in its notes. On a host, `rollback` goes one step back ([MAINTENANCE.md](MAINTENANCE.md)).

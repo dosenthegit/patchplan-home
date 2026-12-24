@@ -1,184 +1,209 @@
-"""Which acceptance evidence a change invalidates. Git objects and artifact hashes are authoritative.
+"""What changed since the last published release, which test groups that concerns, and whether the
+approved release policy is still the one in use. Git objects are the only source; nothing is judged
+by commit messages or free text.
 
-release/risk-policy.json maps every path to a component and the platform families it can affect;
-an unknown path affects all of them. The digest of everything that can affect a family decides:
-equal digest at the evidence commit and at the release commit - the original signed document may be
-reused; anything else - run the platform again. A plan never approves a release. Only the full gate
-accepts existing signed evidence, and only if the signed packages are byte-identical as well.
+  risk-release.py plan   --commit SHA [--base SHA] [--output FILE]
+  risk-release.py policy --revision SHA --commit SHA --repository DIR
+
+plan: a deterministic list. CI runs every group for every commit, so a plan cannot leave out a test;
+the gate calculates the plan again and refuses a release in which a named group has no result.
+
+policy: run it from a checkout of the approved revision, never from the commit that is judged. The
+control chain must be the same in the release commit as in the revision that the owner approved: every
+file that "protected" in release/risk-policy.json matches (workflows, gate, contract, all tests and
+their helpers, signer, package builder and verifiers), every file that no component knows, and every
+stage of the Dockerfile that is not listed as product, above all the scanner.
 """
 import argparse
-import datetime as dt
 import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 HEX = re.compile(r'[a-f0-9]{40}')
-POLICY = json.loads((ROOT / 'release/risk-policy.json').read_text())
-FAMILIES = ('linux', 'windows', 'server')
-SENTINELS = POLICY['sentinels']
-MAX_AGE = dt.timedelta(days=POLICY['maxAgeDays'])
+SCHEMA = 'patchplan-home-risk-plan-v2'
+LEDGER = 'release/published-packages.json'
+PACKAGE_INPUTS = ('agent-linux', 'agent-windows', 'guard', 'packages-and-signing', 'server-image', 'release-identity')
+
+
+def policy():
+    return json.loads((ROOT / 'release/risk-policy.json').read_text())
 
 
 def git(repo, *args):
-    return subprocess.check_output(['git', '--no-replace-objects', '-C', str(repo), *args],
-                                   stderr=subprocess.PIPE, timeout=60)
+    return subprocess.check_output(['git', '--no-replace-objects', '-C', str(repo), *args], stderr=subprocess.PIPE, timeout=60)
 
 
-def blob(repo, commit, path):
-    return git(repo, 'show', commit + ':' + path)
-
-
-def ancestor(repo, old, new):
-    if not all(isinstance(x, str) and HEX.fullmatch(x) for x in (old, new)) or old == new:
+def comparable(repo, old, new):
+    """old is the same commit or a real ancestor of new, in a complete clone."""
+    if not all(isinstance(x, str) and HEX.fullmatch(x) for x in (old, new)):
         return False
     try:
-        # Reject shallow clones: the comparison must have complete ancestry.
         return (git(repo, 'rev-parse', '--is-shallow-repository').strip() == b'false'
-                and subprocess.run(['git', '--no-replace-objects', '-C', str(repo),
-                                    'merge-base', '--is-ancestor', old, new],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0
-                and git(repo, 'cat-file', '-t', old).strip() == b'commit'
-                and git(repo, 'cat-file', '-t', new).strip() == b'commit')
+                and all(git(repo, 'cat-file', '-t', x).strip() == b'commit' for x in (old, new))
+                and subprocess.run(['git', '--no-replace-objects', '-C', str(repo), 'merge-base', '--is-ancestor', old, new],
+                                   capture_output=True, timeout=60).returncode == 0)
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def component(path):
-    for c in POLICY['components']:
-        if any(re.fullmatch(p, path) for p in c['paths']):
-            return c
-    return {'id': 'unknown', 'families': list(FAMILIES)}
-
-
-def affected(c):
-    return tuple(c['families']) + tuple(f + '-sentinel' for f in c.get('sentinels', []))
-
-
-def content(repo, commit, path, blob_id):
-    """The bytes that count. Two files change in every release without changing what was tested."""
-    if path in ('package.json', 'package-lock.json'):
-        doc = json.loads(blob(repo, commit, path))
-        doc.pop('version', None)  # the server version; dependencies and every other version count
-        if path == 'package-lock.json':
-            doc['packages'][''].pop('version', None)
-        return json.dumps(doc, sort_keys=True)
-    if path == 'Dockerfile':
-        # Only digest-pinned images of the same family may move. Commands, stages, COPY paths and
-        # every other build input remain part of the digest.
-        raw = blob(repo, commit, path).decode()
-        for pattern, name in ((r'node:26\.\d+\.\d+-alpine3\.\d+', 'node'), (r'ghcr\.io/aquasecurity/trivy:\d+\.\d+\.\d+', 'trivy')):
-            raw = re.sub(r'^FROM ' + pattern + r'@sha256:[a-f0-9]{64}(?= |$)', 'FROM ' + name, raw, flags=re.M)
-        return raw
-    return blob_id
-
-
-def base_images(text):
-    return ' '.join(sorted(re.findall(r'^FROM ((?:node|ghcr\.io/aquasecurity/trivy):\S+)', text, re.M)))
-
-
 def tree(repo, commit):
-    """{path: (component, families, identity, blob)} for every tracked file of a commit."""
+    """{path: "mode blob"} of every tracked entry, submodules and links included."""
     result = {}
     for row in git(repo, 'ls-tree', '-r', '-z', '--full-tree', commit).split(b'\0')[:-1]:
         header, raw = row.split(b'\t', 1)
-        mode, _, blob_id = header.decode('ascii').split()
-        path = raw.decode('utf-8', 'surrogateescape')
-        c = component(path) if mode in ('100644', '100755') else {'id': 'unknown', 'families': list(FAMILIES)}
-        result[path] = (c['id'], affected(c), mode + ' ' + content(repo, commit, path, blob_id), blob_id)
+        mode, _, blob = header.decode('ascii').split()
+        result[raw.decode('utf-8', 'surrogateescape')] = mode + ' ' + blob
     return result
 
 
-def digest(files, family):
-    rows = sorted((path, identity) for path, (_, families, identity, _) in files.items() if family in families)
-    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+def components(path, entries, rules):
+    """Every matching component. None: unknown, which concerns everything."""
+    if any(e and e.split()[0] not in ('100644', '100755') for e in entries):
+        return None
+    return [c for c in rules['components'] if any(re.fullmatch(p, path) for p in c['paths'])] or None
 
 
-def classify(repo, old, new):
-    """Component names and counts only; no path or file content in diagnostics."""
-    full = {'risk': 'full', 'components': ['unknown-history'], 'families': list(FAMILIES), 'sentinels': list(SENTINELS), 'changed': None}
-    if not ancestor(repo, old, new):
-        return full
-    try:
-        a, b = tree(repo, old), tree(repo, new)
-        # The Node and Trivy releases of the image are part of the running server (see content()).
-        for files, commit in ((a, old), (b, new)):
-            if 'Dockerfile' in files:
-                files['Dockerfile#runtime'] = ('server-runtime', ('server', 'linux-sentinel', 'windows-sentinel'), base_images(blob(repo, commit, 'Dockerfile').decode()), None)
-        changed = [path for path in {*a, *b} if a.get(path) != b.get(path)]
-        # The server image is built and verified for every release; it is never reused.
-        families = [f for f in FAMILIES if f == 'server' or digest(a, f) != digest(b, f)]
-        sentinels = [f for f in SENTINELS if f in families or digest(a, f + '-sentinel') != digest(b, f + '-sentinel')]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
-        return full
-    names = sorted({(b.get(path) or a[path])[0] for path in changed})
-    risk = 'full' if set(families) == set(FAMILIES) else 'documentation' if set(names) <= {'documentation'} else 'targeted'
-    return {'risk': risk, 'components': names, 'families': families, 'sentinels': sentinels, 'changed': len([p for p in changed if '#' not in p])}
+def base_commit(repo, commit, rules):
+    """The commit of the newest published release; before the first one the approved baseline."""
+    released = json.loads(git(repo, 'show', commit + ':' + LEDGER))['releases']
+    if not released:
+        return rules['initialBaseline'], 'first release: compared with the approved baseline; no earlier evidence exists or is needed'
+    newest = max(released, key=lambda r: tuple(map(int, r['product'].split('.'))))
+    return newest['commit'], 'compared with the published release ' + newest['product']
 
 
-def eligible(change, platform):
-    family = platform['family']
-    return (family in SENTINELS and family not in change['families']
-            and not (family in change['sentinels'] and platform['id'] == SENTINELS[family]))
+def plan(repo, commit, base=None, rules=None):
+    rules = rules or policy()
+    everything = sorted(rules['groups'])
+    reason = 'compared with the given commit'
+    if base is None:
+        try:
+            base, reason = base_commit(repo, commit, rules)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+            base, reason = None, 'the published releases cannot be read'
+    doc = dict(schema=SCHEMA, base=base, commit=commit, comparison=reason, policySha256=hashlib.sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest(),
+               components=['unknown'], groups=everything, changes=None, protectedChanges=None, packageInputsChanged=True, releaseApproved=False)
+    if not comparable(repo, base, commit):
+        doc['comparison'] = 'no comparable history: every group'
+        return doc
+    old, new = tree(repo, base), tree(repo, commit)
+    changes, names, groups = [], set(), set()
+    # A renamed file is a removed and an added one: both names count.
+    for path in sorted(p for p in {*old, *new} if old.get(p) != new.get(p)):
+        found = components(path, (old.get(path), new.get(path)), rules)
+        ids = [c['id'] for c in found] if found else ['unknown']
+        names.update(ids)
+        groups.update(g for c in found for g in c['groups']) if found else groups.update(everything)
+        changes.append(dict(path=path.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace'), before=old.get(path), after=new.get(path), components=ids))
+    doc.update(components=sorted(names), groups=sorted(groups), changes=changes, protectedChanges=differences(control_chain(repo, base, rules), control_chain(repo, commit, rules)),
+               packageInputsChanged=bool(names & {'unknown', *PACKAGE_INPUTS}))
+    return doc
 
 
-def reused_release(doc, platform, expected, index_sha, now, repo=ROOT):
-    """Return original binding for a directly signed native document, or raise.
-    The existing gate still verifies the signature, all required cases, actual new
-    artifact hashes, log hashes, platform and source. No derived PASS documents.
-    """
-    prior=doc['release']
-    old,new=prior['gitCommit'],expected['gitCommit']
-    if not eligible(classify(repo,old,new),platform):
-        raise ValueError('Changes require fresh platform evidence')
-    start=dt.datetime.fromisoformat(doc['startedAt'].replace('Z','+00:00'))
-    end=dt.datetime.fromisoformat(doc['finishedAt'].replace('Z','+00:00'))
-    if not now-MAX_AGE <= start <= end <= now+dt.timedelta(minutes=5):
-        raise ValueError('Prior observation outside reuse period')
-    previous=json.loads(blob(repo,old,'package.json'))
-    required={'serverVersion':previous['version'],'agentVersion':previous['agentVersion'],
-              'guardVersion':previous['components']['guard'],'apiVersion':previous['components']['api'],
-              'gitCommit':old,'dockerfileSha256':hashlib.sha256(blob(repo,old,'Dockerfile')).hexdigest(),
-              'releaseIndexSha256':prior['releaseIndexSha256'],'candidateManifestDigest':prior['candidateManifestDigest']}
-    if (not re.fullmatch(r'[a-f0-9]{64}', required['releaseIndexSha256']) or not re.fullmatch(r'sha256:[a-f0-9]{64}', required['candidateManifestDigest']) or prior!=required
-            or any(required[k]!=expected[k] for k in ('agentVersion','guardVersion','apiVersion'))):
-        raise ValueError('Prior release identity invalid')
-    # A previous document must use the same acceptance requirements and trust roots.
-    for path in ('release/acceptance-requirements.json','release/trust-roots.json','release/risk-policy.json'):
-        if blob(repo,old,path)!=blob(repo,new,path):
-            raise ValueError('Acceptance requirements or trust roots changed')
-    return required
+def stages(text, rules):
+    """{stage: digest} of a Dockerfile without its product stages. The references of ordinary base images
+    are left out, so that such an update stays an ordinary change; those of the scanner count.
+    ValueError for anything that this simple reading could misunderstand."""
+    if re.search(r'^\s*#\s*[a-z]+\s*=', text, re.I | re.M) or '<<' in text or '\r' in text:
+        raise ValueError('directive, heredoc or carriage return')
+    found, name = {'(before the first stage)': ''}, '(before the first stage)'
+    continued = False
+    for line in text.split('\n'):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        if not continued and re.match(r'\s*from\b', line, re.I):
+            m = re.fullmatch(r'FROM (\S+)(?: AS ([a-z][a-z0-9-]*))?', line)
+            name = (m[2] or '(final)') if m else ''
+            if not m or name in found:
+                raise ValueError('unreadable or repeated stage')
+            found[name] = ''
+            if name not in rules['scannerStages']:
+                line = re.sub(r':[^\s:@]+@sha256:[a-f0-9]{64}', '', line)
+        continued = line.endswith('\\')
+        found[name] += line + '\n'
+    return {k: hashlib.sha256(v.encode()).hexdigest() for k, v in found.items() if k not in rules['productStages']}
 
 
-def plan(repo, base, current, requirements):
-    change=classify(repo,base,current)
-    rows=[]
-    for p in requirements['platforms']:
-        reuse=eligible(change,p)
-        rows.append(dict(platform=p['id'],tests=len(p['tests']),action='verify-prior-evidence-or-run' if reuse else 'run-current',
-                         reason='nothing that can affect it changed; the gate still requires identical signed packages' if reuse
-                         else 'server image is never reused' if p['family']=='server' else 'first platform of its family to meet the changed server' if p['family'] not in change['families'] else 'affected by the change'))
-    return dict(schema='patchplan-home-risk-plan-v1',base=base,current=current,change=change,
-                freshTests=sum(p['tests'] for p in rows if p['action']=='run-current'),
-                reusableIfVerified=sum(p['tests'] for p in rows if p['action']!='run-current'),
-                platforms=rows,releaseApproved=False)
+def control_chain(repo, commit, rules):
+    """{path: "mode blob"} of everything that decides whether a release is good."""
+    files = tree(repo, commit)
+    chain = {p: e for p, e in files.items() if any(re.fullmatch(x, p) for x in rules['protected']) or (p != 'Dockerfile' and components(p, (e,), rules) is None)}
+    if 'Dockerfile' in files:
+        try:
+            if not files['Dockerfile'].startswith('100644 '):
+                raise ValueError('not an ordinary file')
+            chain.update({'Dockerfile, stage ' + k: v for k, v in stages(git(repo, 'show', commit + ':Dockerfile').decode(), rules).items()})
+        except ValueError:  # what cannot be read is compared as a whole
+            chain['Dockerfile'] = files['Dockerfile']
+    return chain
+
+
+def differences(old, new):
+    return sorted(p for p in {*old, *new} if old.get(p) != new.get(p))
+
+
+def protected_digest(chain):
+    return hashlib.sha256(json.dumps(sorted(chain.items())).encode()).hexdigest()
+
+
+def policy_digest(repo, commit):
+    return protected_digest(control_chain(repo, commit, policy()))
+
+
+def approved_policy(repo, revision, commit, rules=None):
+    """The approved digest, or ValueError. The rules are those of the checkout that this program is in."""
+    rules = rules or policy()
+    if not comparable(repo, revision, commit):
+        raise ValueError('The approved policy revision is missing, is no full commit ID or is not part of the history of the release commit')
+    if not rules.get('protected') or tree(repo, revision).get('release/risk-policy.json') is None:
+        raise ValueError('The approved revision has no release policy')
+    old, new = control_chain(repo, revision, rules), control_chain(repo, commit, rules)
+    changed = differences(old, new)
+    if changed:
+        raise ValueError('The release chain differs from the approved policy revision; the owner must review and approve a new one (docs/PRODUCTION-RELEASE.md): ' + ', '.join(changed[:20]) + (f' and {len(changed) - 20} more' if len(changed) > 20 else ''))
+    return protected_digest(new)
+
+
+def summary(doc):
+    lines = ['Compared with `%s` (%s).' % (doc['base'], doc['comparison']), '', 'Groups: ' + (', '.join(doc['groups']) or 'none beyond the basic ones'), 'Components: ' + (', '.join(doc['components']) or 'no change')]
+    if doc['changes'] is not None:
+        lines.append(f"Changed files: {len(doc['changes'])}")
+    if doc['protectedChanges']:
+        lines += ['', f"**The release chain changed.** Review these files. A release needs `PATCHPLAN_POLICY_REVISION` = `{doc['commit']}` (or a later reviewed commit without such changes) in both environments, production-signing and production-publish:", *('- `%s`' % p for p in doc['protectedChanges'])]
+    if doc['packageInputsChanged']:
+        lines += ['', 'Input of the agent packages changed. If `agentVersion` is already published and the signed packages get other bytes, the release stops: raise `agentVersion` in a reviewed commit.']
+    return '\n'.join(lines) + '\n'
 
 
 def main():
-    parser=argparse.ArgumentParser()
-    parser.add_argument('--base',required=True)
-    parser.add_argument('--commit',required=True)
-    parser.add_argument('--output',type=Path)
-    args=parser.parse_args()
-    if not HEX.fullmatch(args.base) or not HEX.fullmatch(args.commit):
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    sub = parser.add_subparsers(dest='operation', required=True)
+    p = sub.add_parser('plan'); p.add_argument('--commit', required=True); p.add_argument('--base'); p.add_argument('--output', type=Path); p.add_argument('--summary', action='store_true', help='print a short text instead of JSON')
+    p = sub.add_parser('policy'); p.add_argument('--revision', required=True); p.add_argument('--commit', required=True); p.add_argument('--repository', type=Path, required=True)
+    a = parser.parse_args()
+    if a.operation == 'policy':
+        head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
+        if head != a.revision or git(ROOT, 'status', '--porcelain', '--untracked-files=all'):
+            raise ValueError('Run this check from a clean checkout of the approved revision')
+        print('PASS: the release chain is the approved one, digest ' + approved_policy(a.repository, a.revision, a.commit))
+        return
+    if not all(HEX.fullmatch(x) for x in (a.commit, *([a.base] if a.base else []))):
         parser.error('Full commit IDs required')
-    result=plan(ROOT,args.base,args.commit,json.loads((ROOT/'release/acceptance-requirements.json').read_text()))
-    raw=json.dumps(result,indent=2)+'\n'
-    if args.output:
-        with args.output.open('x') as out:out.write(raw)
-    else:print(raw,end='')
+    doc = plan(ROOT, a.commit, a.base)
+    raw = json.dumps(doc, indent=1, sort_keys=True) + '\n'
+    if a.output:
+        with a.output.open('x') as f:
+            f.write(raw)
+    print(summary(doc) if a.summary else raw, end='')
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print('RELEASE BLOCKED:', str(exc) if isinstance(exc, ValueError) else type(exc).__name__, file=sys.stderr)
+        sys.exit(1)
