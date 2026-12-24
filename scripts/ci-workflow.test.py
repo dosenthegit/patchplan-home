@@ -206,14 +206,14 @@ def main():
     assert 'Start-HomeUtf8InputProcess $start' in raw_test and 'Send-HomeUtf8ProcessInput $process $payload' in raw_test
     assert 'UTF8Encoding]::new($true)' in raw_test and 'ToBase64String($utf8.GetBytes($payload))' in raw_test
     assert 'try { [Console]::InputEncoding = $original } finally {' in raw_test
-    pins = {'checkout': 'fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09', 'setup-go': '924ae3a1cded613372ab5595356fb5720e22ba16', 'setup-node': 'a0853c24544627f65ddf259abe73b1d18a591444', 'setup-python': 'ece7cb06caefa5fff74198d8649806c4678c61a1', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'attest-build-provenance': '977bb373ede98d70efdf65b84cb5f73e068dcc2a', 'download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333'}
+    pins = {'checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1', 'setup-go': 'd8cbb8045d7f43706b9177cceb36c1f91a6644d5', 'setup-node': '8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', 'setup-python': '6d4fd22b20465ccc0f7354476588e8df7c9ca0e0', 'upload-artifact': 'cf430e030ddbb5b0abf93d22962f4752f3646cd9', 'attest-build-provenance': '4d101475d8b20a2381f78447822ac1eab6504dd8', 'download-artifact': '9000827ccba6bdab643e8b6fd33ac0654aef8333'}
     for action, commit in pins.items():
         assert set(re.findall(r'actions/' + action + r'@([^\s]+)', wf)) == {commit}, action
     assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}', ref) for ref in re.findall(r'uses:\s*(\S+)', wf))
     assert 'Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
     assert 'Import-Module PSScriptAnalyzer -RequiredVersion 1.25.0' in analyzer
     for block in (jobs['linux'], jobs['windows'], jobs['agent']):
-        assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v6\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
+        assert re.search(r'uses: actions/setup-go@[0-9a-f]{40} # v7\.1\.0\n(?:[^\n]*\n)*?[^\n]*with: \{go-version: \'1\.27\.5\', cache: false\}', block), 'Go cache must be disabled for modules without go.sum'
     linux = jobs['linux']
     for suite in ('ci-workflow', 'upgrade-recovery', 'image-packages', 'windows-task-policy', 'release-gate'):
         assert suite in linux, 'Linux job does not run ' + suite

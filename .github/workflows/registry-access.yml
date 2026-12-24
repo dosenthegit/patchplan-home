@@ -21,7 +21,7 @@ jobs:
       REGISTRY_USER: ${{ github.actor }}
       REGISTRY_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - name: Make the disposable package
         if: inputs.create
@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 10
     permissions: {contents: read}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - name: The package with public settings can be written, the candidate package cannot
         env:
