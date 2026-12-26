@@ -1,5 +1,7 @@
 # Security review 3.3.0
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below. The historical waiver procedure below was superseded by the production zero-finding rule; it does not permit any CVE exceptions today.
+
 Done by the implementer. It does not replace an independent review.
 
 ## Guarantees that must not weaken

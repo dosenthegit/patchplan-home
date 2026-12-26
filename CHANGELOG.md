@@ -1,6 +1,8 @@
 # Changelog
 
-## 3.3.0 (release candidate, not release-approved)
+## 3.3.0 — 2026-12-26
+
+Official production release from commit `1a8e62b61bc3090d09374f764a7dd805be6d5cdb`. [Release assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Release record](docs/release-3.3.0/RELEASE-READINESS.md).
 
 First release of a new generation. Server, packages, agents and Guard are all version 3.3.0; agent protocol 1; database schema 1.
 

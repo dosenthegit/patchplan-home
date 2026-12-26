@@ -1,5 +1,7 @@
 # Simplification report 3.3.0
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below.
+
 324 tracked files became 254 before the reports; 10,300 lines were removed and 6,600 added, about 1,400 of them the new lab.
 
 ## Classification of the code

@@ -5,11 +5,11 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 ## Upgrade the server
 
 1. Read the changelog. Take a snapshot in the GUI and copy the data volume, `.env` and secret files to a safe place.
-2. Set the image to the new approved digest (`image: <repo>@sha256:…`) and start it: `docker compose pull && docker compose up -d`. Never use `docker compose down -v`.
+2. Read `APPROVED-IMAGE.txt` from the official new release and verify its identity. In the deployment Compose copy use its approved manifest digest (`image: <repo>@sha256:…`), with no `build:` entry. Review any documented configuration changes while keeping the same project name, volume, environment and selected overlays. Run `docker compose pull workspace && docker compose up -d --no-build workspace` (with the same Compose file selection as the existing project). Never use `docker compose down -v`, a mutable tag alone or a locally built image for a production upgrade.
 3. If the release has a newer database schema, the server first writes `/data/backups/before-schema-<n>-<time>.sqlite`, checks that copy and then migrates in one transaction. An interruption leaves the old schema; start the server again.
 4. Check that you can sign in, that hosts report, and `docker compose logs workspace` for `PPH_` messages.
 
-**Go back:** start the earlier digest. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the newest `before-schema` file (the log names it; an older one can be the unfinished copy of an interrupted start) to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
+**Go back:** restore the earlier approved image reference and compatible deployment configuration, pull it and start with `docker compose up -d --no-build workspace`. Keep the same data volume. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the newest `before-schema` file (the log names it; an older one can be the unfinished copy of an interrupted start) to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
 
 | Message | Meaning and action |
 |---|---|

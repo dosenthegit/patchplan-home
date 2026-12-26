@@ -1,6 +1,6 @@
 # Making a release
 
-There is one CI (`ci`), one release workflow (`production release`) and one gate (`scripts/release-gate.py`). You start the release once and approve twice. Nothing has to be copied, downloaded, signed offline or tested by hand.
+There is one CI (`ci`), one release workflow (`production release`) and one gate (`scripts/release-gate.py`). You start the release once and approve twice. No manual build, artifact transfer, offline signing or extended VM run is required for the normal release. The maintainer still reviews the two approvals, merges the ledger and publishes the independent trust information.
 
 ## The normal way
 
@@ -8,7 +8,7 @@ There is one CI (`ci`), one release workflow (`production release`) and one gate
 2. *Actions → production release → Run workflow* on `main`. The version field may stay empty.
 3. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
 4. Approve `production-publish` when `accept` is green.
-5. Merge the pull request *Ledger: Patchplan Home X.Y.Z*.
+5. Confirm `publish` and its attested receipt say PUBLISHED for the expected commit and digest. With automatic PR creation disabled, open a pull request from `ledger/vX.Y.Z` into `main` (title *Ledger: Patchplan Home X.Y.Z*). Wait for the required CI check and merge it. Wait for green CI on the resulting `main`. Do not start another release just to merge the ledger.
 
 Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by the digest in `APPROVED-IMAGE.txt`.
 
@@ -49,7 +49,7 @@ What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RE
 | Environment `production-signing` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY`. Variable `PATCHPLAN_POLICY_REVISION`. |
 | Environment `production-publish` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PUBLISH_TOKEN`, variables `PATCHPLAN_PUBLISH_USER` and `PATCHPLAN_POLICY_REVISION`. No signing key. |
 | Variables of the repository | `PATCHPLAN_PRODUCTION_RELEASE_PUBKEY`, `PATCHPLAN_ACCEPTANCE_PUBKEY`, `PATCHPLAN_LAB_RELEASE_PUBKEY`, equal to `release/trust-roots.json`. |
-| Actions, General | Workflow permissions: read. *Allow GitHub Actions to create and approve pull requests*, for the ledger. Without it the release still completes, and you open the pull request from `ledger/vX.Y.Z` yourself. |
+| Actions, General | Workflow permissions: read. Keep *Allow GitHub Actions to create and approve pull requests* off in the normal single-maintainer setup. Publication still reserves the version and completes; open the ledger PR yourself. If deliberately enabled, the workflow may instead propose the PR; the required check and human review still apply. |
 | Code security | Secret scanning with push protection, Dependabot alerts. |
 
 If you are the only reviewer, leave *Prevent self-review* off; otherwise nobody can approve. The workflow checks reviewers, branch and bypass at every start, and never changes a setting.
@@ -66,7 +66,7 @@ The secrets `PATCHPLAN_PRIVATE_EVIDENCE_REPO` and `PATCHPLAN_PRIVATE_EVIDENCE_TO
 | `<repository>`, public | **Read** | you: Admin; the publishing account: **Write** |
 | `<repository>-acl-test`, only for the check below | **Read** | you: Admin; the publishing account: **Write** |
 
-The publishing account is a GitHub account of its own (a *machine user*), with two-factor sign-in, no access to the repository, and Write on the public package only. GitHub Packages accepts neither a fine-grained token nor a GitHub App, only a *personal access token (classic)*. The token of this account can therefore do exactly what the account can: write one package. A token of your own account could write and delete everything you own, and the workflow refuses it.
+The publishing account is a GitHub account of its own (a *machine user*), with two-factor sign-in, no repository collaborator rights, and Write on the public package and the disposable ACL test package only. It has no write access to the candidate package. GitHub Packages accepts neither a fine-grained token nor a GitHub App, only a *personal access token (classic)*. The token uses that account’s package permissions, so grant no additional package rights. Never substitute an owner or repository-scoped token; the workflow validates the publishing identity, scope and expiry.
 
 1. Create the account and turn on its two-factor sign-in.
 2. In *Package settings* of the public package: note the present settings, turn off *Inherit access from repository*, set this repository to **Read** under *Manage Actions access*, and invite the account with the role **Write** under *Manage access*. Accept the invitation as that account.
@@ -79,7 +79,7 @@ The publishing account is a GitHub account of its own (a *machine user*), with t
 
 *Rotation:* before the token expires, make a new one as in step 4, replace the secret, delete the old one. A release refuses a token without an expiry date, with another scope or of another account before it writes anything. *Suspicion of misuse:* delete the token and set the role of the account to Read; no release is then possible, and existing images are unchanged.
 
-*Going back:* if a release cannot write, nothing is public yet. Check the role in the public package and the account name, then *Re-run failed jobs*. To undo the change, turn *Inherit access from repository* on again and remove the account; hosts and servers that pull the image notice nothing in either direction. The workflow does not publish without the separate account.
+*If publication fails:* keep the public package isolated from the repository workflow. Verify the public package ACL, account name and token and follow the interrupted-publication procedure below. Never enable inherited write access or give the workflow write permission on the public package as a workaround. Existing published versions are not replaced.
 
 ### The approved policy
 
@@ -93,7 +93,7 @@ The chain is (`protected` in `release/risk-policy.json`):
 
 What this means in practice:
 
-- Most releases change nothing in the chain, and the variable stays as it is. Server, agents, Guard, installers, dependencies, base images and documentation are ordinary changes.
+- Most releases change nothing in the chain, and the variable stays as it is. Ordinary product changes and Markdown documentation outside protected paths do not require a new policy revision. Check the risk plan: a new test, protected file (including historical data under `release/`) or security-sensitive build stage can change the chain. After a ledger merge, update both environment variables together only if the protected chain has changed and the new revision has been reviewed and passed CI.
 - A new or changed **test** is a change of the chain. When a fix comes with its test, `plan` lists the files. Read them in the pull request, then set the variable in both environments to the commit on `main`. That is no third approval of a release: it is needed once for a change, not once for a release.
 - No variable, an unknown commit, or a commit that is not part of `main` means BLOCKED.
 
@@ -102,7 +102,7 @@ What remains: the entry point is the workflow file of the release commit, becaus
 ## Versions
 
 - Every release needs a new `version` in `package.json`, in a reviewed commit. Nothing raises it by itself.
-- When the bytes of the agent packages change, raise `agentVersion` and `components` too. When they do not, keep them: the packages are then signed again with identical bytes and hosts have nothing to upgrade.
+- When any byte of an agent package changes, raise `agentVersion` (also when a toolchain or packaging input changes its bytes). Raise only the affected program version(s) in `components` when their program changes, and change the API version only for an incompatible protocol change. A server-only release with identical packages raises only `version`. The package identity is checked by the gate; see [COMPATIBILITY.md](COMPATIBILITY.md).
 - If you forget, the candidate stops before anything is pushed: *package version … was published with other content; raise agentVersion*.
 
 ## When something stops
@@ -134,6 +134,6 @@ If the message says *has other content*, *already names other content* or *is re
 
 Only if the package registry has no tag `X.Y.Z` and there is no release or draft may you delete the branch instead. The registry is asked as well: an image without a ledger entry stops the next release even if the branch is gone.
 
-**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. A pull request that GitHub Actions opens starts no CI. As `release-readiness` is a required check, close and reopen the pull request; that starts CI, and it can be merged when CI is green. The next release needs a green CI of the merged commit too.
+**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. Normally open the ledger pull request yourself. If the workflow opened it with `GITHUB_TOKEN`, GitHub may create approval-required PR workflow runs: use *Approve workflows to run* if shown, as described in [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). If CI did not start and no approval is pending, close and reopen the PR yourself. Never bypass `release-readiness`; merge when green. The next release needs a green CI of the merged commit too. If a correction to a test is necessary, review it through a separate PR before retrying the ledger PR; a protected test change needs the approved policy revision updated in both environments after review and green CI. Do not modify the signed release or its ledger identity.
 
 **A published release is bad:** do not remove it. Raise the version, release the correction, and mark the old release in its notes. On a host, `rollback` goes one step back ([MAINTENANCE.md](MAINTENANCE.md)).

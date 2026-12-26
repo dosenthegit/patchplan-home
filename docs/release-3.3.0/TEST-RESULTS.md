@@ -1,5 +1,7 @@
 # Test results 3.3.0
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below.
+
 Only tests that were really run are PASS. None of this is release evidence. Three sources are kept apart: this round (local), CI run `138229672076` (commit `0e65e519`, before the corrections), and the earlier VM round.
 
 ## Verified in this round, on Linux

@@ -1,6 +1,6 @@
 # Security policy
 
-Patchplan Home 3.3.0 is a release candidate, not an approved production release. Supported versions after its release: the latest 3.3.x. Earlier generations get no fixes.
+Patchplan Home 3.3.0 is an approved production release (26 December 2026). The supported generation is 3.3.x; use the latest published 3.3.x maintenance release. Earlier generations and release candidates receive no fixes. See the [official releases](https://github.com/dosenthegit/patchplan-home/releases) and [version compatibility](docs/COMPATIBILITY.md).
 
 ## Report a vulnerability
 

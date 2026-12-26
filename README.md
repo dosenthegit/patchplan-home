@@ -1,26 +1,102 @@
 # Patchplan Home Edition 3.3.0
 
-Home is a standalone, self-hosted project. The server and agents are built together in a local Docker image. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
+Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 is a release candidate and NOT RELEASE-APPROVED.** The decision and what is missing: [docs/release-3.3.0/RELEASE-READINESS.md](docs/release-3.3.0/RELEASE-READINESS.md).
+**3.3.0 is an official production release, published on 26 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Verified release record](docs/release-3.3.0/RELEASE-READINESS.md). The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
 
 3.3.0 starts a new generation. All components have version 3.3.0 ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 
 | Document | For |
 |---|---|
 | This file | Installing and running Home |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Supported architectures, versions and test coverage |
 | [docs/MAINTENANCE.md](docs/MAINTENANCE.md) | Upgrade, rollback, recovery, holds, key rotation |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | What Home protects against and what it does not |
 | [docs/AGENT-PROTOCOL.md](docs/AGENT-PROTOCOL.md) | The complete agent protocol |
 | [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md), [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), [docs/RISK-BASED-RELEASE.md](docs/RISK-BASED-RELEASE.md) | Making a release |
-| [ACCEPTANCE-TEST-PLAN.md](ACCEPTANCE-TEST-PLAN.md), [ACCEPTANCE-MATRIX.md](ACCEPTANCE-MATRIX.md), [lab/README.md](lab/README.md) | Testing a release |
+| [ACCEPTANCE-TEST-PLAN.md](ACCEPTANCE-TEST-PLAN.md), [ACCEPTANCE-MATRIX.md](ACCEPTANCE-MATRIX.md), [lab/README.md](lab/README.md) | Optional extended validation (not a release gate) |
 
-## Server on Ubuntu with Dockhand and Synology
+## Install the production server
 
-1. Place the source code in, for example, `/opt/hawser-stacks/patchplan-home`. Use `compose.yaml` as the Dockhand stack.
-2. For a new installation, copy `.env.example` to `.env` (mode 600) or configure the equivalent environment variables in Dockhand. Set a unique password of at least 12 characters, preferably stored in a file (see *Passwords in files*). Set `PATCHPLAN_ORIGIN` to your public HTTPS address, for example `https://home.example.se`, and choose a backend deployment mode as described under *Network boundary and transport*. The server will not start without an explicit choice.
-3. Configure the reverse proxy (for example Synology) with a valid certificate. It must preserve Host, send exactly one `X-Forwarded-Proto: https`, forward Authorization unchanged and not send an `X-Forwarded-Host` different from Host. Restrict access to the published port with a rule that actually applies to Docker (see *Docker and firewalls*). UFW alone is insufficient.
-4. For local development or isolated verification, build and start with a reviewed signed package set (see *Signed agent packages*). For a production deployment use the exact approved registry digest from the protected release procedure; a locally built signed image is not release approval:
+The published server image is Linux AMD64 (x86-64). The Linux agents support AMD64 and ARM64, and the Windows agents support x64. No local build, compiler, signing key or Docker socket is required for the server.
+
+1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
+2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image for 3.3.0 is:
+
+   ```text
+   ghcr.io/dosenthegit/patchplan-home@sha256:7a3e49c4a137612492a9e11e6a82ced91f551a512b49764d71efa11dbcb90500
+   ```
+
+3. In your deployment copy of [compose.yaml](compose.yaml), remove `build: .` and replace the `image:` value of `workspace` with that exact reference. Keep all other service settings, including UID 1000, read-only root filesystem, dropped capabilities, resource limits and the persistent `home-data` volume. Do not modify the repository copy. Keep the same project name and volume for subsequent upgrades.
+4. Create your private environment file:
+
+   ```bash
+   umask 077
+   cp -n .env.example .env
+   chmod 600 .env
+   ```
+
+   Edit `.env`: set the HTTPS origin, IANA time zone, listen address, port and backend mode for your environment. For a proxy on the same host, for example:
+
+   ```dotenv
+   PATCHPLAN_TIMEZONE=Europe/Stockholm
+   PATCHPLAN_ORIGIN=https://home.example.se
+   PATCHPLAN_LISTEN_IP=127.0.0.1
+   PATCHPLAN_PORT=8089
+   PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy
+   PATCHPLAN_TRUSTED_PROXIES=
+   PATCHPLAN_HOME_USERNAME=admin
+   PATCHPLAN_HOME_PASSWORD=
+   ```
+
+   Replace the example origin with your own DNS name and arrange a trusted TLS certificate. Set a unique administrator password (at least 16 characters recommended; the application requires at least 12 characters and at most 512 bytes). Leave the password variable empty when using the recommended [password file](#passwords-in-files). Never commit deployment configuration or credentials.
+
+5. Configure the reverse proxy and firewall according to [Network boundary and transport](#network-boundary-and-transport-330). A remote proxy on a shared LAN must use a TLS-protected backend. Do not publish the administrator login directly to the internet.
+6. Pull and start the approved image. The following example uses the password-file overlay and a proxy on the same Docker host:
+
+   ```bash
+   # Create the secret first as described below, then:
+   export COMPOSE_FILE=compose.yaml:compose.secrets.yaml
+   docker compose config --quiet
+   docker compose pull workspace
+   docker compose up -d --no-build
+   docker compose ps
+   docker compose logs --tail 60 workspace
+   ```
+
+   For direct TLS or a TLS backend use `COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.home-https.yaml` instead (export it in the same shell). Repeat the same Compose file selection in subsequent commands (or use the equivalent explicit `-f` options). Never use a build or rebuild operation for the production project.
+7. Verify the network boundary before signing in. Check container health, the HTTPS login, and that unauthorized direct backend access is blocked. Then [install agents](#install-an-agent-normal-workflow) with a new one-time enrollment code and independently verified release trust information.
+
+### Synology Container Manager and Dockhand
+
+Use the same production Compose specification and environment values in the project UI, not a local Dockerfile build. On Synology, place the deployment files in the chosen project directory and select the Compose file there. If a UI cannot combine overlays or read an environment file, incorporate the required settings of the supplied overlays into the local project YAML, or run the Compose CLI on the Docker host. Preserve the service restrictions and secret permissions. The DNS name and certificate belong to the HTTPS origin; the internal listening port is only the reverse proxy's destination. A same-host proxy can use `127.0.0.1:<published-port>` after verifying that it can reach the container; a proxy on another host uses the TLS backend described below. Do not use privileged mode or host networking to solve deployment problems.
+
+### Docker network selection
+
+The stock Compose file creates a project bridge network. Before starting on a host with other workloads, inspect existing Docker networks and the host's LAN, VLAN, VPN and routed subnets:
+
+```bash
+docker network ls
+docker network ls -q | xargs -r docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}'
+ip route
+```
+
+If Docker's automatic allocation would overlap any network you use, select an unused private subnet and configure IPAM in the local Compose copy. For example, only if this range is confirmed unused:
+
+```yaml
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
+```
+
+Do not copy this range blindly. Do not remove or reconfigure another project's network. When changing a project network, preserve the data volume and verify the trusted proxy address and firewall rules again. With `loopback-proxy`, the Docker gateway is the default trusted proxy.
+
+### Local development and isolated verification
+
+The checked-in [compose.yaml](compose.yaml) intentionally retains `build: .` and a local image name for source builds. Use a separate deployment directory and project/volume. To build a locally signed image with a reviewed package set (never the production deployment):
 
 ```bash
 docker compose build --build-arg PATCHPLAN_PACKAGES=prebuilt --build-arg PATCHPLAN_RELEASE_PUBKEY="$RELEASE_PUBKEY" workspace
@@ -29,7 +105,7 @@ docker compose ps
 docker compose logs --tail 60 workspace
 ```
 
-The image build runs all Node, Python and Go test suites. The final image can only be built if all suites pass. Without `PATCHPLAN_PACKAGES=prebuilt`, the image builds its own agent packages labelled `UNSIGNED-DEVELOPMENT`. These cannot be installed and the GUI displays a warning. The server needs neither a signing key nor the Docker socket. The container has default memory and CPU limits (`PATCHPLAN_MEMORY_LIMIT`, default 2g; `PATCHPLAN_CPU_LIMIT`, default 2).
+The image build runs the Node, Python and Go test suites. Without `PATCHPLAN_PACKAGES=prebuilt`, it builds its own agent packages labelled `UNSIGNED-DEVELOPMENT`. These cannot be installed and the GUI displays a warning. A locally built signed image is not release approval. The production container has default memory and CPU limits (`PATCHPLAN_MEMORY_LIMIT`, default 2g; `PATCHPLAN_CPU_LIMIT`, default 2).
 
 ### Network boundary and transport (3.3.0)
 
@@ -37,17 +113,19 @@ An HTTPS URL in `PATCHPLAN_ORIGIN` does not prove that traffic to the server is 
 
 | Deployment mode | Configuration | When to use |
 |---|---|---|
-| End-to-end TLS (recommended over LAN) | `compose.home-https.yaml`; the certificate must cover the origin. The proxy connects to the backend over HTTPS and verifies the certificate. `PATCHPLAN_TRUSTED_PROXIES` optionally specifies the proxy address for client address detection and per-source rate limits. | Proxy on another machine, such as Synology, across a shared LAN |
-| Local proxy on the same host (default) | `PATCHPLAN_LISTEN_IP=127.0.0.1`, `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy`. Only the container gateway, through which Docker forwards host-local traffic, can connect. `PATCHPLAN_TRUSTED_PROXIES` overrides the gateway if the Docker configuration differs. | Proxy running on the Ubuntu VM |
+| End-to-end TLS (recommended over LAN) | `compose.home-https.yaml`; the certificate must cover the name used by the proxy to verify the backend (normally the origin). Set `PATCHPLAN_TLS_DIR` to the host directory containing `fullchain.pem` and `privkey.pem`, readable by container UID 1000. Bind the port to the intended host interface. The proxy connects to the backend over HTTPS and verifies the certificate and name. `PATCHPLAN_TRUSTED_PROXIES` optionally specifies the proxy address for client address detection and per-source rate limits. | Proxy on another machine, such as Synology, across a shared LAN |
+| Local proxy on the same host (default) | `PATCHPLAN_LISTEN_IP=127.0.0.1`, `PATCHPLAN_BACKEND_TRANSPORT=loopback-proxy`. Only the container gateway, through which Docker forwards host-local traffic, can connect. `PATCHPLAN_TRUSTED_PROXIES` overrides the gateway if the Docker configuration differs. | Proxy running on the Docker host, including a supported same-host NAS reverse proxy |
 | Isolated HTTP backend network (explicit opt-in) | `PATCHPLAN_BACKEND_TRANSPORT=isolated-http`, `PATCHPLAN_TRUSTED_PROXIES=<proxy IP>/32`, `PATCHPLAN_LISTEN_IP=<backend network address>`. Only the proxy may connect. | Only a dedicated segment without other hosts. **Risk:** passwords, session cookies and agent tokens traverse the segment unencrypted. |
 
 `PATCHPLAN_HOME_ALLOW_HTTP=true` is a test mode only and must not be used in production.
 
-After deployment, check from another LAN host:
+For either proxy mode, preserve Host, set exactly one `X-Forwarded-Proto: https` and pass Authorization unchanged. Do not set an `X-Forwarded-Host` different from Host. The proxy must control the forwarded client address; do not allow clients to supply trusted forwarded headers. Restrict the backend port to the expected source with a firewall that applies to Docker.
+
+After deployment, check from another LAN host. Substitute your own backend address, port and origin. These examples apply to proxy deployments (for a TLS backend, also check that the direct HTTPS port cannot be reached from an unauthorized LAN host):
 
 ```bash
-curl -m 5 -sS -o /dev/null -w '%{http_code}\n' http://"<vm-address>":8089/healthz                         # should be unreachable (firewall) or return 403
-curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-Proto: https' http://"<vm-address>":8089/   # forged header: 403
+curl -m 5 -sS -o /dev/null -w '%{http_code}\n' http://"<vm-address>":8089/healthz                         # HTTP proxy mode: unreachable (firewall) or 403
+curl -m 5 -sS -o /dev/null -w '%{http_code}\n' -H 'X-Forwarded-Proto: https' http://"<vm-address>":8089/   # HTTP proxy mode: unreachable or 403
 curl -sS -o /dev/null -w '%{http_code}\n' https://home.example.se/login                                  # via proxy: 200
 ```
 
@@ -55,13 +133,24 @@ Agents always verify the server certificate against the system trust store. Ther
 
 ### Passwords in files
 
-Environment variables are visible to anyone who can run `docker inspect` on the host. Store passwords in files instead:
+Environment variables are visible to anyone who can run `docker inspect` on the host. Store passwords in files instead. The example uses Bash on the Docker host:
 
 ```bash
+umask 077
 install -d -m 700 secrets
-printf '%s' 'a long unique password' > secrets/home-password && chmod 600 secrets/home-password
-docker compose -f compose.yaml -f compose.secrets.yaml up -d
+# Run only for a new installation; do not overwrite an existing secret.
+if [ ! -e secrets/home-password ]; then
+  read -r -s -p 'New administrator password: ' password
+  printf '\n'
+  printf '%s' "$password" > secrets/home-password
+  unset password
+fi
+chmod 600 secrets/home-password
+# If necessary, as the host administrator, set the owner so UID 1000 can read it.
+sudo chown 1000:1000 secrets/home-password
 ```
+
+Use `compose.secrets.yaml` together with the production Compose copy as shown above. A file-backed Compose secret may retain the source file ownership and mode: confirm the mapped container UID 1000 can read it without granting access to other users (see [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/)). For rootless or user-namespace deployments use the appropriate mapped host UID instead. Keep the host directory private and never log the file contents. For a first installation verify the password meets the minimum before starting the container; do not overwrite a working secret accidentally.
 
 `PATCHPLAN_HOME_PASSWORD` and `PATCHPLAN_SMTP_PASSWORD` remain supported for existing installations; the server warns on startup. Use `PATCHPLAN_SMTP_PASSWORD_FILE` for SMTP in the same way.
 
@@ -69,15 +158,13 @@ docker compose -f compose.yaml -f compose.secrets.yaml up -d
 
 Docker publishes ports using its own NAT and FORWARD rules, evaluated before UFW rules. A host UFW rule therefore does not normally restrict access to a published container port. Use one of these approaches:
 
-- **iptables (Docker default):** add the rule to the `DOCKER-USER` chain, evaluated before Docker's own rules. Example allowing only proxy 192.168.10.5 to reach port 8089:
+- **iptables (Docker default):** restrict the specific published IPv4 address and port in the `DOCKER-USER` chain, evaluated before Docker's own rules. The example uses documentation-only addresses: replace both with the actual Docker host address and the authorized remote proxy address before applying it. This example is for a remote proxy, not a localhost-only binding.
 
   ```bash
-  sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8089 --ctdir ORIGINAL ! -s 192.168.10.5 -j DROP
-  sudo ip6tables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8089 --ctdir ORIGINAL -j DROP
-  sudo netfilter-persistent save
+  sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdst 192.0.2.10 --ctorigdstport 8089 --ctdir ORIGINAL ! -s 192.0.2.20 -j DROP
   ```
 
-  `--ctorigdstport` matches the published port even after Docker rewrites the destination to container port 3000.
+  The original destination address and port match even after Docker rewrites the destination to container port 3000. If IPv6 is published, restrict the specific IPv6 destination and authorized proxy equivalently, or do not publish on IPv6. Check the rules from an unauthorized host and confirm other services still work before making the rules persistent using your host's supported method. Do not flush Docker's rules or change the global forwarding policy.
 - **Docker nftables backend:** add an equivalent rule in a dedicated table with the `forward` hook and priority before Docker's rules, and verify it using the check above.
 - **Network firewall** (router or Synology) permitting only the proxy to reach the VM port.
 
@@ -96,6 +183,8 @@ Home has one administrator account with a password; there is no second factor. F
 A database from before 3.3.0 is refused with `PPH_DATABASE_UNSUPPORTED` and not changed. Keep that volume for its history. Give the stack a new, empty volume and enroll the hosts again; the installation command offers a verified local removal of the old agent first.
 
 ### Restore a backup
+
+For routine backups, create a snapshot in the GUI and export it to storage outside the Docker volume. Keep the deployment configuration and secret files in protected backup storage. See [server upgrades](docs/MAINTENANCE.md#upgrade-the-server) before updating. Use the same Compose project and selected overlays for these commands.
 
 Snapshots are stored in `/data/backups` (`patchplan-<timestamp>-<uuid>.sqlite`). Restore always writes to a new file, `/data/restored.sqlite`, and requires an explicit agent-token choice:
 
@@ -255,8 +344,8 @@ sudo python3 -I scripts/home-setup-isolated.test.py          # installation flow
 python3 -I scripts/check-shared-sources.py && python3 -I scripts/check-git-files.py
 ```
 
-Windows (PowerShell 5.1 and 7): `scripts/*.test.ps1`. CI (`.github/workflows/ci.yml`) runs everything, builds the image and starts it. These are regression tests; real machines are tested with [lab/](lab/README.md).
+Windows (PowerShell 5.1 and 7): `scripts/*.test.ps1`. CI (`.github/workflows/ci.yml`) runs everything, builds the image and starts it. These are developer regression tests; end-to-end release acceptance also runs automatically. The 272-result native machine catalogue in [lab/](lab/README.md) is optional extended validation, not a mandatory release step.
 
 ## License
 
-Copyright (C) 2026 Dick Stenqvist (dosenthegit) and Patchplan contributors. Patchplan code and documentation are licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](https://github.com/dosenthegit/patchplan/blob/main/LICENSE). This applies to Patchplan itself, not to third-party components. Components included with the Docker image keep their own licenses and notices; for example, Trivy is under Apache License 2.0, documented in `licenses/trivy/`. Review each component’s terms before redistributing the image. Source availability requirements apply when you distribute Patchplan or make a modified version available for network use.
+Copyright (C) 2026 Dick Stenqvist (dosenthegit) and Patchplan contributors. Patchplan code and documentation are licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). This applies to Patchplan itself, not to third-party components. Components included with the Docker image keep their own licenses and notices; for example, Trivy is under Apache License 2.0, documented in `licenses/trivy/`. Review each component’s terms before redistributing the image. Source availability requirements apply when you distribute Patchplan or make a modified version available for network use.
