@@ -15,6 +15,7 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 - One CVE decision rule for CI, candidate, gate and publication: no finding of any severity, in the server and the integration image, with a vulnerability database loaded by that run. A release has no exceptions.
 - The release chain, with every test, helper, signer, package verifier and the scanner, must equal a policy revision that the owner approves outside the commit. It is compared before the signing key is used and again before anything is published. A candidate cannot lower its own demands.
 - The public image is written by a separate account with one right, behind the second approval. The job that signs cannot write it. A version is reserved before its first public byte, so an interrupted publication cannot lead to other contents under the same package version.
+- The one-time check of the package rights compares the release chain with the approved policy before it uses the publishing token.
 - The newest CI run of the commit decides; an older green one never hides a failed or unfinished one. Both images are scanned again right before publishing.
 - CI records every test with its log, and the log must prove the expected number of results: a missing, skipped, empty, partial or unknown one refuses the run. New for every commit: 15 agent cases with systemd and apt on amd64 and arm64, the signed Windows package installed and removed on Windows Server 2025, all pages in Chrome, the server upgrade, equal packages from two machines, and a scan of the server image.
 - Server image on Alpine 3.25 with Node.js 26.15.1; older Node.js 26 is refused (CVE-2026-143945). CVE-2023-45853 is gone with Debian 12.
@@ -38,6 +39,7 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 - The database has an identity and a schema version. A migration first writes a verified copy.
 - The demo works again with the current agent generation, and has a test.
 - A mail address that starts with a dot is refused where it is entered: the mail library leaves it out. A report that did not go to every recipient is recorded as partial, never as sent.
+- An alert counts as delivered only when the SMTP server has accepted it for every recipient. Who has got it gets no second copy while the others are tried again, and a saved address that cannot be used is shown as a failed delivery.
 
 ### Simpler
 

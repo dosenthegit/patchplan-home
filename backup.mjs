@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {databaseState} from './database.mjs';
 import {mkdirSync,renameSync,rmSync,readdirSync,existsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {alertRecipients} from './operations.mjs';
 
 const pattern=/^patchplan-\d{13}-[a-f0-9-]{36}\.sqlite$/;
 function verify(file){
@@ -115,22 +116,40 @@ export function service(db,root,schedule,reporting){
     return copying;
   }
   async function alert(to){
-    const previous=read('alerts'),known=new Set(previous?.to===to?previous.keys:[]);
-    const keys=[],lines=[],restart=new Set(schedule.rebootRequiredHosts());
+    const {valid,invalid}=alertRecipients(to),previous=read('alerts'),active=new Map();
+    const restart=new Set(schedule.rebootRequiredHosts());
     for(const h of schedule.ops.health()){
       function add(kind,code){
-        const id=JSON.stringify([h.id,h.channel,code]);
-        keys.push(id);
-        if(!known.has(id))lines.push([h.name,h.channel,kind].join(' · '));
+        active.set(JSON.stringify([h.id,h.channel,code]),[h.name,h.channel,kind].join(' · '));
       }
       if(h.contact==='Offline')add('Offline','offline');
       if(['unknown','failed','action'].includes(h.installation))add('Installation '+h.installation,h.installation+'-'+h.installedAt);
       if(['unknown','failed','action'].includes(h.job)&&h.jobTime!==h.installedAt)add(h.job,h.job+'-'+h.jobTime);
       if(restart.delete(h.id))add('Restart required','restart');
     }
-    if(lines.length)await reporting.notify(to,lines.join('\n'));
-    if(lines.length||previous?.error||previous?.to!==to||keys.length!==known.size)
-      save('alerts',{to,keys,at:lines.length?Date.now():previous?.at});
+    // Everyone on the previous list has got the previous "keys", except what "missing" names for a recipient.
+    // Who is new on the list has got nothing yet.
+    const keys=[...active.keys()],earlier=new Set(previous?.to?alertRecipients(previous.to).valid.keys():[]),missing=new Map();
+    for(const r of valid.keys()){
+      const got=new Set(earlier.has(r)?previous.keys:[]).difference(new Set(previous?.missing?.[r]));
+      const ids=keys.filter(id=>!got.has(id));
+      if(ids.length)missing.set(r,ids);
+    }
+    let at=previous?.at;
+    function store(delivered){
+      const failed=missing.size>0||keys.length>0&&invalid.length>0;
+      if(delivered&&!failed)at=Date.now();
+      const next={to,keys,at,...missing.size&&{missing:Object.fromEntries(missing)},...failed&&{error:true}};
+      if(JSON.stringify(next)!==JSON.stringify(previous))save('alerts',next);
+    }
+    // One message for all who lack the same alerts. Whoever has got it is saved at once and gets no second copy.
+    const groups=Map.groupBy(missing.keys(),r=>JSON.stringify(missing.get(r)));
+    for(const [ids,recipients] of groups){
+      const text=JSON.parse(ids).map(id=>active.get(id)).join('\n');
+      for(const r of await reporting.notify(recipients.map(r=>valid.get(r)),text).catch(()=>[]))missing.delete(r);
+      store(true);
+    }
+    if(!groups.size)store(false);
   }
   return {run,status(){
     const a=read('alerts');

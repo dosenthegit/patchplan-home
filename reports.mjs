@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import nodemailer from 'nodemailer';
 import { InputError, nextDue, wallToInstant } from './schedule.mjs';
 import { makeReportPdf } from './report-pdf.mjs';
+import { alertRecipients, mailbox } from './operations.mjs';
 
 const day = 86_400_000;
 const detailsLimit = 500;
@@ -320,9 +321,15 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
     return query('SELECT DISTINCT json_extract(h.value,?) AS value FROM rollout_workspace w,json_each(w.payload,\'$.hosts\') h WHERE w.id=1')
       .all('$.'+key).map(row=>row.value).filter(value=>typeof value==='string' && value);
   }
-  return {smtpInfo,configured:Boolean(smtp.transporter),api,tick,options,preview,async notify(to,text){
+  // Returns the mailboxes that the SMTP server accepted. Whoever is not among them has not got the message,
+  // also when nothing was reported as rejected.
+  async function notify(to,text) {
+    const {valid}=alertRecipients(to);
     if(!smtp.transporter)throw Error('SMTP unavailable');
-    const sent=await smtp.transporter.sendMail({from:smtp.sender,to,subject:'Patchplan operations',text});
-    if(!sent.accepted?.length||sent.rejected?.length)throw Error('Alert delivery incomplete');
-  },stop:()=>{stopping=true;return pending;}};
+    if(!valid.size)throw Error('No usable alert recipient');
+    const sent=await smtp.transporter.sendMail({from:smtp.sender,to:[...valid.values()].map(address=>({address})),subject:'Patchplan operations',text});
+    const accepted=new Set((sent.accepted??[]).map(mailbox));
+    return [...valid.keys()].filter(key=>accepted.has(key));
+  }
+  return {smtpInfo,configured:Boolean(smtp.transporter),api,tick,options,preview,notify,stop:()=>{stopping=true;return pending;}};
 }
