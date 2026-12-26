@@ -1183,7 +1183,7 @@ test('operations notifications are deduplicated after acceptance',async t=>{
   const calls=[];
   const s={ops:{settings:o.settings,health:()=>[{id:'a',name:'a',channel:'linux',contact:'Offline',job:'failed',jobTime:1}]},rebootRequiredHosts:()=>['a']};
   for(let i=0;i<2;i++){
-    const task=service(f.db,'',s,{notify:async(to,text)=>calls.push(text)});
+    const task=service(f.db,'',s,{notify:async(to,text)=>{calls.push(text);return to;}});
     task.tick();await task.stop();
   }
   assert.equal(calls.length,1);

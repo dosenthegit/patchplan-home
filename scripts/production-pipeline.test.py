@@ -572,6 +572,15 @@ def static():
     assert "if: github.ref == 'refs/heads/main'" in parts['workflow-identity'] and 'needs: workflow-identity' in parts['publishing-identity'] and 'environment: production-publish' in parts['publishing-identity']
     assert re.findall(r'secrets\.([A-Z_]+)',access)==['PATCHPLAN_PUBLISH_TOKEN']==re.findall(r'secrets\.([A-Z_]+)',parts['publishing-identity'])
     assert set(re.findall(r'registry-access-check\.sh (.*)',access))=={'create','check candidate allowed','check acl-test refused','check acl-test allowed','check candidate refused'}
+    # The publishing token there is behind the same comparison as in the release, with the same text (no scanner runs here).
+    job=parts['publishing-identity'];steps=re.split(r'^      - ',job.split('    steps:\n',1)[1],flags=re.M)[1:]
+    assert "if: ${{ github.ref == 'refs/heads/main' && !inputs.create }}" in job and len(steps)==3,steps
+    assert re.fullmatch(r"uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n        with:\n          ref: \$\{\{ github\.sha \}\}\n          fetch-depth: 0 .*\n          persist-credentials: false\n",steps[0]),steps[0]
+    scanner='          echo "SCANNER_SOURCE=$RUNNER_TEMP/approved-policy" >> "$GITHUB_ENV"\n'
+    assert next(iter(texts)).count(scanner)==1 and '      - '+steps[1]==step+next(iter(texts)).replace(scanner,''),steps[1]
+    assert re.search(r'^    env:\n      POLICY_REVISION: \$\{\{ vars\.PATCHPLAN_POLICY_REVISION \}\}\n    steps:$',job,re.M) and access.count('POLICY_REVISION:')==1
+    assert 'secrets.' not in job.split(steps[2],1)[0] and 'scripts/registry-access-check.sh' in steps[2]
+    assert not re.search(r'^        if:|always\(\)|failure\(\)|cancelled\(\)|success\(\)',job,re.M) and 'POLICY' not in parts['workflow-identity']
     others=[(ROOT/'.github/workflows'/n).read_text() for n in ('ci.yml','trivy-review.yml')]
     assert not any('secrets.' in x or 'packages: write' in x or 'environment:' in x or 'production-' in x.replace('production-pipeline','').replace('production-release.yml','') for x in others)
     for n in ('candidate','accept','publish'):

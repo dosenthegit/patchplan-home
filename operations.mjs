@@ -19,6 +19,18 @@ export function windowOpen(host,rules,now) {
   }));
 }
 const valid=v=>typeof v==='string' && v===v.trim() && v.length>0 && v.length<=256 && !/[\x00-\x1f]/.test(v);
+// Alert recipients, checked by the same rule when they are saved and when they are used: an earlier version
+// may have saved what is refused now. A mailbox is known by its local part as written and its domain in lower
+// case. The mail library reports some local parts in quotes, which is the same mailbox.
+export const mailbox=address=>{const at=address.lastIndexOf('@');return address.slice(0,at).replace(/^"([^"\\]*)"$/,'$1')+address.slice(at).toLowerCase();};
+export function alertRecipients(list) {
+  const valid=new Map(),invalid=[];
+  for(const address of (Array.isArray(list)?list:list.split(',')).map(a=>a.trim())){
+    if(!/^(?!\.)[\w.+-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(address))invalid.push(address);
+    else if(!valid.has(mailbox(address)))valid.set(mailbox(address),address);
+  }
+  return {valid,invalid};
+}
 const time=v=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
 export function validateSettings(s) {
   return Number.isInteger(s?.interval??6)&&(s.interval??6)>=1&&(s.interval??6)<=12&&typeof s?.restrict==='boolean' && Array.isArray(s.teams)&&s.teams.length<=2000 &&
@@ -27,7 +39,7 @@ export function validateSettings(s) {
       ['team','system','group'].includes(w?.key)&&valid(w.value)&&time(w.start)&&time(w.end)&&w.start!==w.end&&
       Array.isArray(w.days)&&w.days.length>0&&w.days.length<=7&&w.days.every(n=>Number.isInteger(n)&&n>=0&&n<=6)) &&
     ['days','securityDays','keep','backupHours'].every(k=>Number.isInteger(s[k])&&s[k]>=(k==='backupHours'?0:1)&&s[k]<=(k==='keep'?90:k==='backupHours'?168:365)) &&
-    typeof s.alerts==='string' && s.alerts.length<=1000 && (!s.alerts||s.alerts.split(',').every(a=>/^(?!\.)[\w.+-]+@[a-z\d.-]+\.[a-z]{2,}$/i.test(a.trim())));
+    typeof s.alerts==='string' && s.alerts.length<=1000 && (!s.alerts||!alertRecipients(s.alerts).invalid.length);
 }
 
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {

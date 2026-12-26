@@ -6,7 +6,7 @@
 |---|---|
 | Green CI of the commit, all jobs of `release/ci-contract.json` | Actions, workflow `ci` |
 | Settings of the repository made once: environments without bypass, package access, publishing account, approved policy revision in both environments | *Set up GitHub once* in PRODUCTION-RELEASE.md |
-| Package rights checked with the disposable package | Actions, workflow `registry access check` |
+| Package rights checked with the disposable package, after the approved policy revision is set, and compared by eye with the public package | Actions, workflow `registry access check` without *create*, steps 5 to 8 in PRODUCTION-RELEASE.md |
 | Signed candidate tested and scanned: READY | job `accept` of the release run |
 | PUBLISHED | attested receipt of the same run, then the entry in `release/published-packages.json` |
 

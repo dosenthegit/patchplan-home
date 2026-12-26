@@ -1,6 +1,7 @@
 """Risk plan, approved policy and the refusals of the lab tools. Disposable repositories, no real release."""
 import hashlib
 import json
+import os
 import re
 import runpy
 import shutil
@@ -198,6 +199,37 @@ with tempfile.TemporaryDirectory() as work:
     for name, edit in ordinary.items():
         done = judge(edit)
         assert done.returncode == 0 and 'PASS' in done.stdout, (name, done)
+    # The one-time check of the package rights: the step before the publishing token, as it stands in the workflow,
+    # with the program of the approved commit. A step without a condition runs only when the one before succeeded.
+    access = '.github/workflows/registry-access.yml'
+    gate = (ROOT / access).read_text().split('- name: The approved release policy judges this commit\n', 1)[1].split('        run: |\n', 1)[1].split('      - ', 1)[0].replace('\n          ', '\n').strip()
+
+    def before_token(revision, edit=lambda: None):
+        git(r, 'checkout', '-q', '-f', base)
+        git(r, 'clean', '-qfdx')
+        edit()
+        git(r, 'add', '-A', '-f')
+        git(r, 'commit', '-qm', 'fixture', '--allow-empty')
+        with tempfile.TemporaryDirectory() as temp:
+            env = dict(os.environ, POLICY_REVISION=revision, GITHUB_SHA=git(r, 'rev-parse', 'HEAD'), GITHUB_WORKSPACE=str(r), RUNNER_TEMP=temp)
+            done = subprocess.run(['bash', '-c', gate], cwd=r, env=env, capture_output=True, text=True)
+        git(r, 'worktree', 'prune')
+        return done
+    done = before_token(base)
+    assert done.returncode == 0 and 'PASS' in done.stdout, done
+    done = before_token(base, ordinary['server'])
+    assert done.returncode == 0 and 'PASS' in done.stdout, done
+    git(r, 'checkout', '-q', '-f', base)
+    git(r, 'commit', '-qm', 'beside', '--allow-empty')
+    beside = git(r, 'rev-parse', 'HEAD')
+    change = lambda name: lambda: (r / name).write_text((r / name).read_text() + '\n# changed\n')
+    stopped = {'no revision': ('', None, 'BLOCKED: this environment has no variable'), 'a branch': ('main', None, 'BLOCKED: this environment has no variable'), 'a short ID': (base[:12], None, 'BLOCKED: this environment has no variable'),
+               'an unknown commit': ('0' * 40, None, 'invalid reference'), 'a commit beside': (beside, None, 'not part of the history'),
+               'a changed check': (base, change('scripts/registry-access-check.sh'), 'differs from the approved policy revision'), 'a changed workflow': (base, change(access), 'differs from the approved policy revision')}
+    for name, (revision, edit, needle) in stopped.items():
+        done = before_token(revision, edit or ordinary['server'])
+        assert done.returncode != 0 and needle in done.stdout + done.stderr, (name, done)
+    print(f'PASS: the check of the package rights reaches its publishing token only under the approved policy; {len(stopped)} missing, unknown or differing revisions stop before it')
     # Every test, and everything that a workflow or a release script starts, is part of the control chain.
     chain = P['control_chain'](r, base, RULES)
     judged = {'package.json', 'compose.yaml', 'healthcheck.mjs', 'docs/PRODUCTION-RELEASE.md', 'docs/RELEASE-ACCEPTANCE.md', 'Dockerfile', 'integrations/Dockerfile', 'integrations/service.mjs', 'integrations/sbom.mjs'}  # what is tested, not what tests
@@ -207,7 +239,6 @@ with tempfile.TemporaryDirectory() as work:
     assert not (named - judged | tests) - set(chain), sorted((named - judged | tests) - set(chain))
     print(f'PASS: the program of the approved revision refuses {len(refusals)} changes of tests, helpers, signer, builder, verifiers, scanner and workflows (changed, removed, renamed, added, mode, link), and accepts {len(ordinary)} ordinary changes with base images and dependencies')
 
-import os
 N=runpy.run_path(str(ROOT/'scripts/native-acceptance.py'))
 p='ubuntu-24.04'
 config={'platform':p,'commands':dict.fromkeys(N['NATIVE'][p]['tests'])}
