@@ -1,4 +1,11 @@
 {
  "schema": "patchplan-home-published-packages-v1",
- "releases": []
+ "releases": [
+  {
+   "product": "3.3.0",
+   "packages": "3.3.0",
+   "releaseIndexSha256": "f6ad120064326aa541b2210c6a856a48eb15a589a5dd4f8c1d309e4889b05e3d",
+   "commit": "1a8e62b61bc3090d09374f764a7dd805be6d5cdb"
+  }
+ ]
 }
