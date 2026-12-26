@@ -64,6 +64,24 @@ def wrapper(work):
 
 
 @contextlib.contextmanager
+def guest(start):
+    """The first guest and its network. Both are removed again, also when a start fails."""
+    try: run('sh', '-c', start); yield
+    finally: subprocess.run(['docker', 'rm', '-f', NAME], capture_output=True); subprocess.run(['docker', 'network', 'rm', NET], capture_output=True)
+
+
+def ready(running, probe, log, seconds=120, **k):
+    """Returns when the product's own healthcheck.mjs got 204 from /healthz over the pinned certificate, and never otherwise."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if not running(): sys.exit('the test server is not ready: it stopped while it started\n' + log())
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            if subprocess.run(probe, capture_output=True, timeout=10, **k).returncode == 0: return
+        time.sleep(1)
+    sys.exit(f'the test server is not ready: no answer from /healthz within {seconds} s\n' + log())
+
+
+@contextlib.contextmanager
 def server(work, image, packages, port):
     env = dict(PATCHPLAN_TIMEZONE='Europe/Stockholm', PATCHPLAN_SECURITY_MODE='home', PATCHPLAN_HOME_ALLOW_HTTP='false', PATCHPLAN_BACKEND_TRANSPORT='tls', PATCHPLAN_ORIGIN=f'https://{HOST}:3443', PATCHPLAN_HOME_USERNAME='admin')
     if image:
@@ -72,9 +90,12 @@ def server(work, image, packages, port):
             for f in files: shutil.copy(work / f, work / d)
             run('chown', '-R', '1000:1000', work / d)
         env.update(PATCHPLAN_TLS_CERT_FILE='/run/tls/server.pem', PATCHPLAN_TLS_KEY_FILE='/run/tls/server.key', PATCHPLAN_HOME_PASSWORD_FILE='/run/secret/password')
-        run('docker', 'run', '-d', '--name', NAME + '-server', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m', '-p', f'127.0.0.1:{port}:3000',
-            '-v', f'{work}/tls:/run/tls:ro', '-v', f'{work}/secret:/run/secret:ro', *(x for k, v in env.items() for x in ('-e', f'{k}={v}')), image, stdout=subprocess.DEVNULL)
-        try: yield
+        # The only place that the server can write to, besides /tmp. It is new and private for this run and goes with "work".
+        data = work / 'data'; data.mkdir(mode=0o750); run('chown', '1000:1000', data); name = NAME + '-server'
+        try:
+            run('docker', 'run', '-d', '--name', name, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m', '-p', f'127.0.0.1:{port}:3000',
+                '--mount', f'type=bind,source={data},target=/data', '-v', f'{work}/tls:/run/tls:ro', '-v', f'{work}/secret:/run/secret:ro', *(x for k, v in env.items() for x in ('-e', f'{k}={v}')), image, stdout=subprocess.DEVNULL)
+            ready(lambda: out('docker', 'inspect', '--format', '{{.State.Running}}', name) == 'true', ['docker', 'exec', name, 'node', 'healthcheck.mjs'], lambda: 'its last lines are above'); yield
         finally: subprocess.run(['docker', 'logs', '--tail', '20', NAME + '-server']); subprocess.run(['docker', 'rm', '-f', '-v', NAME + '-server'], capture_output=True)
         return
     app = work / 'app'; app.mkdir()
@@ -88,7 +109,7 @@ def server(work, image, packages, port):
     (work / 'data').mkdir()
     with (work / 'server.log').open('wb') as log:
         p = subprocess.Popen(['node', 'server.mjs'], cwd=app, env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
-        try: yield
+        try: ready(lambda: p.poll() is None, ['node', 'healthcheck.mjs'], lambda: (work / 'server.log').read_text(errors='replace')[-3000:], cwd=app, env={**env, 'PATCHPLAN_PROBE_PORT': str(port)}); yield
         finally: p.terminate(); p.wait(30); link.unlink()
 
 
@@ -150,14 +171,11 @@ def main():
                    platforms={a.platform: dict(ssh=[str(wrapper(work))], known_hosts=str(work / 'ca.pem'), **{k + '_package': str(work / f"releases/{k}/patchplan-home-{rel['next_version']}-{arch}.zip") for k in ('next', 'foreign')},
                                                vm=dict(driver='command', name=NAME, uuid=machine, identity=['docker', 'exec', NAME, 'cat', '/etc/pph-lab-uuid'], disks=['docker', 'inspect', '--format', '{{.Name}}', NAME],
                                                        reset=['sh', '-c', f'docker rm -f {NAME} >/dev/null 2>&1; ' + start, NAME], start=['docker', 'start', NAME], poweroff=['docker', 'kill', NAME]))})
-        (work / 'lab.json').write_text(json.dumps(lab)); (work / 'state').mkdir(); run('sh', '-c', start)
+        (work / 'lab.json').write_text(json.dumps(lab)); (work / 'state').mkdir()
         Container, cases = cases_module(a.platform, arch.split('-')[1]); failed = []
-        with (work / 'switch.log').open('wb') as log, server(work, a.image, packages, port):
+        with guest(start), (work / 'switch.log').open('wb') as log, server(work, a.image, packages, port):
             switch = subprocess.Popen([sys.executable, '-I', str(ROOT / 'lab/switchboard.py'), 'serve', '--lab', str(work / 'lab.json')], stdout=log, stderr=log)
             try:
-                for _ in range(60):
-                    with contextlib.suppress(OSError): socket.create_connection(('127.0.0.1', port), 2).close(); break
-                    time.sleep(1)
                 time.sleep(3)
                 if switch.poll() is not None: sys.exit('the test proxy does not run')
                 for name in names:
@@ -172,7 +190,6 @@ def main():
             finally:
                 switch.terminate(); switch.wait(10)
                 if failed and not a.image: print((work / 'server.log').read_text()[-3000:])
-                subprocess.run(['docker', 'rm', '-f', NAME], capture_output=True); subprocess.run(['docker', 'network', 'rm', NET], capture_output=True)
         doc = dict(kind='container', system=f'{a.platform} {arch}', packagesSha256=hashlib.sha256((packages / 'RELEASE-INDEX.json').read_bytes()).hexdigest(), keyId=key_id, server=a.image or 'source', cases=results)
         (a.output / 'agent-container.json').write_text(json.dumps(doc, indent=1, sort_keys=True) + '\n')
     if failed: sys.exit('FAILED: ' + ', '.join(failed))
