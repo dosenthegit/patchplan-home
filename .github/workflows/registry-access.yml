@@ -35,14 +35,27 @@ jobs:
   publishing-identity:
     # The separate account: only the package with the public settings.
     needs: workflow-identity
-    if: ${{ !inputs.create }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.create }}
     environment: production-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {contents: read}
+    env:
+      POLICY_REVISION: ${{ vars.PATCHPLAN_POLICY_REVISION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0  # the approved revision is an earlier commit
+          persist-credentials: false
+      - name: The approved release policy judges this commit
+        # PATCHPLAN_POLICY_REVISION is a setting of this protected environment, outside every commit. The
+        # program that compares comes from that approved commit, not from the one to be released.
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::BLOCKED: this environment has no variable PATCHPLAN_POLICY_REVISION with a reviewed commit (docs/PRODUCTION-RELEASE.md)'; exit 1; }
+          git worktree add --quiet --detach "$RUNNER_TEMP/approved-policy" "$POLICY_REVISION"
+          python3 -I "$RUNNER_TEMP/approved-policy/scripts/risk-release.py" policy --revision "$POLICY_REVISION" --commit "$GITHUB_SHA" --repository "$GITHUB_WORKSPACE"
       - name: The package with public settings can be written, the candidate package cannot
         env:
           REGISTRY_USER: ${{ vars.PATCHPLAN_PUBLISH_USER }}

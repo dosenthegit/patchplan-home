@@ -72,8 +72,10 @@ The publishing account is a GitHub account of its own (a *machine user*), with t
 2. In *Package settings* of the public package: note the present settings, turn off *Inherit access from repository*, set this repository to **Read** under *Manage Actions access*, and invite the account with the role **Write** under *Manage access*. Accept the invitation as that account.
 3. Do the same for the candidate package, with **Write** for the repository and without the account.
 4. As the account: *Settings → Developer settings → Tokens (classic)*, scope `write:packages` only (clear `repo` if GitHub selects it), expiry 90 days. Save it as the secret `PATCHPLAN_PUBLISH_TOKEN` of the environment `production-publish`, not of the repository, and the name of the account as the variable `PATCHPLAN_PUBLISH_USER` there.
-5. Run *registry access check* with *create*. It makes the empty package `<repository>-acl-test`. Give that package the settings of the table.
-6. Run *registry access check* without *create* and approve it. It begins and cancels an upload with each identity: the workflow may write the candidate package and not the test package, the account the opposite. The public package is never tried. Then compare its settings with those of the test package by eye: that is the one thing no program can read.
+5. Run *registry access check* with *create*. It makes the empty package `<repository>-acl-test`. Give that package the settings of the table. This needs neither the token nor an approved policy.
+6. Review the head of `main`, wait for its green `ci`, and set `PATCHPLAN_POLICY_REVISION` in **both** environments to that commit (below: *The approved policy*). That approves the release chain, not a publication.
+7. Run *registry access check* without *create* and approve it. The job with the token first compares the control chain with the approved policy, as the release does, and stops before the token when the variable is missing or another chain is on `main`. Then each identity begins and cancels an upload: the workflow may write the candidate package and not the test package, the account the opposite. The public package is never tried.
+8. Compare the settings of the public package with those of the test package by eye: that is the one thing no program can read. Make no release before steps 7 and 8 are done.
 
 *Rotation:* before the token expires, make a new one as in step 4, replace the secret, delete the old one. A release refuses a token without an expiry date, with another scope or of another account before it writes anything. *Suspicion of misuse:* delete the token and set the role of the account to Read; no release is then possible, and existing images are unchanged.
 
@@ -81,7 +83,7 @@ The publishing account is a GitHub account of its own (a *machine user*), with t
 
 ### The approved policy
 
-A commit could weaken the checks that judge it. Therefore the control chain must be byte for byte the one of `PATCHPLAN_POLICY_REVISION`, the full ID of a commit on `main` that you have reviewed. The variable is outside every commit, only an administrator can change it, and both the rules and the program that compares are taken from the approved commit. It is compared twice: in `candidate` before the signing key is used, and in `publish` before anything is written. Both environments must name the same commit; a release that was signed under one and is published under another is refused.
+A commit could weaken the checks that judge it. Therefore the control chain must be byte for byte the one of `PATCHPLAN_POLICY_REVISION`, the full ID of a commit on `main` that you have reviewed. The variable is outside every commit, only an administrator can change it, and both the rules and the program that compares are taken from the approved commit. It is compared twice: in `candidate` before the signing key is used, and in `publish` before anything is written. The *registry access check* compares it too, before the publishing token is used. Both environments must name the same commit; a release that was signed under one and is published under another is refused.
 
 The chain is (`protected` in `release/risk-policy.json`):
 
@@ -117,7 +119,7 @@ What remains: the entry point is the workflow file of the release commit, becaus
 | main has a newer commit | Start the release again. |
 | CVE rule refused the scan | Take the corrected version (base image, package, module) in a commit. There is no exception. |
 | older than seven days; artifact integration-image … is expired | Run `ci` again on `main`, then start the release again. |
-| The release chain differs from the approved policy revision | Review the listed files, set the variable in both environments, *Re-run failed jobs*. |
+| The release chain differs from the approved policy revision; this environment has no variable PATCHPLAN_POLICY_REVISION | Review the listed files, set the variable in both environments, *Re-run failed jobs*. The same in *registry access check*. |
 | signed under another release policy | Both environments must name the same revision. Correct them and start a new release. |
 
 **During `publish`:** before the first public byte the job writes the ledger entry of this release (version, package version, hash of the release index, commit) to the branch `ledger/vX.Y.Z`. That is the reservation; its pull request later puts the same entry on `main`. The job may stop after that, after the image was copied or while files are uploaded. Nothing is overwritten or removed. Correct the cause and use ***Re-run failed jobs*** in the same run. It finds out what is there, compares every byte with the approved ones and completes it: reservation only, image tag only, draft without or with some files, or everything published but no receipt. A new commit on `main` does not matter now. Do not start a new run: it would build another image, and it is refused.
