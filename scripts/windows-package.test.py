@@ -49,6 +49,13 @@ foreach ($root in ROOTS) {
 '''
 
 
+# What the maintenance tool says when the task, which starts every minute, runs just then. It has changed nothing and
+# the same command is run again. PowerShell writes its errors in lines of a fixed width, in the middle of a word.
+BUSY = 'PPH_TASK_BUSY', 'task is running', 'Task became active', 'when idle', 'when it is idle', 'Wait until both channels are idle', 'Wait until the agent is idle', 'Channel became active'
+def readable(text): return re.sub(r'\s*_x000D__x000A_(\s*</S><S S="\w+">\s*)?|</?(S|Objs|Obj)\b[^>]*>', '\n', text)
+def busy(text): return any(re.sub(r'\s', '', said) in re.sub(r'\s', '', readable(text)) for said in BUSY)
+
+
 def run(*a, **k): return subprocess.run([str(x) for x in a], check=True, **k)
 def powershell(text): return run('powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';" + text, capture_output=True, text=True).stdout.strip()
 
@@ -83,7 +90,8 @@ def guest(cases, work, lab):
         def maint(self, operation, *more, ok=True, **k):
             for _ in range(8):  # the tool refuses while the task of this minute runs, as it should
                 r = super().maint(operation, *more, ok=False, **k)
-                if not r.returncode or not re.search('PPH_TASK_BUSY|task is running|Task became active|when (it is )?idle', r.stdout + r.stderr): break
+                self.last = f'{operation}: exit {r.returncode}\n{readable(r.stdout + r.stderr)}'
+                if not r.returncode or not busy(r.stdout + r.stderr): break
                 time.sleep(15)
             if ok and r.returncode: raise SystemExit(f'{operation} FAILED ({r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
             return r if not ok else r.stdout.strip()
@@ -202,6 +210,7 @@ def main():
                     print('---', name, flush=True); t = time.time(); step(L); print(f'    {time.time() - t:.0f} s', flush=True)
             except BaseException as e:
                 failed = f'{type(e).__name__}: {e}'; print('FAILED', failed[:4000])
+                print('===== last maintenance command\n' + re.sub(r'home-[a-f0-9]{64}|\b[a-f0-9]{64}\b', '[redacted]', getattr(L, 'last', 'none'))[-3000:])
                 for f in (Path(r'C:\Program Files\PatchplanHomeAgent - Windows Update\runner.log'), work / 'state/stub.log', work / 'switch.log', work / 'server.log'):
                     with contextlib.suppress(OSError): print('=====', f.name, '\n' + re.sub(r'home-[a-f0-9]{64}|\b[a-f0-9]{64}\b', '[redacted]', f.read_text(errors='replace'))[-3000:])
             finally: switch.terminate(); switch.wait(10); L.vm('reset')

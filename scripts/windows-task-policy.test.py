@@ -5,6 +5,7 @@ The behaviour is exercised by scripts/windows-task-policy.test.ps1 in the CI Win
 the native acceptance plan; neither counts as run here.
 """
 import re
+import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +68,17 @@ def main():
     assert runner.count('shutdown.exe') == 2 and 'shutdown.exe' in body(runner, 'Request-WindowsRestart') and runner.count('Request-WindowsRestart') == 2
     go = (ROOT / 'agents/windows/go/runner_windows.go').read_text()
     assert re.search(r'if operation != "execute" \{\s*var cancel context.CancelFunc\s*ctx, cancel = context.WithTimeout', go)
+    # The test of the signed package runs a refused command again while the task runs. It must know every wording of
+    # that refusal, also where PowerShell breaks the line in the middle of a word, and no other refusal.
+    package = runpy.run_path(str(ROOT / 'scripts/windows-package.test.py'), run_name='shared')
+    said = {m for source in ps.values() for m in re.findall(r"throw \(?'([^']*(?:idle|active|is running|BUSY)[^']*)'", source)}
+    other = {m for m in said if m.startswith(('PPH_DEPLOY_BUSY', 'Menu requires an interactive'))}
+    assert len(said - other) >= 11 and len(other) == 3, said
+    for m in said - other:
+        for i in range(len(m) + 1):
+            assert package['busy'](f'<Objs Version="1.1.0.1"><S S="Error">{m[:i]} _x000D__x000A_</S><S S="Error">   {m[i:]}_x000D__x000A_</S></Objs>'), (m, i)
+    for m in other | {'Channel policy differs', 'files differ from the signed release. Nothing was executed.', 'The release index signature is invalid.'}:
+        assert not package['busy'](m), m
     print('PASS (static): Windows tasks have no execution limit and IgnoreNew; old tasks are normalized on upgrade, '
           'resume and repair; nothing stops or kills a running task; the execute step has no timeout; one job engine and one Guard admission per job')
 
