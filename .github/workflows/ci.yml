@@ -90,7 +90,8 @@ jobs:
         # not a release image, and no packages, image or key are published.
         run: python3 -I scripts/ci-evidence.py run image.signed-build -- bash scripts/build-lab-image.sh ci
       - name: Start the final signed prebuilt regression image as UID 1000
-        run: python3 -I scripts/ci-evidence.py run image.signed-start -- bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt
+        # Then once more as the server container of the acceptance test, which a release uses for its candidate.
+        run: python3 -I scripts/ci-evidence.py run image.signed-start -- bash -c 'set -e; bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt; sudo env "PATH=$PATH" python3 -I scripts/image-acceptance-start.py patchplan-home:ci-signed'
       - name: Keep the metadata of both images
         run: cp dev-image-metadata.json signed-test-image-metadata.json "$CI_EVIDENCE/"
       - name: Scan the signed server image with a current database and zero findings

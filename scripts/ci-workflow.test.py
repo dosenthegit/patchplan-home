@@ -224,8 +224,11 @@ def main():
     dev_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci build'
     signed_build = 'bash scripts/build-lab-image.sh ci'
     signed_smoke = 'bash scripts/image-runtime-smoke.sh patchplan-home:ci-signed prebuilt'
-    for command in (dev_smoke, signed_build, signed_smoke):
+    # Both starts of the signed image are one result: the first failure ends the shell with its exit code.
+    signed_start = f"bash -c 'set -e; {signed_smoke}; sudo env \"PATH=$PATH\" python3 -I scripts/image-acceptance-start.py patchplan-home:ci-signed'"
+    for command in (dev_smoke, signed_build, signed_start):
         assert linux.count(' -- ' + command + '\n') == 1, command
+    assert linux.count(signed_smoke) == 1 and linux.count(' run image.signed-start -- ' + signed_start + '\n') == 1
     assert linux.index(dev_smoke) < linux.index(signed_build) < linux.index(signed_smoke)
     # The integration image is built, run, scanned and compared by every run, in this order.
     steps = [f'run integration.{part} -- bash scripts/integration-image.sh {part} "$CI_EVIDENCE/images/integration"\n' for part in ('build', 'runtime', 'scan', 'compare')]
