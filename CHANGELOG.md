@@ -21,6 +21,7 @@ First release of a new generation. Server, packages, agents and Guard are all ve
 - Server image on Alpine 3.25 with Node.js 26.15.1; older Node.js 26 is refused (CVE-2026-143945). CVE-2023-45853 is gone with Debian 12.
 - The server image has BusyBox 1.38.0-r13 instead of the base image's r9 (CVE-2026-124747, CVE-2026-38753, CVE-2026-38755, CVE-2025-60876). The separate integration image has the same packages and Node.js floor, and no npm; CI builds, runs and scans it, also together with the real server, and accepts no finding and no undocumented change.
 - The security review of a Dockerfile accepts only the syntax this repository uses.
+- nodemailer 11.3.1 corrects six advisories that 10.6.10 has: GHSA-ppgq-hq5v-jvjg, GHSA-3p5m-c923-8vwg, GHSA-cmwp-c7pw-77gh, GHSA-6jq5-7362-344c, GHSA-hx48-g5f7-gf47 and GHSA-7pv9-32cg-2c45.
 - Tracked files are checked for credentials, dependencies are audited in CI, and the candidate gets a CycloneDX bill of materials.
 - Rejected results are bounded to 50 files and 16 MiB per host. Before, a hostile server could fill a disk. Evidence of an unresolved hold is never removed.
 
