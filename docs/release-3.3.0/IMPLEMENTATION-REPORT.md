@@ -1,5 +1,7 @@
 # Implementation report 3.3.0
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below.
+
 Base: commit `94c2e77284646c32b69aedf47295cd9c1f20cbd8` (K38, unchanged and still `origin/main`). Work: branch `k38-final`. Nothing was pushed, signed with a production key, published, or changed in an official baseline.
 
 ## Brief to implementation

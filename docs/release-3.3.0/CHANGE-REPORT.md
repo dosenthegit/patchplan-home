@@ -1,5 +1,7 @@
 # Change report: CI corrections
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below.
+
 Base: commit `0e65e5195eb8b435a6fdfbca2c124659dd10af23` (branch `review-3.3.0`). Evidence: CI run `138229672076`. Version 3.3.0 is unchanged.
 
 Only CI and test code changed. No file of the server, the agents, the Guard, the installers or the release gate is different, because none of the three failures was a fault of the product. Nothing was signed for production or published.

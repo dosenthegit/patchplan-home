@@ -1,5 +1,7 @@
 # Answer to the independent review of 3.3.0
 
+> **Historical development record.** This report describes an earlier 3.3.0 work round, not the final release status or current mandatory acceptance procedure. See the [official release record](RELEASE-READINESS.md) and [current release procedure](../PRODUCTION-RELEASE.md). Original findings and results are preserved below.
+
 A second round of corrections to G5–G8 is described in `CHANGE-REPORT.md`. Where the two differ, that one applies.
 
 Every point was first tested as a claim. "Confirmed" means that the fault was reproduced or shown in the code before it was changed.
