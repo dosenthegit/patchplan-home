@@ -239,6 +239,8 @@ def fixture_repo(work, dockerfile_text):
                 'release/published-packages.json', 'release/risk-policy.json', 'release/ci-contract.json', 'release/trust-roots.json'):
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, repo / rel)
+    # Nothing is published here. The real ledger names this version as soon as it is released.
+    (repo / 'release/published-packages.json').write_text('{"schema": "patchplan-home-published-packages-v1", "releases": []}\n')
     (repo / 'Dockerfile').write_text(dockerfile_text)
     (repo / 'server.mjs').write_text('// SYNTHETIC TEST FIXTURE source file\n')
     git(repo, 'init', '-q')
@@ -798,6 +800,7 @@ def evidence_tests(rel, good):
 
 def immutable_tests(rel, good):
     """G2: a published package version keeps its content, also when only the product version changes."""
+    G['read_ledger']((ROOT / 'release/published-packages.json').read_bytes())  # the real one is valid, whatever it lists
     repo = fixture_repo(rel.work, 'FROM node:26@sha256:' + 'c' * 64 + '\n')
     owner, index = rel.keys['owner'], hashlib.sha256((good / 'RELEASE-INDEX.json').read_bytes()).hexdigest()
     version = json.loads((ROOT / 'package.json').read_text())['agentVersion']

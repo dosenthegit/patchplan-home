@@ -265,6 +265,8 @@ class World:
         # What is not simulated elsewhere: the start of the image. CI does it with the real image.
         (self.src / 'scripts/image-runtime-smoke.sh').write_text('#!/usr/bin/env bash\necho "SIMULATED start of $1"\n')
         (self.src / 'release/trust-roots.json').write_text(json.dumps({'schemaVersion': 1, 'roots': roots}))
+        # Nothing is published here. The real ledger names this version as soon as it is released.
+        (self.src / 'release/published-packages.json').write_text('{"schema": "patchplan-home-published-packages-v1", "releases": []}\n')
         first = self.commit('first')
         policy = json.loads((self.src / 'release/risk-policy.json').read_text())
         policy['initialBaseline'] = first
