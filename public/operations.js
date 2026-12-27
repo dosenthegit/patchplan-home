@@ -92,7 +92,7 @@ function addRule(key,r={}){
   $(key).append(line);
 }
 function policy(){
-  const s=data.policy,b=data.status.backup;
+  const s=data.policy,b=data.status.backup,failed=data.status.backupFailure;
   $('policy').innerHTML='<h2>Patch deadlines</h2><div class="actions">'+
     field('Security (days)','securityDays',s.securityDays,'number','required min="1" max="365"')+
     field('Other (days)','days',s.days,'number','required min="1" max="365"')+'</div>'+
@@ -100,11 +100,14 @@ function policy(){
     '<div id="windows"></div><button type="button" class="button" id="addWindow">Add window</button>'+
     '<h2>Operator access</h2><label><input type="checkbox" name="restrict" '+(s.restrict?'checked':'')+'> Restrict operator actions to assigned teams</label>'+
     '<p>Use exact account IDs and team names. Unassigned operators cannot schedule jobs. Read access is unchanged.</p><div id="teams"></div><button class="button" id="addTeam" type="button">Assign team</button>'+
-    '<h2>Email alerts</h2>'+field('Failed or interrupted jobs, offline agents and pending restarts · comma-separated recipients','alerts',s.alerts,'email','multiple')+
+    '<h2>Email alerts</h2>'+field('Failed or interrupted jobs, offline agents, pending restarts and failed backups · comma-separated recipients','alerts',s.alerts,'email','multiple')+
     '<p>'+esc(data.status.mailError?'Delivery failed. Check SMTP.':'Last delivery · '+stamp(data.status.lastMail))+'</p>'+
     '<h2>SQLite backups</h2><div class="actions">'+field('Interval in hours (0 disables)','backupHours',s.backupHours,'number','required min="0" max="168"')+
-    field('Copies to retain','keep',s.keep,'number','required min="1" max="90"')+'</div><p>'+esc(b?(b.error?'Backup failed':'Verified · '+b.name)+' · '+stamp(b.at):'No backup recorded')+
-    '</p><div class="actions"><button type="button" class="button" id="backup">Back up now</button><button class="button primary">Save policies</button></div>';
+    field('Copies to retain','keep',s.keep,'number','required min="1" max="90"')+'</div><p>Last successful backup · '+esc(b?stamp(b.at)+' · '+b.name:'none')+'</p>'+
+    '<p>Last failed backup · '+esc(failed?stamp(failed.at)+(failed.reason==='space'?' · not enough free space':'')+(failed.resolved?' · resolved by a later backup':' · earlier backups are kept, new attempt every five minutes'):'none')+'</p>'+
+    '<p>Next planned backup · '+esc(data.status.backupNext==null?'automatic backups are off':data.status.backupNext<=Date.now()?'within a minute':stamp(data.status.backupNext))+'</p>'+
+    '<p class="muted">Backups are kept on the same volume as the database. They do not replace an external backup: copy them, the deployment configuration and the secret files to other storage.</p>'+
+    '<div class="actions"><button type="button" class="button" id="backup">Back up now</button><button class="button primary">Save policies</button></div>';
   const names=['patch','windows','access','notifications','backup'];
   const form=$('policy');
   const sections=[...form.querySelectorAll('h2')];
@@ -167,8 +170,18 @@ $('policy').onsubmit=e=>{
   });
   load(s).catch(error);
 };
+// Visible on Operations and Settings as long as nobody would be told about a problem.
+function deliveryWarning(){
+  if(!data.status)return '';
+  const missing=[!data.smtpInfo?.configured&&'SMTP is not configured',!data.policy.alerts&&'no alert recipients are set in the server policy file'].filter(Boolean);
+  const failed=data.status.backupFailure;
+  return [missing.length?'Email alerts are off: '+missing.join(' and ')+'. Failed jobs, offline agents and failed backups are only shown here.':'',
+    failed&&!failed.resolved?'The latest database backup failed '+stamp(failed.at)+'. See Settings, Backup.':'',
+    data.policy.backupHours===0?'Automatic backups are switched off.':''].filter(Boolean).join(' ');
+}
 async function load(body){
   data=await api(body);
+  $('warnings').textContent=deliveryWarning();
     refreshed();
   $('notice').textContent=body?'Policies saved.':'';
   $('subtitle').textContent='Overdue from first offer · Security '+data.policy.securityDays+' days · Other '+data.policy.days+' days. Check inventory freshness before acting.';

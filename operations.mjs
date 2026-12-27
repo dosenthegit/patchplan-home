@@ -4,7 +4,7 @@ import {applicationKey} from './windows-central.mjs';
 
 const day=86400000;
 const civil=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-export const defaults={interval:6,windows:[],teams:[],restrict:false,days:30,securityDays:7,alerts:'',backupHours:0,keep:7};
+export const defaults={interval:6,windows:[],teams:[],restrict:false,days:30,securityDays:7,alerts:'',backupHours:24,keep:7};
 export function windowOpen(host,rules,now) {
   const relevant=rules.filter(r=>host[r.key]===r.value);
   if (!relevant.length) return true;

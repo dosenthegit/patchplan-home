@@ -102,6 +102,9 @@ async function scanNextTrivy(platform) {
 
 const reporting = reports(db,schedule.reportInventory,process.env,Date.now,{requireTls:true});
 const tasks=service(db,dataDirectory,schedule,reporting);
+if(!serverPolicy.settings.alerts||!reporting.configured)
+  console.warn('PPH_ALERTS: email alerts are off: '+[!reporting.configured&&'SMTP is not configured',!serverPolicy.settings.alerts&&'no recipients in the server policy file'].filter(Boolean).join(', ')+'. Failures are only shown in the GUI and in this log.');
+if(!serverPolicy.settings.backupHours)console.warn('PPH_BACKUP: automatic backups are switched off (backupHours 0).');
 const sendDueReports = () => reporting.tick().catch(error=>console.error('Reporting:',error.message));
 const clock = setInterval(() => {
   sendDueReports();

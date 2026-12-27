@@ -1179,7 +1179,7 @@ test('restore with kept tokens never re-enables a token revoked after the snapsh
 });
 test('operations notifications are deduplicated after acceptance',async t=>{
   const f=setup(t),o=f.schedule.ops;
-  o.save({...o.settings(),alerts:'ops@example.com'});
+  o.save({...o.settings(),alerts:'ops@example.com',backupHours:0}); // backups are on by default since 3.4.0 and tested in backup.test.mjs
   const calls=[];
   const s={ops:{settings:o.settings,health:()=>[{id:'a',name:'a',channel:'linux',contact:'Offline',job:'failed',jobTime:1}]},rebootRequiredHosts:()=>['a']};
   for(let i=0;i<2;i++){

@@ -1,11 +1,34 @@
 import {DatabaseSync,backup} from 'node:sqlite';
 import {join} from 'node:path';
 import {databaseState} from './database.mjs';
-import {mkdirSync,renameSync,rmSync,readdirSync,existsSync} from 'node:fs';
+import {mkdirSync,renameSync,rmSync,readdirSync,existsSync,lstatSync,statfsSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {alertRecipients} from './operations.mjs';
 
 const pattern=/^patchplan-\d{13}-[a-f0-9-]{36}\.sqlite$/;
+const unfinished=/^(patchplan-\d{13}-[a-f0-9-]{36}\.sqlite)\.tmp(?:-journal|-wal|-shm)?$/;
+const active=new Set(); // copies that this process is writing now
+const spare=16*1024*1024; // left free for the live database on the same volume
+const removeCopy=file=>{for(const s of ['','-journal','-wal','-shm'])rmSync(file+'.tmp'+s,{force:true});};
+// What a process that was killed left behind. Only regular files with the exact name of an unfinished copy;
+// finished backups, copies before a migration and everything else in the folder stay.
+function cleanUnfinished(folder){
+  for(const name of readdirSync(folder)){
+    const base=unfinished.exec(name)?.[1];
+    if(!base||active.has(base))continue;
+    const file=join(folder,name);
+    try{if(lstatSync(file).isFile())rmSync(file,{force:true});}
+    catch(e){console.warn('PPH_BACKUP: could not remove the unfinished copy '+name+': '+(e.code||'error'));}
+  }
+}
+// The newest finished backup that is really in the folder. A file gets this name only after its verification.
+// Names from the future (the clock was wrong) do not count.
+function newestBackup(root,now){
+  let names;
+  try{names=readdirSync(join(root,'backups'));}catch{return null;}
+  const name=names.filter(n=>pattern.test(n)&&Number(n.slice(10,23))<=now+60000).sort().at(-1);
+  return name?{at:Number(name.slice(10,23)),name}:null;
+}
 function verify(file){
   const copy=new DatabaseSync(file,{readOnly:true});
   try {
@@ -21,16 +44,21 @@ export async function snapshot(db,root,keep){
   mkdirSync(folder,{recursive:true,mode:0o700});
   const name='patchplan-'+Date.now()+'-'+randomUUID()+'.sqlite';
   const file=join(folder,name);
+  active.add(name);
   try{
+    cleanUnfinished(folder);
+    const disk=statfsSync(folder),size=db.prepare('PRAGMA page_count').get().page_count*db.prepare('PRAGMA page_size').get().page_size;
+    if(disk.bavail*disk.bsize<size+spare)throw Object.assign(Error('Not enough free space for a backup'),{code:'ENOSPC'});
     await backup(db,file+'.tmp');
     const copy=new DatabaseSync(file+'.tmp');
     try{copy.exec('PRAGMA journal_mode=DELETE');}finally{copy.close();}
     verify(file+'.tmp');
     renameSync(file+'.tmp',file);
+    // Only now, with a new verified backup in place, may an old one go. A failure here does not undo the backup.
     for(const old of readdirSync(folder).filter(n=>pattern.test(n)&&n!==name).sort().reverse().slice(keep-1))
-      rmSync(join(folder,old));
+      try{rmSync(join(folder,old));}catch(e){console.warn('PPH_BACKUP: could not remove the old backup '+old+': '+(e.code||'error'));}
     return name;
-  }finally{rmSync(file+'.tmp',{force:true});}
+  }finally{active.delete(name);removeCopy(file);}
 }
 // Restore to a new file only. Never replace a live database or its WAL.
 // H-13 (3.3.0): the operator must decide about agent tokens. A snapshot contains the tokens that
@@ -108,11 +136,37 @@ if(import.meta.main){
 export function service(db,root,schedule,reporting){
   const read=k=>JSON.parse(db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value||'null');
   const save=(k,v)=>db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
-  let copying,sending,next=0;
+  let copying,sending,next=0,failure;
+  // 3.3.0 kept one record for both results, so a failure hid the last success. "backup" is still written after a
+  // success, for a rollback; the failure has its own record. "since" is the first failure of an unbroken series.
+  function backupFailure(){
+    if(failure)return failure;
+    const old=read('backup');
+    return read('backupFailure')??(old?.error?{at:old.at,since:old.at}:null);
+  }
+  function saveFailure(value){
+    failure=value; // also when the full disk refuses the record
+    try{save('backupFailure',value);}catch(e){console.error('PPH_BACKUP: the backup status could not be saved: '+(e.code||'error'));}
+  }
+  function backupStatus(now=Date.now()){
+    const success=newestBackup(root,now),failed=backupFailure(),hours=schedule.ops.settings().backupHours;
+    const open=failed&&!failed.resolved;
+    return {success,failed,next:!hours?null:open?failed.at+300000:success?success.at+hours*3600000:now};
+  }
+  try{cleanUnfinished(join(root,'backups'));}catch{} // no backup folder yet
   function run(){
     if(!copying)copying=snapshot(db,root,schedule.ops.settings().keep)
-      .then(name=>save('backup',{at:Date.now(),name}))
-      .catch(e=>{save('backup',{at:Date.now(),error:true});throw e;}).finally(()=>{copying=null;});
+      .then(name=>{
+        const failed=backupFailure(); // before the record that 3.3.0 may have left is replaced
+        try{save('backup',{at:Date.now(),name});}catch(e){console.error('PPH_BACKUP: the backup status could not be saved: '+(e.code||'error'));}
+        if(failed&&!failed.resolved)saveFailure({...failed,resolved:true});
+        return name;
+      })
+      .catch(e=>{
+        const at=Date.now(),failed=backupFailure();
+        saveFailure({at,since:failed&&!failed.resolved?failed.since:at,...(e.code==='ENOSPC'||e.errcode===13)&&{reason:'space'}});
+        throw e;
+      }).finally(()=>{copying=null;});
     return copying;
   }
   async function alert(to){
@@ -127,6 +181,10 @@ export function service(db,root,schedule,reporting){
       if(['unknown','failed','action'].includes(h.job)&&h.jobTime!==h.installedAt)add(h.job,h.job+'-'+h.jobTime);
       if(restart.delete(h.id))add('Restart required','restart');
     }
+    // One alert for each unbroken series of failures: the key stays the same until a backup has succeeded.
+    const {failed}=backupStatus();
+    if(failed&&!failed.resolved&&schedule.ops.settings().backupHours)
+      active.set(JSON.stringify(['server','backup','failed-'+failed.since]),'Patchplan server · backup · Failed'+(failed.reason==='space'?' · not enough free space':'')+' · earlier backups are kept');
     // Everyone on the previous list has got the previous "keys", except what "missing" names for a recipient.
     // Who is new on the list has got nothing yet.
     const keys=[...active.keys()],earlier=new Set(previous?.to?alertRecipients(previous.to).valid.keys():[]),missing=new Map();
@@ -152,15 +210,15 @@ export function service(db,root,schedule,reporting){
     if(!groups.size)store(false);
   }
   return {run,status(){
-    const a=read('alerts');
-    return {backup:read('backup'),mailError:a?.error,lastMail:a?.at};
+    const a=read('alerts'),b=backupStatus();
+    return {backup:b.success,backupFailure:b.failed,backupNext:b.next,mailError:a?.error,lastMail:a?.at};
   },tick(){
     const now=Date.now();
     if(next>now)return;
     next=now+60000;
-    const s=schedule.ops.settings(),b=read('backup');
-    if(s.backupHours&&(!b||now-b.at>=(b.error?300000:s.backupHours*3600000)))
-      run().catch(()=>console.error('Database backup failed'));
+    const s=schedule.ops.settings(),due=backupStatus(now).next;
+    if(due!==null&&due<=now&&!copying)
+      run().catch(e=>console.error('PPH_BACKUP: the database backup failed ('+(e.code||'error')+'). Earlier backups are kept. Next attempt in five minutes.'));
     if(!sending&&s.alerts)sending=alert(s.alerts).catch(()=>save('alerts',{...read('alerts'),error:true})).finally(()=>{sending=null;});
   },stop:()=>Promise.allSettled([copying,sending])};
 }
