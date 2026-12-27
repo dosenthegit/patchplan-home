@@ -26,7 +26,8 @@ function setup(t,{file=text,at=Date.parse('2026-12-27T10:00:00Z'),log=[],env={}}
   f.post=async(code,{word=password,user='admin',source='198.51.100.10',cookie}={})=>{
     const body=new URLSearchParams({username:user,password:word,...code!==undefined&&{code}}).toString();
     const req=Object.assign(Readable.from([Buffer.from(body)]),{method:'POST',headers:{origin,'content-type':'application/x-www-form-urlencoded','content-length':String(body.length),...cookie&&{cookie}},patchplanClient:source});
-    const r={};await f.login.handle(req,{writeHead(s,h){r.status=s;r.headers=h;return this;},end(b){r.body=b;}},url,origin);return r;
+    const r={};await f.login.handle(req,{writeHead(s,h){r.status=s;r.headers=h;return this;},end(b){r.body=b;r.before=f.events.map(e=>e.event);}},url,origin);
+    await new Promise(setImmediate);return r;
   };
   f.start();
   return f;
@@ -192,6 +193,7 @@ test('guessing codes with the right password is limited over all addresses, reco
   const blocked=await f.post(f.code(),{source:'10.9.9.9'});
   assert.equal(blocked.status,401,'the right code too, without a hint');
   assert.ok(f.events.some(e=>e.event==='second-factor-refused'&&e.limited));
+  assert.equal(blocked.before.filter(e=>e==='second-factor-refused').length,10,'its own record comes after the answer, so that the time does not tell');
   f.move(15*60*S);
   assert.equal((await f.post(f.code())).status,303);
 });

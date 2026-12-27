@@ -261,7 +261,7 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
     }
     pending++;
     limiter.start(source);
-    let valid;
+    let valid, refused;
     try {
       const match = timingSafeEqual(await derive(submitted,salt,32),proof);
       valid = timingSafeEqual(digest(user),usernameProof) && match;
@@ -272,13 +272,16 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
         const known = valid;
         valid = valid && code>0 && !limited;
         if (valid) factor.use(code);
-        else if (known) { if (!limited) factor.refuse(); audit({event:'second-factor-refused',source,user:username,limited}); }
+        else if (known) { if (!limited) factor.refuse(); refused = {event:'second-factor-refused',source,user:username,limited}; }
       }
     } finally { pending--; limiter.finish(source); }
     if (!valid) {
       const f = limiter.failure(source,user);
       audit({event:'login-failed',source,...userLabel(user),...f});
-      return page(req,res,401,next,invalid);
+      page(req,res,401,next,invalid);
+      // Written after the answer: the time that the audit log takes must not tell that the password was right.
+      if (refused) setImmediate(()=>audit(refused));
+      return;
     }
     limiter.success(source);
     audit({event:'login-succeeded',source,user:username,...factor&&{secondFactor:factor.id}});

@@ -48,14 +48,15 @@ if(serverPolicy.retired.length)
 const access=security(db);
 // H-08: every sign-in decision goes to the container log; successful sign-ins and source
 // blocks also go to the security audit table (at most one block row per second, bounded).
-let lastBlockAudit=0;
+let lastBlockAudit=0,lastCodeAudit=0;
 const factorNote=' · authentication code of secret ';
 const home=homeLogin(process.env,{audit:event=>{
   console.log('PPH_AUTH '+JSON.stringify(event));
   const block=event.event==='login-failed'&&event.blockedSeconds>0;
   const code=event.event==='second-factor-refused'; // the password was right: it is known to somebody
-  if(event.event!=='login-succeeded'&&!((block||code)&&Date.now()-lastBlockAudit>=1000))return;
-  if(block||code)lastBlockAudit=Date.now();
+  if(event.event!=='login-succeeded'&&!(block&&Date.now()-lastBlockAudit>=1000)&&!(code&&Date.now()-lastCodeAudit>=1000))return;
+  if(block)lastBlockAudit=Date.now();
+  if(code)lastCodeAudit=Date.now();
   try{access.record({id:event.user?String(event.user).slice(0,64):'unknown-user:'+String(event.userHash||'?'),role:'sign-in'},'POST','/login',block?429:code?401:303,
     'source '+String(event.source).slice(0,64)+(block?' blocked for '+event.blockedSeconds+' s after '+event.sourceFailures+' failures':'')+
     (code?' had the right password and a wrong or used authentication code'+(event.limited?'; codes are refused for up to 15 minutes':''):'')+(event.secondFactor?factorNote+event.secondFactor:''));}
