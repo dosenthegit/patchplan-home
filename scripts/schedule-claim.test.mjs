@@ -1189,6 +1189,69 @@ test('operations notifications are deduplicated after acceptance',async t=>{
   assert.match(calls[0],/Offline.*\n.*failed.*\n.*Restart required/);
 });
 
+// R03 (3.4.0): a valid registration whose host is gone from the inventory gets no new work of any kind.
+for(const [os,channel,capability] of [['Linux','linux',{trivyEvidence:true}],['Windows','windows-update',{trivyEvidence:true}],['Windows','winget',{}]])
+test('a host that is not in the inventory gets no inventory, scan or job, and its reports are kept: '+channel,t=>{
+  const f=setup(t,{centralTrivy:true}),token=(()=>{
+    f.db.prepare("UPDATE rollout_workspace SET payload=json_set(payload,'$.hosts[0].os',?)").run(os);
+    return f.register('one',channel);
+  })();
+  const payload=f.db.prepare('SELECT payload FROM rollout_workspace').get().payload;
+  const store=value=>f.db.prepare('UPDATE rollout_workspace SET payload=?').run(value);
+  const without=JSON.stringify({hosts:JSON.parse(payload).hosts.filter(h=>h.id!=='one')});
+  const ask={reserveJob:true,inventoryAttemptProtocol:true,...capability},poll=body=>f.api('runner/poll',{...ask,...body},token);
+  const nothing=(r,why)=>assert.deepEqual([r.job,r.inventoryDue,r.inventoryAttempt,r.trivyDue],[null,false,undefined,undefined],why);
+  const row=()=>f.db.prepare('SELECT * FROM runner_inventory WHERE host=? AND channel=?').get('one',channel);
+  // A known host: offered, started, reported.
+  const first=poll();
+  assert.equal(first.inventoryDue,true);assert.match(first.inventoryAttempt,/^[a-f0-9-]{36}$/);
+  store(without);
+  assert.deepEqual(poll({inventoryStart:first.inventoryAttempt}),{job:null,inventoryStartAccepted:false},'an offer from before cannot start');
+  nothing(poll(),'automatic, with an attempt from before');
+  nothing(f.api('runner/poll',{reserveJob:true,...capability},token),'the older way to ask');
+  store(payload);
+  assert.equal(poll({inventoryStart:first.inventoryAttempt}).inventoryStartAccepted,true);
+  // Gone while the scan runs: the report is kept, and nothing new follows.
+  store(without);
+  const snapshot={system:{},updateState:'ok',repoState:'ok',updates:[],repos:[]};
+  const reported=poll({inventory:snapshot,inventoryAttempt:first.inventoryAttempt});
+  assert.equal(reported.inventoryAccepted,true);nothing(reported,'after its own report');
+  assert.equal(row().received,f.time());
+  // Requested by hand before, recurring, and due by age.
+  store(payload);f.api('schedule/inventory/rescan',{host:'one',channel});store(without);
+  nothing(poll(),'by hand');assert.ok(row().scan_requested,'the request is not deleted');
+  f.advance(48*60*minute);nothing(poll(),'by age');
+  // Trivy: contact, queue and claim.
+  if(channel!=='winget'){
+    store(payload);poll();f.db.prepare('UPDATE trivy_scan SET queued=1,available=2 WHERE host=?').run('one');
+    const open=poll();
+    const start=poll({inventoryStart:open.inventoryAttempt});assert.equal(start.inventoryStartAccepted,true);
+    assert.equal(poll({inventory:snapshot,inventoryAttempt:open.inventoryAttempt}).trivyDue,true,'a known host is asked');
+    store(without);
+    nothing(poll(),'queued scan');
+    assert.throws(()=>f.api('runner/poll',{trivy:{action:'claim'}},token),/agent is required/);
+    // Evidence that arrived before the host was removed is not scanned, and not deleted.
+    f.db.prepare('UPDATE trivy_scan SET lease=?,expires=? WHERE host=?').run('lease',f.time()+60*minute,'one');
+    f.db.prepare('INSERT INTO trivy_input(host,lease,payload) VALUES(?,?,?)').run('one','lease',JSON.stringify(os==='Windows'?{platform:'windows'}:{}));
+    assert.equal(f.schedule.nextTrivy(os.toLowerCase()),undefined);
+    assert.equal(f.db.prepare('SELECT count(*) n FROM trivy_input').get().n,1);
+    store(payload);
+    assert.equal(f.schedule.nextTrivy(os.toLowerCase()).host,'one');
+  }
+  // Back in the inventory: everything as usual.
+  store(payload);f.advance(48*60*minute);
+  assert.equal(poll().inventoryDue,true);
+});
+test('a job that runs when its host is removed keeps its receipt, its late result and its local removal',t=>{
+  const f=setup(t),token=f.register('one','windows-update');
+  f.plan('reboot');f.advance(minute);
+  const job=f.poll(token);assert.equal(f.claim(token,job),true);
+  f.db.prepare('UPDATE rollout_workspace SET payload=?').run('{"hosts":[]}');
+  assert.equal(f.claim(token,job),true,'the lost answer to a confirmed start is given again');
+  assert.equal(f.api('runner/report',{id:job.id,state:'verified',message:'Restart verified'},token).ok,true);
+  assert.equal(f.db.prepare('SELECT state FROM schedule_result').get().state,'verified');
+  assert.deepEqual(f.schedule.api('/api/runner/uninstall','POST',{channel:'windows-update'},'Bearer '+token,new URLSearchParams(),'',true),{ok:true});
+});
 // S2 (3.4.0): this check used to depend on "restrict" or on a maintenance window in the policy.
 for(const legacy of [undefined,{},{restrict:true,teams:[{user:'sam',team:'QA'}]}])
 test('no job of any origin reaches a host that is not in the inventory; policy '+JSON.stringify(legacy),t=>{

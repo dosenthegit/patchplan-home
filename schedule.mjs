@@ -679,10 +679,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return removalPoll(runner,now,body,removal);
       }
       if (body.claim !== undefined) return confirmReservation(runner, now, body.claim);
+      // Reports are always kept. New work, also a scan that only reads, needs a host in the inventory.
+      const present=()=>hosts().some(h=>h.id===runner.host);
       const hasResult=body.inventory!==undefined || body.inventoryFailure!==undefined;
       const attempt=inventoryAttempt(runner);
       if (body.inventoryStart!==undefined) {
-        const accepted=Boolean(!hasResult && attempt?.scan_attempt && body.inventoryStart===attempt.scan_attempt);
+        const accepted=Boolean(!hasResult && attempt?.scan_attempt && body.inventoryStart===attempt.scan_attempt && present());
         if (accepted) query(`UPDATE runner_inventory SET scan_started_at=COALESCE(scan_started_at,?)
           WHERE host=? AND channel=?`).run(now,runner.host,runner.channel);
         return {job:null,inventoryStartAccepted:accepted};
@@ -715,7 +717,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           .run(now,JSON.stringify({message:'The Go agent could not read its local job journal after restarting. Refresh the host inventory and verify the interrupted operation.'}),runner.host);
         queueInventory(runner.host,runner.channel,now);
       }
-      const inventoryFields = { inventoryDue:inventory.due(runner,now,body), inventoryAccepted, inventoryFailureRecorded };
+      const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded };
       if (inventoryAccepted) reviewPilots(now);
       const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now);
       const patchBlocked=candidate && patchChannels.includes(candidate.action) &&
@@ -1009,7 +1011,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const reply = poll(runner,now,body);
       query('DELETE FROM agent_uninstalled WHERE host=? AND channel=?').run(runner.host,runner.channel);
       const scanCapability = centralTrivy ? body.trivyEvidence : body.trivyAvailable;
-      if ((runner.channel==='linux' || centralTrivy && runner.channel==='windows-update') && typeof scanCapability==='boolean' && !reply.removal && !body.claim) {
+      if ((runner.channel==='linux' || centralTrivy && runner.channel==='windows-update') && typeof scanCapability==='boolean' && !reply.removal && !body.claim && hosts().some(h=>h.id===runner.host)) {
         trivy.contact(runner.host,scanCapability,now);
         if (centralTrivy && runner.channel==="windows-update" && scanCapability && reply.inventoryAccepted===true) {
           // Reuse the existing SYSTEM evidence protocol. Never replace a live claim.
