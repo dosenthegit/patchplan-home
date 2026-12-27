@@ -1242,7 +1242,7 @@ test('a host that is not in the inventory gets no inventory, scan or job, and it
   store(payload);f.advance(48*60*minute);
   assert.equal(poll().inventoryDue,true);
 });
-test('a job that runs when its host is removed keeps its receipt, its late result and its local removal',t=>{
+test('a job that runs when its host is removed keeps its receipt and its late result; its registration is not cleaned away',t=>{
   const f=setup(t),token=f.register('one','windows-update');
   f.plan('reboot');f.advance(minute);
   const job=f.poll(token);assert.equal(f.claim(token,job),true);
@@ -1250,7 +1250,9 @@ test('a job that runs when its host is removed keeps its receipt, its late resul
   assert.equal(f.claim(token,job),true,'the lost answer to a confirmed start is given again');
   assert.equal(f.api('runner/report',{id:job.id,state:'verified',message:'Restart verified'},token).ok,true);
   assert.equal(f.db.prepare('SELECT state FROM schedule_result').get().state,'verified');
-  assert.deepEqual(f.schedule.api('/api/runner/uninstall','POST',{channel:'windows-update'},'Bearer '+token,new URLSearchParams(),'',true),{ok:true});
+  // As in 3.3.0: a removal receipt needs the host, so the credential stays until an administrator revokes it.
+  assert.throws(()=>f.schedule.api('/api/runner/uninstall','POST',{channel:'windows-update'},'Bearer '+token,new URLSearchParams(),'',true),{status:401});
+  assert.equal(f.db.prepare('SELECT count(*) n FROM schedule_runner').get().n,1);
 });
 // S2 (3.4.0): this check used to depend on "restrict" or on a maintenance window in the policy.
 for(const legacy of [undefined,{},{restrict:true,teams:[{user:'sam',team:'QA'}]}])
