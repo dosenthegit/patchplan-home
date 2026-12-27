@@ -218,6 +218,16 @@ test('the clock is set back while the service runs: ticks, plan and five-minute 
   assert.equal(f.service.status().backup.at,Date.now());
 });
 
+test('one tick a minute by measured time, however often the server asks and wherever the clock goes',async t=>{
+  clock(t);const f=setup(t,{alerts:'ops@example.org'});let asked=0;
+  const s=service(f.db,f.root,{rebootRequiredHosts:()=>{asked++;return [];},ops:{settings:()=>f.settings,health:()=>[]}},{notify:async to=>to},{monotonic:()=>f.mono});
+  for(let i=0;i<60;i++){ // ten minutes of the server's ten seconds, with the clock two days back after the first
+    s.tick();await s.stop();
+    f.mono+=10000;t.mock.timers.setTime(Date.now()+10000-(i===6?48*hour:0));
+  }
+  assert.equal(asked,10);
+});
+
 test('the clock jumps ahead and back many times: no series of backups',async t=>{
   clock(t);const f=setup(t);f.start();await f.tick(minute);
   for(let i=0;i<20;i++){t.mock.timers.setTime(Date.now()+(i%2?-1:1)*48*hour);await f.tick(minute);}
