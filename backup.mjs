@@ -8,7 +8,7 @@ import {alertRecipients} from './operations.mjs';
 const pattern=/^patchplan-\d{13}-[a-f0-9-]{36}\.sqlite$/;
 const unfinished=/^(patchplan-\d{13}-[a-f0-9-]{36}\.sqlite)\.tmp(?:-journal|-wal|-shm)?$/;
 const active=new Set(); // copies that this process is writing now
-const spare=16*1024*1024; // left free for the live database on the same volume
+const spare=16*1024*1024; // to be left free for the live database; a check before the copy, no guarantee
 const removeCopy=file=>{for(const s of ['','-journal','-wal','-shm'])rmSync(file+'.tmp'+s,{force:true});};
 // What a process that was killed left behind. Only regular files with the exact name of an unfinished copy;
 // finished backups, copies before a migration and everything else in the folder stay.
@@ -21,13 +21,17 @@ function cleanUnfinished(folder){
     catch(e){console.warn('PPH_BACKUP: could not remove the unfinished copy '+name+': '+(e.code||'error'));}
   }
 }
-// The newest finished backup that is really in the folder. A file gets this name only after its verification.
-// Names from the future (the clock was wrong) do not count.
-function newestBackup(root,now){
+// The finished backups that are really in the folder, newest first. A file gets its name only after its
+// verification; a folder or link with such a name does not count. A time in the future means that the clock was
+// wrong then or is wrong now: these are kept apart, after the others, because their real age is unknown.
+function finishedBackups(folder,now){
   let names;
-  try{names=readdirSync(join(root,'backups'));}catch{return null;}
-  const name=names.filter(n=>pattern.test(n)&&Number(n.slice(10,23))<=now+60000).sort().at(-1);
-  return name?{at:Number(name.slice(10,23)),name}:null;
+  try{names=readdirSync(folder);}catch{return {dated:[],ahead:[]};}
+  const files=names.filter(n=>{
+    if(!pattern.test(n))return false;
+    try{return lstatSync(join(folder,n)).isFile();}catch{return false;}
+  }).sort().reverse().map(name=>({at:Number(name.slice(10,23)),name}));
+  return {dated:files.filter(f=>f.at<=now+60000),ahead:files.filter(f=>f.at>now+60000)};
 }
 function verify(file){
   const copy=new DatabaseSync(file,{readOnly:true});
@@ -55,7 +59,8 @@ export async function snapshot(db,root,keep){
     verify(file+'.tmp');
     renameSync(file+'.tmp',file);
     // Only now, with a new verified backup in place, may an old one go. A failure here does not undo the backup.
-    for(const old of readdirSync(folder).filter(n=>pattern.test(n)&&n!==name).sort().reverse().slice(keep-1))
+    const {dated,ahead}=finishedBackups(folder,Date.now());
+    for(const old of [...dated,...ahead].map(f=>f.name).filter(n=>n!==name).slice(keep-1))
       try{rmSync(join(folder,old));}catch(e){console.warn('PPH_BACKUP: could not remove the old backup '+old+': '+(e.code||'error'));}
     return name;
   }finally{active.delete(name);removeCopy(file);}
@@ -133,45 +138,66 @@ if(import.meta.main){
   }
   else console.warn('All agent tokens were revoked. Enroll each host again with a fresh code.');
 }
-export function service(db,root,schedule,reporting){
+export function service(db,root,schedule,reporting,{monotonic=()=>performance.now()}={}){
   const read=k=>JSON.parse(db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value||'null');
   const save=(k,v)=>db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
-  let copying,sending,next=0,failure;
+  // Waiting times inside this process use a clock that nobody sets; the calendar decides only what is due.
+  let copying,sending,next=-Infinity,earliest=-Infinity;
+  // What the database could not take is kept here and is the truth until it can: "unsaved" is written again at
+  // every tick. "last" helps when it cannot even be read.
+  const unsaved=new Map(),last=new Map();
+  let saveFault=false,alertFault=false;
+  function flush(){
+    try{for(const [k,v] of unsaved){save(k,v);unsaved.delete(k);}}
+    catch(e){
+      if(!saveFault)console.error('PPH_STATE: the backup and alert status cannot be saved ('+(e.code||'error')+'). It is kept in memory and saved when the database can be written again.');
+      saveFault=true;return;
+    }
+    if(saveFault)console.warn('PPH_STATE: the backup and alert status is saved again.');
+    saveFault=false;
+  }
+  const put=(k,v)=>{last.set(k,v);unsaved.set(k,v);flush();};
+  function get(k){
+    if(unsaved.has(k))return unsaved.get(k);
+    try{last.set(k,read(k));}catch(e){if(!last.has(k))throw e;}
+    return last.get(k);
+  }
   // 3.3.0 kept one record for both results, so a failure hid the last success. "backup" is still written after a
   // success, for a rollback; the failure has its own record. "since" is the first failure of an unbroken series.
   function backupFailure(){
-    if(failure)return failure;
-    const old=read('backup');
-    return read('backupFailure')??(old?.error?{at:old.at,since:old.at}:null);
+    try{
+      const old=get('backup');
+      return get('backupFailure')??(old?.error?{at:old.at,since:old.at}:null);
+    }catch{return null;} // the database cannot be read and nothing is known
   }
-  function saveFailure(value){
-    failure=value; // also when the full disk refuses the record
-    try{save('backupFailure',value);}catch(e){console.error('PPH_BACKUP: the backup status could not be saved: '+(e.code||'error'));}
-  }
+  // "next" is a time of the calendar for the GUI and the decision. A backup is due by the newest one with a
+  // believable time. After any attempt of this process the next one waits five minutes, measured, so that neither
+  // a failure nor a clock that jumps makes a series of attempts.
   function backupStatus(now=Date.now()){
-    const success=newestBackup(root,now),failed=backupFailure(),hours=schedule.ops.settings().backupHours;
-    const open=failed&&!failed.resolved;
-    // A failure from the future (the clock was set back) must not stop the backups until then.
-    return {success,failed,next:!hours?null:open?(failed.at>now?now:failed.at+300000):success?success.at+hours*3600000:now};
+    const {dated,ahead}=finishedBackups(join(root,'backups'),now),failed=backupFailure(),hours=schedule.ops.settings().backupHours;
+    const success=dated[0]??null,open=failed&&!failed.resolved,wait=Math.max(0,earliest-monotonic());
+    // The time of a failure from an earlier process counts unless it is in the future.
+    const due=open?(earliest>-Infinity||failed.at>now?now:failed.at+300000):success?success.at+hours*3600000:now;
+    return {success,ahead:ahead[0]??null,failed,next:hours?Math.max(due,now+wait):null};
   }
   try{cleanUnfinished(join(root,'backups'));}catch{} // no backup folder yet
   function run(){
     if(!copying)copying=snapshot(db,root,schedule.ops.settings().keep)
       .then(name=>{
         const failed=backupFailure(); // before the record that 3.3.0 may have left is replaced
-        try{save('backup',{at:Date.now(),name});}catch(e){console.error('PPH_BACKUP: the backup status could not be saved: '+(e.code||'error'));}
-        if(failed&&!failed.resolved)saveFailure({...failed,resolved:true});
+        put('backup',{at:Date.now(),name});
+        if(failed&&!failed.resolved)put('backupFailure',{...failed,resolved:true});
         return name;
       })
       .catch(e=>{
         const at=Date.now(),failed=backupFailure();
-        saveFailure({at,since:failed&&!failed.resolved?failed.since:at,...(e.code==='ENOSPC'||e.errcode===13)&&{reason:'space'}});
+        put('backupFailure',{at,since:failed&&!failed.resolved?failed.since:at,...(e.code==='ENOSPC'||e.errcode===13)&&{reason:'space'}});
         throw e;
-      }).finally(()=>{copying=null;});
+      }).finally(()=>{copying=null;earliest=monotonic()+300000;});
     return copying;
   }
   async function alert(to){
-    const {valid,invalid}=alertRecipients(to),previous=read('alerts'),active=new Map();
+    const {valid,invalid}=alertRecipients(to),previous=get('alerts'),active=new Map();
     const restart=new Set(schedule.rebootRequiredHosts());
     for(const h of schedule.ops.health()){
       function add(kind,code){
@@ -199,7 +225,7 @@ export function service(db,root,schedule,reporting){
       const failed=missing.size>0||keys.length>0&&invalid.length>0;
       if(delivered&&!failed)at=Date.now();
       const next={to,keys,at,...missing.size&&{missing:Object.fromEntries(missing)},...failed&&{error:true}};
-      if(JSON.stringify(next)!==JSON.stringify(previous))save('alerts',next);
+      if(JSON.stringify(next)!==JSON.stringify(previous))put('alerts',next);
     }
     // One message for all who lack the same alerts. Whoever has got it is saved at once and gets no second copy.
     const groups=Map.groupBy(missing.keys(),r=>JSON.stringify(missing.get(r)));
@@ -211,15 +237,22 @@ export function service(db,root,schedule,reporting){
     if(!groups.size)store(false);
   }
   return {run,status(){
-    const a=read('alerts'),b=backupStatus();
-    return {backup:b.success,backupFailure:b.failed,backupNext:b.next,mailError:a?.error,lastMail:a?.at};
+    let a,unreadable=false;
+    try{a=get('alerts');}catch{unreadable=true;}
+    const b=backupStatus();
+    return {backup:b.success,backupAhead:b.ahead,backupFailure:b.failed,backupNext:b.next,mailError:a?.error||alertFault||unreadable||undefined,lastMail:a?.at,stateError:saveFault};
   },tick(){
-    const now=Date.now();
-    if(next>now)return;
-    next=now+60000;
+    const now=Date.now(),t=monotonic();
+    if(next>t)return;
+    next=t+60000;
+    if(unsaved.size)flush();
     const s=schedule.ops.settings(),due=backupStatus(now).next;
     if(due!==null&&due<=now&&!copying)
       run().catch(e=>console.error('PPH_BACKUP: the database backup failed ('+(e.code||'error')+'). Earlier backups are kept. Next attempt in five minutes.'));
-    if(!sending&&s.alerts)sending=alert(s.alerts).catch(()=>save('alerts',{...read('alerts'),error:true})).finally(()=>{sending=null;});
+    // This path ends here: nothing in it may fail again, and the next tick starts anew.
+    if(!sending&&s.alerts)sending=alert(s.alerts).then(()=>{alertFault=false;},e=>{
+      if(!alertFault)console.error('PPH_ALERTS: the alerts could not be processed ('+(e.code||'error')+'). They are tried again every minute.');
+      alertFault=true;
+    }).finally(()=>{sending=null;});
   },stop:()=>Promise.allSettled([copying,sending])};
 }

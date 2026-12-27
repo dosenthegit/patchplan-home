@@ -91,7 +91,7 @@ function addRule(key,r={}){
   $(key).append(line);
 }
 function policy(){
-  const s=data.policy,b=data.status.backup,failed=data.status.backupFailure;
+  const s=data.policy,b=data.status.backup,failed=data.status.backupFailure,ahead=data.status.backupAhead;
   $('policy').innerHTML='<h2>Patch deadlines</h2><div class="actions">'+
     field('Security (days)','securityDays',s.securityDays,'number','required min="1" max="365"')+
     field('Other (days)','days',s.days,'number','required min="1" max="365"')+'</div>'+
@@ -100,7 +100,8 @@ function policy(){
     '<h2>Email alerts</h2>'+field('Failed or interrupted jobs, offline agents, pending restarts and failed backups · comma-separated recipients','alerts',s.alerts,'email','multiple')+
     '<p>'+esc(data.status.mailError?'Delivery failed. Check SMTP.':'Last delivery · '+stamp(data.status.lastMail))+'</p>'+
     '<h2>SQLite backups</h2><div class="actions">'+field('Interval in hours (0 disables)','backupHours',s.backupHours,'number','required min="0" max="168"')+
-    field('Copies to retain','keep',s.keep,'number','required min="1" max="90"')+'</div><p>Last successful backup · '+esc(b?stamp(b.at)+' · '+b.name:'none')+'</p>'+
+    field('Copies to retain','keep',s.keep,'number','required min="1" max="90"')+'</div><p>Last successful backup · '+esc(b?stamp(b.at)+' · '+b.name:ahead?'its time is uncertain, see below':'none')+'</p>'+
+    (ahead?'<p>Verified backup with a time in the future · '+esc(stamp(ahead.at)+' · '+ahead.name)+' · The clock of the server was wrong when it was made, or is wrong now. It does not count for the plan.</p>':'')+
     '<p>Last failed backup · '+esc(failed?stamp(failed.at)+(failed.reason==='space'?' · not enough free space':'')+(failed.resolved?' · resolved by a later backup':' · earlier backups are kept, new attempt every five minutes'):'none')+'</p>'+
     '<p>Next planned backup · '+esc(data.status.backupNext==null?'automatic backups are off':data.status.backupNext<=Date.now()?'within a minute':stamp(data.status.backupNext))+'</p>'+
     '<p class="muted">Backups are kept on the same volume as the database. They do not replace an external backup: copy them, the deployment configuration and the secret files to other storage.</p>'+
@@ -173,6 +174,8 @@ function deliveryWarning(){
   const failed=data.status.backupFailure;
   return [missing.length?'Email alerts are off: '+missing.join(' and ')+'. Failed jobs, offline agents and failed backups are only shown here.':'',
     failed&&!failed.resolved?'The latest database backup failed '+stamp(failed.at)+'. See Settings, Backup.':'',
+    data.status.stateError?'The server cannot save its backup and alert status. Check the free space and the log. After a restart an alert may be sent twice.':'',
+    data.status.mailError&&data.policy.alerts?'The latest email alert has not reached every recipient. See Settings, Notifications.':'',
     data.policy.backupHours===0?'Automatic backups are switched off.':''].filter(Boolean).join(' ');
 }
 async function load(body){

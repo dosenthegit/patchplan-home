@@ -120,8 +120,9 @@ const clock = setInterval(() => {
   for (const platform of ['linux','windows']) {
     scanNextTrivy(platform).catch(error=>console.error('Central scan:',error.message));
   }
-  try { schedule.tick(); tasks.tick(); }
-  catch (error) { console.error('Scheduler:', error.message); }
+  // Apart: when the database cannot be written, the scheduler fails and the alert about it must still go out.
+  try { schedule.tick(); } catch (error) { console.error('Scheduler:', error.message); }
+  try { tasks.tick(); } catch (error) { console.error('Backup and alerts:', error.message); }
 }, 10_000);
 clock.unref();
 

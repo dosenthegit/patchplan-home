@@ -110,10 +110,10 @@ async function alerting(t,to){
   const reporting=fixture(t,{PATCHPLAN_SMTP_PORT:mail.port,PATCHPLAN_SMTP_MODE:'plain'},false,db);
   const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>({...defaults,backupHours:0,alerts:a.to}),
     health:()=>[...hosts].map(id=>({id,name:id,channel:'linux',contact:'Offline'}))}};
-  const a={...mail,db,hosts,to,reporting,restart(){a.service=service(db,'/nonexistent',schedule,a.reporting);},
+  const a={...mail,db,hosts,to,reporting,mono:0,restart(){a.service=service(db,'/nonexistent',schedule,a.reporting,{monotonic:()=>a.mono});},
     state:()=>JSON.parse(db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value),
     async minute(){
-      t.mock.timers.tick(60000);
+      t.mock.timers.tick(60000);a.mono+=60000;
       const before=mail.envelopes.length;
       a.service.tick();
       await a.service.stop();

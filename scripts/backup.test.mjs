@@ -19,11 +19,11 @@ function setup(t,settings={}){
   const root=mkdtempSync(join(tmpdir(),'pph-backup-'));
   const db=openDatabase(join(root,'patchplan-home.sqlite'));
   t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
-  const f={root,db,folder:join(root,'backups'),settings:{...defaults,...settings},mails:[]};
+  const f={root,db,folder:join(root,'backups'),settings:{...defaults,...settings},mails:[],mono:0};
   const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[]}};
-  f.start=()=>f.service=service(db,root,schedule,{notify:async(to,text)=>{f.mails.push(text);return to;}});
+  f.start=()=>f.service=service(db,root,schedule,{notify:async(to,text)=>{f.mails.push(text);return to;}},{monotonic:()=>f.mono});
   f.files=()=>existsSync(f.folder)?readdirSync(f.folder).sort():[];
-  f.tick=async ms=>{t.mock.timers.tick(ms);f.service.tick();await f.service.stop();return f.service.status();};
+  f.tick=async ms=>{t.mock.timers.tick(ms);f.mono+=ms;f.service.tick();await f.service.stop();return f.service.status();};
   return f;
 }
 const clock=t=>t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-27T10:00:00Z')});
@@ -43,7 +43,7 @@ test('policy: a backup every 24 hours and seven copies unless the file says othe
 
 test('automatic backups run at once and every 24 hours; the planned time and seven copies are kept',async t=>{
   clock(t);const f=setup(t);f.start();
-  assert.deepEqual(f.service.status(),{backup:null,backupFailure:null,backupNext:Date.now(),mailError:undefined,lastMail:undefined});
+  assert.deepEqual(f.service.status(),{backup:null,backupAhead:null,backupFailure:null,backupNext:Date.now(),mailError:undefined,lastMail:undefined,stateError:false});
   let s=await f.tick(minute);
   assert.equal(f.files().length,1);
   assert.deepEqual([s.backup.name,s.backupFailure,s.backupNext],[f.files()[0],null,s.backup.at+24*hour]);
@@ -127,6 +127,118 @@ test('a clock that was wrong and is set back does not stop the backups',async t=
   assert.equal(s.backupNext,Date.now()+24*hour);
   await f.tick(minute);
   assert.equal(f.files().length,2,'and no backup every minute');
+});
+
+// R02
+test('the database refuses every write during a full disk: no unhandled error, one alert for each recipient, and the status is saved later',async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org,b@example.org'}),disk=failing(t);
+  const logs=['error','warn'].map(k=>t.mock.method(console,k,()=>{})),unhandled=[];
+  const seen=e=>unhandled.push(e);process.on('unhandledRejection',seen);t.after(()=>process.off('unhandledRejection',seen));
+  const refuse=new Set(['b@example.org']),sent=[];
+  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[]}};
+  const start=()=>service(f.db,f.root,schedule,{notify:async to=>{const ok=to.filter(r=>!refuse.has(r));sent.push(...ok);return ok;}},{monotonic:()=>f.mono});
+  let s=start();
+  const tick=async ms=>{t.mock.timers.tick(ms);f.mono+=ms;s.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);}; // nobody waits for the results, as in the server
+  await tick(minute);await s.stop();
+  const [good]=f.files();
+  disk.full=true;
+  f.db.exec("CREATE TRIGGER no1 BEFORE INSERT ON ops_state BEGIN SELECT RAISE(FAIL,'disk full'); END");
+  await tick(24*hour);
+  for(let i=0;i<30;i++)await tick(minute);
+  assert.deepEqual(unhandled,[]);
+  assert.deepEqual(sent,['a@example.org'],'accepted once, not repeated');
+  assert.deepEqual(f.files(),[good]);
+  let st=s.status();
+  assert.deepEqual([st.backup.name,st.backupFailure.reason,st.stateError,st.mailError],[good,'space',true,true]);
+  refuse.clear();
+  await tick(minute);await tick(minute);
+  assert.deepEqual(sent,['a@example.org','b@example.org'],'only the missing recipient is tried again');
+  assert.equal(s.status().mailError,undefined);
+  const count=logs.flatMap(l=>l.mock.calls).filter(c=>c.arguments[0].startsWith('PPH_STATE')).length;
+  assert.equal(count,1,'one line, not one for each minute');
+  // Writable again, with nothing new to say: the state is saved all the same, and a restart does not repeat the alert.
+  f.db.exec('DROP TRIGGER no1');
+  await tick(minute);
+  assert.equal(s.status().stateError,false);
+  const saved=JSON.parse(f.db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value);
+  assert.equal(saved.keys.length,1);assert.equal(saved.missing,undefined);
+  s=start();await tick(minute);
+  assert.equal(sent.length,2);
+  disk.full=false;await tick(5*minute);await tick(minute);
+  assert.equal(s.status().backupFailure.resolved,true);
+  disk.full=true;await tick(24*hour);await tick(minute);
+  assert.equal(sent.length,4,'a new series is a new alert for both');
+  assert.deepEqual(unhandled,[]);
+});
+
+test('a database that cannot be read either: the process goes on, says so once, and recovers',async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org'}),errors=t.mock.method(console,'error',()=>{});
+  const unhandled=[],seen=e=>unhandled.push(e);process.on('unhandledRejection',seen);t.after(()=>process.off('unhandledRejection',seen));
+  f.start();await f.tick(minute);
+  f.db.exec('ALTER TABLE ops_state RENAME TO gone');
+  for(let i=0;i<5;i++)await f.tick(minute);
+  assert.equal(f.service.status().mailError,undefined,'what was read before is still known');
+  f.start();for(let i=0;i<5;i++)await f.tick(minute);
+  assert.equal(f.service.status().mailError,true);
+  assert.equal(errors.mock.calls.filter(c=>c.arguments[0].startsWith('PPH_ALERTS')).length,1);
+  f.db.exec('ALTER TABLE gone RENAME TO ops_state');
+  await f.tick(minute);
+  assert.equal(f.service.status().mailError,undefined);
+  assert.deepEqual(unhandled,[]);
+});
+
+// R04
+test('the clock is set back while the service runs: ticks, plan and five-minute attempts go on, and the last backup is still shown',async t=>{
+  clock(t);const f=setup(t),disk=failing(t);quiet(t);f.start();
+  const true0=Date.now();
+  t.mock.timers.setTime(true0+3*24*hour);
+  await f.tick(minute);
+  const [wrong]=f.files();
+  const back=ms=>{t.mock.timers.setTime(Date.now()+ms);};
+  back(-3*24*hour);
+  let s=f.service.status();
+  assert.deepEqual([s.backup,s.backupAhead.name],[null,wrong],'shown, but not as an ordinary time');
+  assert.equal(s.backupNext,Date.now()+5*minute,'not at once: the last attempt was just now');
+  for(let i=0;i<4;i++)await f.tick(minute);
+  assert.equal(f.files().length,1);
+  s=await f.tick(minute);
+  assert.equal(f.files().length,2);
+  assert.deepEqual([s.backup.at,s.backupAhead.name,s.backupNext],[Date.now(),wrong,Date.now()+24*hour]);
+  await f.tick(23*hour);assert.equal(f.files().length,2);
+  // A failure, and the clock goes back and forward between the attempts: each attempt waits five measured minutes.
+  disk.full=true;await f.tick(hour);
+  const attempts=[];
+  for(const jump of [-2*hour,3*hour,-hour,0,-24*hour,24*hour]){
+    back(jump);
+    for(let i=1;i<=5;i++){const before=console.error.mock.callCount();await f.tick(minute);attempts.push(console.error.mock.callCount()-before);}
+  }
+  assert.deepEqual(attempts,Array(6).fill([0,0,0,0,1]).flat());
+  disk.full=false;await f.tick(5*minute);
+  assert.equal(f.service.status().backupFailure.resolved,true);
+  assert.equal(f.service.status().backup.at,Date.now());
+});
+
+test('the clock jumps ahead and back many times: no series of backups',async t=>{
+  clock(t);const f=setup(t);f.start();await f.tick(minute);
+  for(let i=0;i<20;i++){t.mock.timers.setTime(Date.now()+(i%2?-1:1)*48*hour);await f.tick(minute);}
+  assert.ok(f.files().length<=5,'at most one in five minutes: '+f.files().length);
+});
+
+test('retention: backups with a time in the future go first, and only files are counted',async t=>{
+  clock(t);const f=setup(t,{keep:3});quiet(t);
+  mkdirSync(f.folder);
+  const name=(at,n)=>'patchplan-'+at+'-00000000-0000-4000-8000-00000000000'+n+'.sqlite',now=Date.now();
+  const outside=join(f.root,'outside');writeFileSync(outside,'keep');
+  const ahead=[1,2,3].map(n=>name(now+n*24*hour,n)),dated=[4,5].map(n=>name(now-n*24*hour,n));
+  for(const n of [...ahead,...dated])writeFileSync(join(f.folder,n),'x');
+  const folder=name(now-hour,8),link=name(now-hour,9);
+  mkdirSync(join(f.folder,folder));symlinkSync(outside,join(f.folder,link));
+  f.start();
+  let s=f.service.status();
+  assert.deepEqual([s.backup.name,s.backupAhead.name],[dated[0],ahead[2]],'neither the folder nor the link');
+  s=await f.tick(minute);
+  assert.deepEqual(f.files(),[...dated,folder,link,s.backup.name].sort());
+  assert.equal(readFileSync(outside,'utf8'),'keep');
 });
 
 test('leftovers of a killed process are removed; finished, foreign and linked files are not',async t=>{
