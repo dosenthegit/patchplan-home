@@ -11,6 +11,12 @@ What Home protects against, what the local Guard guarantees, and which commands 
 | Local root / SYSTEM | Outside protection boundary | Local root can modify or remove Guard, policy and trust store. Home does not protect against local administrators. |
 | Release builder private key | Exists only with release builder | Must never reside in repository, server image or agent package. Server distributes releases but does not establish trust. |
 
+## Deployment-managed server policy
+
+The deployment administrator controls the read-only server policy file, including automatic email alert recipients, patch deadlines, maintenance windows, team restrictions, inventory/contact thresholds and backup settings. The web administrator cannot persist changes to these policy fields. The SMTP test is a separate operation and does not change alert recipients. Keeping the policy outside the writable database limits persistent policy changes through the application; it does not prevent a compromised process from using its available SMTP or job-submission capabilities. The deployment administrator remains trusted, and startup checks are diagnostics rather than attestation.
+
+Server policy does not grant local agent permissions or change release trust, Guard, replay protection or rollback protection. See [Server policy](SERVER-POLICY.md) for configuration and [SMTP](SMTP.md) for transport and secret handling.
+
 ## Local Guard: guarantees
 
 Guard (`patchplan-guard`) is a locally installed program. It has no network access, runs no commands and uses no paths or keys selected by the server. The agent consults Guard before each job; only `admitted` (0) allows execution.

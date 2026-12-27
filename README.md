@@ -11,6 +11,7 @@ Home is a standalone, self-hosted project for Linux and Windows patch management
 | This file | Installing and running Home |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | Supported architectures, versions and test coverage |
 | [docs/MAINTENANCE.md](docs/MAINTENANCE.md) | Upgrade, rollback, recovery, holds, key rotation |
+| [docs/SERVER-POLICY.md](docs/SERVER-POLICY.md), [docs/SMTP.md](docs/SMTP.md) | Deployment-managed settings, email recipients and SMTP setup |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | What Home protects against and what it does not |
 | [docs/AGENT-PROTOCOL.md](docs/AGENT-PROTOCOL.md) | The complete agent protocol |
 | [docs/PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md), [docs/RELEASE-ACCEPTANCE.md](docs/RELEASE-ACCEPTANCE.md), [docs/RISK-BASED-RELEASE.md](docs/RISK-BASED-RELEASE.md) | Making a release |
@@ -66,6 +67,10 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
 
    For direct TLS or a TLS backend use `COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.home-https.yaml` instead (export it in the same shell). Repeat the same Compose file selection in subsequent commands (or use the equivalent explicit `-f` options). Never use a build or rebuild operation for the production project.
 7. Verify the network boundary before signing in. Check container health, the HTTPS login, and that unauthorized direct backend access is blocked. Then [install agents](#install-an-agent-normal-workflow) with a new one-time enrollment code and independently verified release trust information.
+
+### Optional server policy and email notifications
+
+Settings policy fields are read-only by design, including Email alerts. Configure permanent recipients and other policy values in a private, read-only `server-policy.json` using the supplied `compose.policy.yaml` overlay or an equivalent bind mount. See [Server policy](docs/SERVER-POLICY.md) for installation, defaults and all supported keys. Configure SMTP separately using [SMTP setup](docs/SMTP.md), which supports compatible providers and includes Gmail only as an example. A test email does not save automatic alert recipients. Preserve the existing Compose selection and recreate the workspace without building.
 
 ### Synology Container Manager and Dockhand
 
