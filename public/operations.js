@@ -98,7 +98,7 @@ function policy(){
     '<h2>Maintenance windows · '+esc(data.timeZone)+'</h2><p>Start restrictions apply to installations and restarts. Multiple scopes must overlap. Hosts without matching rules are unrestricted.</p>'+
     '<div id="windows"></div><button type="button" class="button" id="addWindow">Add window</button>'+
     '<h2>Email alerts</h2>'+field('Failed or interrupted jobs, offline agents, pending restarts and failed backups · comma-separated recipients','alerts',s.alerts,'email','multiple')+
-    '<p>'+esc(data.status.mailError?'Delivery failed. Check SMTP.':'Last delivery · '+stamp(data.status.lastMail))+'</p>'+
+    '<p>'+esc(data.status.mailError?'Incomplete. Check SMTP and the server log.':'Last delivery · '+stamp(data.status.lastMail))+'</p>'+
     '<h2>SQLite backups</h2><div class="actions">'+field('Interval in hours (0 disables)','backupHours',s.backupHours,'number','required min="0" max="168"')+
     field('Copies to retain','keep',s.keep,'number','required min="1" max="90"')+'</div><p>Last successful backup · '+esc(b?stamp(b.at)+' · '+b.name:ahead?'its time is uncertain, see below':'none')+'</p>'+
     (ahead?'<p>Verified backup with a time in the future · '+esc(stamp(ahead.at)+' · '+ahead.name)+' · The clock of the server was wrong when it was made, or is wrong now. It does not count for the plan.</p>':'')+
@@ -174,8 +174,8 @@ function deliveryWarning(){
   const failed=data.status.backupFailure;
   return [missing.length?'Email alerts are off: '+missing.join(' and ')+'. Failed jobs, offline agents and failed backups are only shown here.':'',
     failed&&!failed.resolved?'The latest database backup failed '+stamp(failed.at)+'. See Settings, Backup.':'',
-    data.status.stateError?'The server cannot save its backup and alert status. Check the free space and the log. After a restart an alert may be sent twice.':'',
-    data.status.mailError&&data.policy.alerts?'The latest email alert has not reached every recipient. See Settings, Notifications.':'',
+    data.status.stateError?'The server cannot read or save its backup and alert status. Check the free space and the log. After a restart an alert may be sent twice.':'',
+    data.status.mailError&&data.policy.alerts?'An email alert has not reached every recipient, or the state of the hosts could not be read. See Settings, Notifications.':'',
     data.policy.backupHours===0?'Automatic backups are switched off.':''].filter(Boolean).join(' ');
 }
 async function load(body){

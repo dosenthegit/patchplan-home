@@ -144,15 +144,25 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
   // Waiting times inside this process use a clock that nobody sets; the calendar decides only what is due.
   let copying,sending,next=-Infinity,earliest=-Infinity;
   // What the database could not take is kept here and is the truth until it can: "unsaved" is written again at
-  // every tick. "last" helps when it cannot even be read.
-  const unsaved=new Map(),last=new Map();
-  let saveFault=false,alertFault=false;
-  function flush(){
-    try{for(const [k,v] of unsaved){save(k,v);unsaved.delete(k);}}
-    catch(e){
-      if(!saveFault)console.error('PPH_STATE: the backup and alert status cannot be saved ('+(e.code||'error')+'). It is kept in memory and saved when the database can be written again.');
+  // every tick. "last" helps when it cannot even be read. "blind" names what was made here while the earlier record
+  // could not be read: it is joined with that record before it is written.
+  const unsaved=new Map(),last=new Map(),blind=new Set();
+  let saveFault=false,alertFault=false,succeeded=false; // succeeded: a backup, while "backupFailure" is blind
+  // Only the tick reconciles, and only while no alert is being sent: a delivery ends with the record that it began with.
+  function flush(reconciling=false){
+    try{
+      let unread;
+      if(reconciling)try{
+        if(blind.size)reconcile();
+        for(const k of ['backup','backupFailure','alerts'])if(!last.has(k))last.set(k,read(k));
+      }catch(e){unread=e;}
+      for(const [k,v] of unsaved)if(!blind.has(k)){save(k,v);unsaved.delete(k);}
+      if(unread)throw unread;
+    }catch(e){
+      if(!saveFault)console.error('PPH_STATE: the backup and alert status cannot be read or saved ('+(e.code||'error')+'). It is kept in memory and saved when the database works again.');
       saveFault=true;return;
     }
+    if(blind.size)return;
     if(saveFault)console.warn('PPH_STATE: the backup and alert status is saved again.');
     saveFault=false;
   }
@@ -164,17 +174,52 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
   }
   // 3.3.0 kept one record for both results, so a failure hid the last success. "backup" is still written after a
   // success, for a rollback; the failure has its own record. "since" is the first failure of an unbroken series.
-  function backupFailure(){
+  const legacy=old=>old?.error?{at:old.at,since:old.at}:null;
+  // What is known is not hidden by what cannot be read. "known" is false when an earlier failure may exist unseen.
+  function failureState(){
     try{
-      const old=get('backup');
-      return get('backupFailure')??(old?.error?{at:old.at,since:old.at}:null);
-    }catch{return null;} // the database cannot be read and nothing is known
+      const failed=get('backupFailure')??legacy(get('backup'));
+      return {failed:failed?.at?failed:null,known:!blind.has('backupFailure')};
+    }catch{return {failed:null,known:false};}
   }
+  const failureKey=since=>JSON.stringify(['server','backup','failed-'+since]);
+  const isBackup=key=>{const [host,channel]=JSON.parse(key);return host==='server'&&channel==='backup';};
+  // The alerts that a recipient has got according to a record: its "keys", except what "missing" names for them.
+  const receipts=(record,r)=>record?.to&&alertRecipients(record.to).valid.has(r)?record.keys.filter(k=>!record.missing?.[r]?.includes(k)):[];
+  function reconcile(){
+    const stored=new Map(['backup','backupFailure','alerts'].map(k=>[k,read(k)])); // all, or nothing is changed
+    let same=k=>k;
+    if(blind.has('backupFailure')){
+      const earlier=stored.get('backupFailure')??legacy(stored.get('backup')),open=earlier&&!earlier.resolved;
+      let own=unsaved.get('backupFailure');
+      if(!own.at)own=earlier&&{...earlier,resolved:true}; // only a success is known here
+      else if(open&&!succeeded){ // no success between them: one series, and its alert keeps the first name
+        const from=failureKey(own.since),to=failureKey(earlier.since);
+        same=k=>k===from?to:k;
+        own={...own,since:earlier.since};
+      }
+      last.set('backupFailure',own);unsaved.set('backupFailure',own);
+    }
+    const own=unsaved.get('alerts')??last.get('alerts');
+    if(own&&blind.size){
+      const earlier=blind.has('alerts')?stored.get('alerts'):null;
+      const keys=[...new Set([...earlier?.keys??[],...own.keys].map(same))],missing={},{valid,invalid}=alertRecipients(own.to);
+      for(const r of valid.keys()){
+        const got=new Set([...receipts(earlier,r),...receipts(own,r)].map(same)),ids=keys.filter(k=>!got.has(k));
+        if(ids.length)missing[r]=ids;
+      }
+      const lacking=Object.keys(missing).length>0;
+      const joined={to:own.to,keys,at:own.at??earlier?.at,...lacking&&{missing},...(lacking||keys.length>0&&invalid.length>0)&&{error:true}};
+      last.set('alerts',joined);unsaved.set('alerts',joined);
+    }
+    blind.clear();succeeded=false;
+  }
+  flush(true);
   // "next" is a time of the calendar for the GUI and the decision. A backup is due by the newest one with a
   // believable time. After any attempt of this process the next one waits five minutes, measured, so that neither
   // a failure nor a clock that jumps makes a series of attempts.
   function backupStatus(now=Date.now()){
-    const {dated,ahead}=finishedBackups(join(root,'backups'),now),failed=backupFailure(),hours=schedule.ops.settings().backupHours;
+    const {dated,ahead}=finishedBackups(join(root,'backups'),now),{failed}=failureState(),hours=schedule.ops.settings().backupHours;
     const success=dated[0]??null,open=failed&&!failed.resolved,wait=Math.max(0,earliest-monotonic());
     // The time of a failure from an earlier process counts unless it is in the future.
     const due=open?(earliest>-Infinity||failed.at>now?now:failed.at+300000):success?success.at+hours*3600000:now;
@@ -184,57 +229,74 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
   function run(){
     if(!copying)copying=snapshot(db,root,schedule.ops.settings().keep)
       .then(name=>{
-        const failed=backupFailure(); // before the record that 3.3.0 may have left is replaced
+        const {failed,known}=failureState(); // before the record that 3.3.0 may have left is replaced
+        if(!known){blind.add('backup').add('backupFailure');succeeded=true;}
         put('backup',{at:Date.now(),name});
-        if(failed&&!failed.resolved)put('backupFailure',{...failed,resolved:true});
+        if(failed&&!failed.resolved||!known)put('backupFailure',{...failed,resolved:true});
         return name;
       })
       .catch(e=>{
-        const at=Date.now(),failed=backupFailure();
+        const at=Date.now(),{failed,known}=failureState();
+        if(!known)blind.add('backupFailure');
         put('backupFailure',{at,since:failed&&!failed.resolved?failed.since:at,...(e.code==='ENOSPC'||e.errcode===13)&&{reason:'space'}});
         throw e;
       }).finally(()=>{copying=null;earliest=monotonic()+300000;});
     return copying;
   }
   async function alert(to){
-    const {valid,invalid}=alertRecipients(to),previous=get('alerts'),active=new Map();
-    const restart=new Set(schedule.rebootRequiredHosts());
-    for(const h of schedule.ops.health()){
-      function add(kind,code){
-        active.set(JSON.stringify([h.id,h.channel,code]),[h.name,h.channel,kind].join(' · '));
+    const {valid,invalid}=alertRecipients(to),active=new Map(),failure=failureState();
+    // A failed backup is known here and goes out whatever else cannot be read. Alerts about hosts need their state
+    // and the earlier alerts; without one of them nothing about hosts is sent, resolved or forgotten.
+    let previous=null,fault;
+    try{previous=get('alerts');}catch(e){fault=e;}
+    if(blind.has('alerts'))fault=Object.assign(Error('The earlier alerts are not known'),{code:'PPH_EARLIER_ALERTS'});
+    const unknown=Boolean(fault);
+    if(!fault)try{
+      const hosts=new Map(),restart=new Set(schedule.rebootRequiredHosts());
+      for(const h of schedule.ops.health()){
+        function add(kind,code){
+          hosts.set(JSON.stringify([h.id,h.channel,code]),[h.name,h.channel,kind].join(' · '));
+        }
+        if(h.contact==='Offline')add('Offline','offline');
+        if(['unknown','failed','action'].includes(h.installation))add('Installation '+h.installation,h.installation+'-'+h.installedAt);
+        if(['unknown','failed','action'].includes(h.job)&&h.jobTime!==h.installedAt)add(h.job,h.job+'-'+h.jobTime);
+        if(restart.delete(h.id))add('Restart required','restart');
       }
-      if(h.contact==='Offline')add('Offline','offline');
-      if(['unknown','failed','action'].includes(h.installation))add('Installation '+h.installation,h.installation+'-'+h.installedAt);
-      if(['unknown','failed','action'].includes(h.job)&&h.jobTime!==h.installedAt)add(h.job,h.job+'-'+h.jobTime);
-      if(restart.delete(h.id))add('Restart required','restart');
-    }
+      for(const [k,v] of hosts)active.set(k,v);
+    }catch(e){fault=e;}
     // One alert for each unbroken series of failures: the key stays the same until a backup has succeeded.
-    const {failed}=backupStatus();
+    const {failed}=failure;
     if(failed&&!failed.resolved&&schedule.ops.settings().backupHours)
-      active.set(JSON.stringify(['server','backup','failed-'+failed.since]),'Patchplan server · backup · Failed'+(failed.reason==='space'?' · not enough free space':'')+' · earlier backups are kept');
-    // Everyone on the previous list has got the previous "keys", except what "missing" names for a recipient.
+      active.set(failureKey(failed.since),'Patchplan server · backup · Failed'+(failed.reason==='space'?' · not enough free space':'')+' · earlier backups are kept');
+    // Keys that cannot be judged now stay as they are, with who has got them. "missing" is what a recipient lacks.
     // Who is new on the list has got nothing yet.
-    const keys=[...active.keys()],earlier=new Set(previous?.to?alertRecipients(previous.to).valid.keys():[]),missing=new Map();
+    const held=(previous?.keys??[]).filter(k=>!active.has(k)&&(isBackup(k)?!failure.known:fault));
+    const keys=[...active.keys(),...held],missing=new Map(),groups=new Map();
     for(const r of valid.keys()){
-      const got=new Set(earlier.has(r)?previous.keys:[]).difference(new Set(previous?.missing?.[r]));
-      const ids=keys.filter(id=>!got.has(id));
+      const got=new Set(receipts(previous,r)),ids=keys.filter(id=>!got.has(id)),send=JSON.stringify(ids.filter(id=>active.has(id)));
       if(ids.length)missing.set(r,ids);
+      if(send!=='[]')groups.set(send,[...groups.get(send)??[],r]);
     }
     let at=previous?.at;
     function store(delivered){
       const failed=missing.size>0||keys.length>0&&invalid.length>0;
       if(delivered&&!failed)at=Date.now();
       const next={to,keys,at,...missing.size&&{missing:Object.fromEntries(missing)},...failed&&{error:true}};
-      if(JSON.stringify(next)!==JSON.stringify(previous))put('alerts',next);
+      if(unknown&&!previous&&!keys.length||JSON.stringify(next)===JSON.stringify(previous))return;
+      if(unknown)blind.add('alerts');
+      put('alerts',next);
     }
     // One message for all who lack the same alerts. Whoever has got it is saved at once and gets no second copy.
-    const groups=Map.groupBy(missing.keys(),r=>JSON.stringify(missing.get(r)));
-    for(const [ids,recipients] of groups){
-      const text=JSON.parse(ids).map(id=>active.get(id)).join('\n');
-      for(const r of await reporting.notify(recipients.map(r=>valid.get(r)),text).catch(()=>[]))missing.delete(r);
+    for(const [send,recipients] of groups){
+      const ids=JSON.parse(send),text=ids.map(id=>active.get(id)).join('\n');
+      for(const r of await reporting.notify(recipients.map(r=>valid.get(r)),text).catch(()=>[])){
+        const rest=missing.get(r).filter(id=>!ids.includes(id));
+        if(rest.length)missing.set(r,rest);else missing.delete(r);
+      }
       store(true);
     }
     if(!groups.size)store(false);
+    if(fault)throw fault; // what is known has been sent; the rest is reported as incomplete
   }
   return {run,status(){
     let a,unreadable=false;
@@ -245,13 +307,13 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
     const now=Date.now(),t=monotonic();
     if(next>t)return;
     next=t+60000;
-    if(unsaved.size)flush();
+    flush(!sending);
     const s=schedule.ops.settings(),due=backupStatus(now).next;
     if(due!==null&&due<=now&&!copying)
       run().catch(e=>console.error('PPH_BACKUP: the database backup failed ('+(e.code||'error')+'). Earlier backups are kept. Next attempt in five minutes.'));
     // This path ends here: nothing in it may fail again, and the next tick starts anew.
     if(!sending&&s.alerts)sending=alert(s.alerts).then(()=>{alertFault=false;},e=>{
-      if(!alertFault)console.error('PPH_ALERTS: the alerts could not be processed ('+(e.code||'error')+'). They are tried again every minute.');
+      if(!alertFault)console.error('PPH_ALERTS: the alerts could not be processed completely ('+(e.code||'error')+'). A known failed backup is reported all the same. The rest is tried again every minute.');
       alertFault=true;
     }).finally(()=>{sending=null;});
   },stop:()=>Promise.allSettled([copying,sending])};

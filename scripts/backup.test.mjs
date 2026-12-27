@@ -187,6 +187,126 @@ test('a database that cannot be read either: the process goes on, says so once, 
   assert.deepEqual(unhandled,[]);
 });
 
+// R02.1: a known failure is shown and reported whatever else cannot be read.
+const offline=JSON.stringify(['h1','linux','offline']),since=n=>JSON.stringify(['server','backup','failed-'+n]);
+function mailing(t,f){ // like the server: nobody waits for a tick; each message with its recipients
+  const unhandled=[],seen=e=>unhandled.push(e);process.on('unhandledRejection',seen);t.after(()=>process.off('unhandledRejection',seen));
+  const m={refuse:new Set(),sent:[],unhandled,hosts:[],restart:[],fail:{}};
+  const reads=(name,value)=>()=>{if(m.fail[name])throw Object.assign(Error('disk I/O error'),{code:'ERR_SQLITE_ERROR'});return value();};
+  const schedule={rebootRequiredHosts:reads('restart',()=>m.restart),ops:{settings:()=>f.settings,health:reads('health',()=>m.hosts)}};
+  m.start=()=>m.service=service(f.db,f.root,schedule,{notify:async(to,text)=>{
+    const ok=to.filter(r=>!m.refuse.has(r));for(const r of ok)m.sent.push(r[0]+': '+text);return ok;
+  }},{monotonic:()=>f.mono});
+  m.tick=async(ms=minute)=>{t.mock.timers.tick(ms);f.mono+=ms;m.service.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);return m.service.status();};
+  m.saved=k=>JSON.parse(f.db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value??'null');
+  m.save=(k,v)=>f.db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
+  m.hide=()=>f.db.exec('ALTER TABLE ops_state RENAME TO gone');
+  m.show=()=>f.db.exec('ALTER TABLE gone RENAME TO ops_state');
+  return m;
+}
+const failed='Patchplan server · backup · Failed · not enough free space · earlier backups are kept';
+const host={id:'h1',name:'Host 1',channel:'linux',contact:'Offline'};
+
+for(const earlier of ['none','open series'])
+test('nothing can be read since the start (earlier failure: '+earlier+'): the failure is shown and mailed at once, and the earlier record is joined, not replaced',async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org,b@example.org'}),disk=failing(t),m=mailing(t,f),logs=quiet(t);
+  m.start();await m.tick();await m.service.stop();
+  const [good]=f.files(),old=Date.now()-hour,open=earlier==='open series';
+  // Saved before: a@ knows that h1 is offline, b@ does not. With an open series, b@ knows about that one.
+  m.save('alerts',{to:f.settings.alerts,keys:[offline,...open?[since(old)]:[]],at:5,missing:{'a@example.org':open?[since(old)]:[],'b@example.org':[offline]},error:true});
+  if(open)m.save('backupFailure',{at:old,since:old,reason:'space'});
+  m.hosts=[host];m.refuse.add('b@example.org');
+  m.hide();disk.full=true;m.start();
+  await m.tick(24*hour);
+  let s=await m.tick();
+  const first=s.backupFailure.since;
+  assert.deepEqual([s.backup.name,s.backupFailure.reason,s.stateError,s.mailError],[good,'space',true,true]);
+  assert.deepEqual(m.sent,['a: '+failed],'only what is known, before the database is back');
+  for(let i=0;i<12;i++)s=await m.tick();
+  assert.ok(s.backupFailure.at>first);assert.equal(s.backupFailure.since,first,'one series');
+  assert.deepEqual(m.sent,['a: '+failed]);
+  if(!open){m.refuse.clear();await m.tick();assert.deepEqual(m.sent,['a: '+failed,'b: '+failed],'only the missing recipient is tried again');}
+  assert.equal(logs[0].mock.calls.filter(c=>/^PPH_(STATE|ALERTS)/.test(c.arguments[0])).length,2,'one line for each, not one a minute');
+  m.show();m.refuse.clear();
+  s=await m.tick();s=await m.tick();
+  // b@ still lacked the host. Nobody gets anything twice, and an open series keeps its first name.
+  assert.deepEqual(m.sent.slice(open?1:2),['b: Host 1 · linux · Offline']);
+  assert.deepEqual([s.stateError,s.mailError,s.backupFailure.since],[false,undefined,open?old:first]);
+  assert.deepEqual([m.saved('alerts').keys.toSorted(),m.saved('alerts').missing],[[offline,since(open?old:first)].sort(),undefined]);
+  const count=m.sent.length;
+  m.start();await m.tick();await m.tick(5*minute);
+  assert.equal(m.sent.length,count,'a restart repeats nothing');
+  assert.deepEqual(f.files(),[good]);
+  disk.full=false;await m.tick(5*minute);s=await m.tick();
+  assert.equal(s.backupFailure.resolved,true);
+  disk.full=true;await m.tick(24*hour);await m.tick();
+  assert.deepEqual(m.sent.slice(count),['a: '+failed,'b: '+failed],'a new series is a new alert');
+  assert.deepEqual(m.unhandled,[]);
+});
+
+for(const again of [false,true])
+test('a backup succeeds while nothing can be read: the earlier series is over'+(again?', and a later failure is a new one':''),async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org'}),disk=failing(t),m=mailing(t,f),old=Date.now()-hour;quiet(t);
+  m.save('backupFailure',{at:old,since:old});m.save('alerts',{to:'a@example.org',keys:[since(old)],at:5});
+  m.hide();m.start();
+  await m.tick();await m.service.stop();
+  let s=m.service.status();
+  assert.ok(s.backup);assert.equal(s.backupFailure,null);
+  if(again){disk.full=true;await m.tick(24*hour);await m.tick();assert.deepEqual(m.sent,['a: '+failed]);}
+  m.show();await m.tick();s=await m.tick();
+  assert.equal(s.stateError,false);
+  assert.deepEqual([s.backupFailure.resolved,s.backupFailure.since===old,m.sent.length],again?[undefined,false,1]:[true,true,0]);
+  assert.equal(m.saved('alerts').keys.length,again?1:0);
+  assert.match(m.saved('backup').name,/^patchplan-/);
+  assert.deepEqual(m.unhandled,[]);
+});
+
+for(const part of ['health','restart'])
+test('the '+part+' of the hosts cannot be read: a failed backup is mailed, and earlier host alerts are neither resolved nor repeated',async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org,b@example.org'}),disk=failing(t),m=mailing(t,f);quiet(t);
+  m.hosts=[host];m.refuse.add('b@example.org');m.start();await m.tick();
+  assert.deepEqual(m.sent,['a: Host 1 · linux · Offline']);
+  const before=m.saved('alerts');
+  m.fail[part]=true;
+  let s=await m.tick();
+  assert.deepEqual([m.saved('alerts'),s.mailError],[before,true]);
+  disk.full=true;m.hosts=[host,{...host,id:'h2',name:'Host 2'}];
+  await m.tick(24*hour);s=await m.tick();await m.tick();
+  assert.deepEqual(m.sent.slice(1),['a: '+failed]);
+  assert.deepEqual([s.backupFailure.reason,s.mailError,s.stateError],['space',true,false]);
+  assert.ok(m.saved('alerts').keys.includes(offline));
+  m.refuse.clear();await m.tick();
+  assert.deepEqual(m.sent.slice(2),['b: '+failed]);
+  m.start();await m.tick(); // the restart finds the saved state, the hosts still cannot be read
+  assert.equal(m.sent.length,3);
+  disk.full=false;await m.tick(5*minute);await m.service.stop();await m.tick();
+  assert.deepEqual(m.saved('alerts').keys,[offline],'the series is over, the host is still not judged');
+  m.fail={};s=await m.tick();await m.tick();
+  assert.deepEqual(m.sent.slice(3),['a: Host 2 · linux · Offline','b: Host 1 · linux · Offline\nHost 2 · linux · Offline'],'only what each of them lacks');
+  assert.equal(s.mailError,undefined);
+  m.hosts=[];await m.tick();
+  assert.deepEqual(m.saved('alerts').keys,[],'known again: resolved alerts go');
+  assert.deepEqual(m.unhandled,[]);
+});
+
+test('the database comes back while a message is on its way: the earlier alerts are still joined',async t=>{
+  clock(t);const f=setup(t,{alerts:'a@example.org'}),disk=failing(t);quiet(t);
+  f.db.prepare("INSERT INTO ops_state VALUES('alerts',?)").run(JSON.stringify({to:'a@example.org',keys:[offline],at:5}));
+  const old=Date.now()-hour; // the failure continues a series that nobody has been told about
+  f.db.prepare("INSERT INTO ops_state VALUES('backupFailure',?)").run(JSON.stringify({at:old,since:old}));
+  f.db.exec('ALTER TABLE ops_state RENAME TO gone');disk.full=true;
+  let answer;const sent=[];
+  const s=service(f.db,f.root,{rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[host]}},
+    {notify:(to,text)=>{sent.push(text);return new Promise(r=>answer=()=>r(to));}},{monotonic:()=>f.mono});
+  const tick=async()=>{t.mock.timers.tick(minute);f.mono+=minute;s.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);};
+  await tick();await tick();
+  f.db.exec('ALTER TABLE gone RENAME TO ops_state');
+  s.status();await tick();answer();await tick();await tick();
+  assert.deepEqual(sent,[failed]);
+  const {keys,missing}=JSON.parse(f.db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value);
+  assert.deepEqual([keys.toSorted(),missing],[[offline,since(old)].sort(),undefined]);
+});
+
 // R04
 test('the clock is set back while the service runs: ticks, plan and five-minute attempts go on, and the last backup is still shown',async t=>{
   clock(t);const f=setup(t),disk=failing(t);quiet(t);f.start();

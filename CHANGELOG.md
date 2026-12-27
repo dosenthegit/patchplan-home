@@ -19,7 +19,7 @@ Server release. Agents, Guard and packages stay 3.3.0, byte for byte; agent prot
 ### Reliability
 
 - The last successful and the last failed backup are kept apart, and the next planned one is shown. Before, a failure hid the last success.
-- A failed automatic backup is an alert, once for each series of failures. A database that cannot be written, for example on a full disk, neither stops the server nor repeats the alert.
+- A failed automatic backup is an alert, once for each series of failures. A database that cannot be read or written, for example on a full disk, neither stops the server nor holds back or repeats the alert.
 - A clock that is changed does not stop the backups or make a series of attempts. A backup with a time in the future is shown apart.
 - A backup is not started without room for it; earlier copies stay. Unfinished copies of a killed process are removed. An old copy that cannot be removed no longer turns a good backup into a failed one.
 - The GUI and the log say when alerts cannot be sent because SMTP or recipients are missing.
