@@ -197,7 +197,12 @@ function mailing(t,f){ // like the server: nobody waits for a tick; each message
   m.start=()=>m.service=service(f.db,f.root,schedule,{notify:async(to,text)=>{
     const ok=to.filter(r=>!m.refuse.has(r));for(const r of ok)m.sent.push(r[0]+': '+text);return ok;
   }},{monotonic:()=>f.mono});
-  m.tick=async(ms=minute)=>{t.mock.timers.tick(ms);f.mono+=ms;m.service.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);return m.service.status();};
+  m.tick=async(ms=minute)=>{
+    t.mock.timers.tick(ms);f.mono+=ms;
+    m.service.tick();
+    await m.service.stop(); // wait for both tasks started by this tick
+    return m.service.status();
+  };
   m.saved=k=>JSON.parse(f.db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value??'null');
   m.save=(k,v)=>f.db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
   m.hide=()=>f.db.exec('ALTER TABLE ops_state RENAME TO gone');
