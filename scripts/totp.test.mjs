@@ -245,6 +245,7 @@ test('stored step: a used code stays closed after a restart with the clock set b
     for(const back of [120,600,86400]){
       f.log.length=0;f.at-=back*S;f.start();
       f.at+=back*S-60*S;
+      assert.equal((await f.post(code)).status,503,'closed for everybody until a later step, not judged');
       for(let i=0;i<8;i++){assert.notEqual((await f.post(code,{source:'203.0.113.'+i})).status,303,[ahead,back,i].join());f.at+=15*S;}
       f.at-=60*S;
     }
