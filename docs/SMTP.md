@@ -81,6 +81,6 @@ In Settings > Notifications, enter a test recipient and select Send test email. 
 
 To enable automatic alerts, set `alerts` in the deployment-managed [server policy](SERVER-POLICY.md), mount it read-only and recreate the workspace. The Email alerts field remains read-only by design. Scheduled reports are a separate feature with their own recipients, chosen in the GUI; see [Recipients and data](SERVER-POLICY.md#recipients-and-data).
 
-While SMTP or recipients are missing, Operations and Settings say that alerts are off, and the log has `PPH_ALERTS` at every start. Since 3.4.0 failed automatic backups are reported too, once for each series of failures.
+While SMTP or recipients are missing, Operations and Settings say that alerts are off, and the log has `PPH_ALERTS` at every start. Since 3.4.0 failed automatic backups are reported too, once for each series of failures and recipient. In rare cases an alert comes twice; see [Server policy](SERVER-POLICY.md#email-alerts-and-smtp).
 
 If the test works but automatic alerts are absent, check the displayed policy recipients, whether a relevant alert condition exists and the last delivery/error status. Do not bypass the disabled input or relax container security.

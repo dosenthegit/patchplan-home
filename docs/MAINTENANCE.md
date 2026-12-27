@@ -51,20 +51,29 @@ sudo cat secrets/home-totp                                                      
 1. Add an account in the authenticator by hand: any name, this key, *time based*, six digits, 30 seconds. Do not use a website to make a QR code of the key.
 2. Compare the host clock with the phone (`timedatectl` should say that the clock is synchronized).
 3. Append `compose.totp.yaml` to the existing Compose selection and recreate the workspace: `docker compose config --quiet && docker compose up -d --no-build --force-recreate workspace`. In one consolidated file, add its setting and a read-only mount instead.
-4. The log says `Patchplan sign-in: password and authentication code (TOTP)`. Sign in after one minute. Everybody is signed out by the restart.
+4. The log says `Patchplan sign-in: password and authentication code (TOTP)` and nothing with `PPH_TOTP`. The first start with a new key makes `/data/sign-in/`, where the server keeps the last used time step of each key. Sign in after one minute. Everybody is signed out by the restart.
 5. Keep a copy of the key where you keep the other secrets, not on the phone alone.
 
-The server refuses to start when the file is missing, unreadable, empty or too weak. The secret is not in the database, a backup or a log.
+The server refuses to start when the file is missing, unreadable, empty or too weak. The secret is not in the database, a database backup, the files in `/data/sign-in/` or a log.
 
-**Lost phone, or the key may be known:** make a new key as above (delete the old file first), add it to the authenticator, recreate the workspace. This needs access to the Docker host; there is no recovery through the web. The old key is worthless at once and all sessions end.
+**Lost phone, or the key may be known:** make a new key as above (delete the old file first), add it to the authenticator, recreate the workspace. This needs access to the Docker host; there is no recovery through the web. The old key is worthless at once and all sessions end. The new key starts with its own state.
 
-**Switch off:** remove `compose.totp.yaml` from the selection and recreate the workspace.
+**Switch off:** remove `compose.totp.yaml` from the selection and recreate the workspace. Leave `/data/sign-in/` alone: when you switch the same key on again, used codes stay used.
+
+**Restore:**
+
+| What goes back | What to do with the key |
+|---|---|
+| The database alone (README, *Restore a backup*) | Nothing. `/data/sign-in/` is not part of a database backup and stays as it is. |
+| The whole data volume, from a copy or a storage snapshot | Make a new key before you let anybody reach the login again. The stored steps have gone back with the volume, and used codes could work again if the clock was changed too. |
+| Back to 3.3.0 | See [above](#from-330-to-340): there is no second factor. The files stay and count again after the next upgrade. |
 
 | Sign-in page or log | Meaning and action |
 |---|---|
 | *Sign-in opens in … seconds* | Normal for up to one minute after a start. |
 | *The clock of the server is behind an earlier sign-in*, `PPH_TOTP` | Correct the time on the host. If the earlier time was the wrong one, make a new key: the wait belongs to the old one. |
-| *Invalid username, password or authentication code* with a right code | Compare the clocks. A code works once: wait for the next one. |
+| *Invalid username, password or authentication code* with a right code | Compare the clocks. A code works once: wait for the next one. If the log says `PPH_TOTP: a sign-in was refused`, the server could not store the used step: check the free space and the rights of `/data`, then use the next code. |
+| *The server cannot rely on its stored sign-in state*, `PPH_TOTP: sign-in is closed` | The file of this key is damaged, unsafe or missing, or `/data` cannot be written. Agents and jobs go on. If the log names a full disk or missing rights, correct that and restart. Otherwise make a new key. Do not write or delete the file by hand. |
 | `second-factor-refused` in the log, *right password and a wrong or used authentication code* in the audit log | If it was not you, somebody knows the password: change it. With `limited` codes are refused for up to 15 minutes; a restart ends that. |
 
 ## Upgrade an agent

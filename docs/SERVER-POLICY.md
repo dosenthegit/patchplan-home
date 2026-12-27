@@ -108,7 +108,7 @@ Keys are `team`, `system` or `group`; matching is exact. `days` contains 1–7 i
 
 ## Email alerts and SMTP
 
-Automatic alerts cover offline agents, failed/unknown/action-required jobs or installations, pending restarts and failed automatic backups. An unbroken series of failed backups is one alert; after a backup has succeeded, a new failure is a new alert. Without recipients or SMTP nothing is sent: Operations and Settings show a warning and the log has `PPH_ALERTS`. A successful SMTP test verifies submission, not automatic recipient configuration or inbox delivery. See [SMTP setup](SMTP.md) for provider-neutral transport configuration and a Gmail example. After setting `alerts`, verify the recipients in Settings > Notifications and observe a real alert when a relevant condition occurs; do not deliberately disrupt production hosts to generate a test. Alert delivery status is shown in that tab.
+Automatic alerts cover offline agents, failed/unknown/action-required jobs or installations, pending restarts and failed automatic backups. An unbroken series of failed backups is one alert; after a backup has succeeded, a new failure is a new alert. Who has accepted an alert gets it once; the others are tried again. While the database cannot be written, this is kept in memory, the GUI and the log (`PPH_STATE`) say so, and it is saved as soon as possible. If the server stops before that, or before the answer of the mail server has arrived, an alert can come twice: mail and database cannot be made to agree in every crash. Without recipients or SMTP nothing is sent: Operations and Settings show a warning and the log has `PPH_ALERTS`. A successful SMTP test verifies submission, not automatic recipient configuration or inbox delivery. See [SMTP setup](SMTP.md) for provider-neutral transport configuration and a Gmail example. After setting `alerts`, verify the recipients in Settings > Notifications and observe a real alert when a relevant condition occurs; do not deliberately disrupt production hosts to generate a test. Alert delivery status is shown in that tab.
 
 ### Recipients and data
 
@@ -118,7 +118,9 @@ Alert recipients can be changed only in this file, so that a stolen administrato
 
 ## Backup
 
-The server makes a backup when none exists and then every `backupHours`. It checks the free space (the size of the database and 16 MiB), writes a copy under a temporary name, verifies it and only then gives it its final name and removes the oldest one. Settings, Backup shows the last success, the last failure and the next planned time. After a failure the server tries again every five minutes and keeps every earlier backup. Unfinished copies of a killed process are removed at the next start or backup.
+The server makes a backup when none exists and then every `backupHours`. It checks the free space (the size of the database and at least 16 MiB more), writes a copy under a temporary name, verifies it and only then gives it its final name and removes the oldest one. The check comes before the copy. It is no guarantee: the live database and its log can grow meanwhile. Settings, Backup shows the last success, the last failure and the next planned time. After a failure the server tries again every five minutes and keeps every earlier backup.
+
+The five minutes are measured, so a changed clock does not stop or hurry the attempts. A backup whose time is in the future was made while the clock was wrong (or the clock is wrong now). It is shown apart, does not count for the plan, and is the first to go when old copies are removed. Unfinished copies of a killed process are removed at the next start or backup.
 
 The copies are on the data volume. They help after a mistake, not after the loss of the disk or the host. Copy them, this file, `.env` and the secret files to other protected storage, and [test a restore](../README.md#restore-a-backup).
 

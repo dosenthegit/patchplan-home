@@ -207,7 +207,7 @@ docker compose run --rm --no-deps --entrypoint sh workspace -c \
 docker compose start workspace
 ```
 
-`keep` compares against the current database (`/data/patchplan-home.sqlite`) to ensure that a token revoked after the snapshot never becomes valid again. If there is no readable current database, for example after disk failure, `keep` is rejected and only `revoke` is available. Plans and report delivery are paused in the restored database, queued jobs are cancelled and active jobs are marked unknown. The previous database remains in `pre-restore-<timestamp>/`. Sessions end when the server restarts. The restore is recorded in the restored database's security audit log.
+`keep` compares against the current database (`/data/patchplan-home.sqlite`) to ensure that a token revoked after the snapshot never becomes valid again. If there is no readable current database, for example after disk failure, `keep` is rejected and only `revoke` is available. Plans and report delivery are paused in the restored database, queued jobs are cancelled and active jobs are marked unknown. The previous database remains in `pre-restore-<timestamp>/`. The state of the second factor in `/data/sign-in/` is not touched; if you restore the whole volume instead, [make a new key](docs/MAINTENANCE.md#two-factor-sign-in). Sessions end when the server restarts. The restore is recorded in the restored database's security audit log.
 
 ## Signed agent packages
 
