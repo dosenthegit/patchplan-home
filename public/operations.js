@@ -266,7 +266,7 @@ function setupSettings(){
   $('general').innerHTML='<h2>General</h2><p>Patchplan '+esc(data.version)+' · '+esc(data.mode)+' mode</p><p>Time zone · '+esc(data.timeZone)+' · PATCHPLAN_TIMEZONE in Docker Compose</p><p>Date format · DD/MM/YYYY · 24-hour clock</p>';
   const lock=data.serverLock;
   if(lock){
-    $('general').insertAdjacentHTML('beforeend','<h2>Server protection</h2><p>Server policy · Read-only deployment configuration</p><p>Container startup checks · '+(lock.container?'Passed':'Outside verified container')+'</p><p>Contact threshold · '+esc(lock.contactThreshold)+' hours</p><p>DNS certificate enrollment · '+(lock.dnsEnrollment?'Enabled':'Disabled')+'</p><p class="muted">Policy SHA-256 · '+esc(lock.policySHA256)+'</p><p>Changes require deployment access and a container recreation. This view is diagnostic and cannot attest a compromised process.</p>');
+    $('general').insertAdjacentHTML('beforeend','<h2>Server protection</h2><p>Server policy · Read-only deployment configuration</p><p>Sign-in · '+(lock.secondFactor?'Password and authentication code':'Password only')+'</p><p>Container startup checks · '+(lock.container?'Passed':'Outside verified container')+'</p><p>Contact threshold · '+esc(lock.contactThreshold)+' hours</p><p>DNS certificate enrollment · '+(lock.dnsEnrollment?'Enabled':'Disabled')+'</p><p class="muted">Policy SHA-256 · '+esc(lock.policySHA256)+'</p><p>Changes require deployment access and a container recreation. This view is diagnostic and cannot attest a compromised process.</p>');
   }
   const items={general:'General',agents:'Agents',patch:'Patch policies',windows:'Maintenance windows',notifications:'Notifications',integrations:'Integrations',backup:'Backup'};
   $('integrations')?.remove();

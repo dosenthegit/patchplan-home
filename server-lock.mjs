@@ -51,7 +51,7 @@ export function verifyContainer(config=process.env) {
   // Reject symlinked data roots or nested writable application paths.
   if(realpathSync('/data')!=='/data'||(statSync('/data').uid!==1000&&statSync('/data').gid!==1000))
     throw Error('/data must be an independent volume accessible to UID/GID 1000.');
-  for(const name of ['PATCHPLAN_TLS_KEY_FILE','PATCHPLAN_TLS_CERT_FILE','PATCHPLAN_SERVER_POLICY_FILE','PATCHPLAN_HOME_PASSWORD_FILE','PATCHPLAN_GATEWAY_SECRET_FILE',
+  for(const name of ['PATCHPLAN_TLS_KEY_FILE','PATCHPLAN_TLS_CERT_FILE','PATCHPLAN_SERVER_POLICY_FILE','PATCHPLAN_HOME_PASSWORD_FILE','PATCHPLAN_HOME_TOTP_FILE','PATCHPLAN_GATEWAY_SECRET_FILE',
     'PATCHPLAN_SMTP_PASSWORD_FILE',
     'PATCHPLAN_PERMISSION_BASELINE_FILE','PATCHPLAN_TRIVY_CA_FILE','SSL_CERT_FILE'])
     if(config[name])check(config[name]);

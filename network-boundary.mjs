@@ -107,6 +107,9 @@ function parseForwarded(value) {
   return out;
 }
 
+// The address of a "for" parameter: 192.0.2.1, 192.0.2.1:443, [2001:db8::1] or [2001:db8::1]:443.
+const forAddress = value => /^\[([^\]]+)\](?::\d+)?$/.exec(value)?.[1] ?? value.replace(/^([\d.]+):\d+$/, '$1');
+
 export function networkBoundary(env = process.env, {tls = false, gateway = defaultGateway} = {}) {
   const requested = (env.PATCHPLAN_BACKEND_TRANSPORT || '').trim();
   const allowHttp = env.PATCHPLAN_HOME_ALLOW_HTTP === 'true';
@@ -176,7 +179,14 @@ export function networkBoundary(env = process.env, {tls = false, gateway = defau
         return {ok: false, status: 400, message: 'Forwarded protocol contradicts the TLS connection.'};
       }
       // Client address: walk X-Forwarded-For from the right, skipping trusted proxies.
-      const chain = (typeof xff === 'string' ? xff.split(',').map(v => v.trim()) : []).concat(parsed.for ? [parsed.for.replace(/^\[|\]$/g, '').replace(/:\d+$/, '')] : []);
+      // Two headers that name different clients: one of them came from the client itself. Which one the proxy
+      // wrote cannot be known, and the address decides about sign-in limits. So neither is believed.
+      const listed = typeof xff === 'string' ? addressBytes(xff.split(',').at(-1).trim()) : null;
+      const named = parsed.for ? addressBytes(forAddress(parsed.for)) : null;
+      if (xff !== undefined && parsed.for !== undefined && (!listed || !named || String(listed) !== String(named))) {
+        return {ok: false, status: 400, message: 'Conflicting forwarded client addresses. The proxy must set one header and remove the other.'};
+      }
+      const chain = (typeof xff === 'string' ? xff.split(',').map(v => v.trim()) : []).concat(parsed.for ? [forAddress(parsed.for)] : []);
       if (chain.length > 16 || chain.some(v => !addressBytes(v))) return {ok: false, status: 400, message: 'Invalid X-Forwarded-For.'};
       for (let i = chain.length - 1; i >= 0; i--) {
         client = chain[i];

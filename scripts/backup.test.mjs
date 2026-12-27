@@ -127,6 +127,9 @@ test('leftovers of a killed process are removed; finished, foreign and linked fi
   assert.deepEqual(left.filter(n=>n.startsWith(id)),[id]);
   for(const n of ['before-schema-2-1.sqlite','notes.tmp','x'+id+'.tmp'])assert.ok(left.includes(n),n);
   assert.equal(readFileSync(outside,'utf8'),'keep');
+  writeFileSync(join(f.folder,id+'.tmp'),'x'); // also before the next backup, without a restart
+  await f.service.run();
+  assert.equal(existsSync(join(f.folder,id+'.tmp')),false);
 });
 
 test('a process that is really killed during a backup leaves earlier backups intact and nothing unfinished after the next start',async t=>{

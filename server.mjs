@@ -49,15 +49,20 @@ const access=security(db);
 // H-08: every sign-in decision goes to the container log; successful sign-ins and source
 // blocks also go to the security audit table (at most one block row per second, bounded).
 let lastBlockAudit=0;
+const factorNote=' · authentication code of secret ';
 const home=homeLogin(process.env,{audit:event=>{
   console.log('PPH_AUTH '+JSON.stringify(event));
   const block=event.event==='login-failed'&&event.blockedSeconds>0;
-  if(event.event!=='login-succeeded'&&!(block&&Date.now()-lastBlockAudit>=1000))return;
-  if(block)lastBlockAudit=Date.now();
-  try{access.record({id:event.user?String(event.user).slice(0,64):'unknown-user:'+String(event.userHash||'?'),role:'sign-in'},'POST','/login',block?429:303,
-    'source '+String(event.source).slice(0,64)+(block?' blocked for '+event.blockedSeconds+' s after '+event.sourceFailures+' failures':''));}catch{}
-}});
+  const code=event.event==='second-factor-refused'; // the password was right: it is known to somebody
+  if(event.event!=='login-succeeded'&&!((block||code)&&Date.now()-lastBlockAudit>=1000))return;
+  if(block||code)lastBlockAudit=Date.now();
+  try{access.record({id:event.user?String(event.user).slice(0,64):'unknown-user:'+String(event.userHash||'?'),role:'sign-in'},'POST','/login',block?429:code?401:303,
+    'source '+String(event.source).slice(0,64)+(block?' blocked for '+event.blockedSeconds+' s after '+event.sourceFailures+' failures':'')+
+    (code?' had the right password and a wrong or used authentication code'+(event.limited?'; codes are refused for up to 15 minutes':''):'')+(event.secondFactor?factorNote+event.secondFactor:''));}
+  catch(error){console.error('Audit write failed:',error.message);}
+},lastSignIn:id=>db.prepare("SELECT max(at) at FROM security_audit WHERE path='/login' AND status=303 AND substr(subject,-length(?1))=?1").get(factorNote+id).at});
 if(home.configurationError)throw Error(home.configurationError);
+console.log('Patchplan sign-in: password'+(home.secondFactor?' and authentication code (TOTP)':' only')+'.');
 // N-11: environment variables are visible through `docker inspect`; files are the recommended form.
 for(const name of ['PATCHPLAN_HOME_PASSWORD','PATCHPLAN_SMTP_PASSWORD'])
   if(process.env[name]&&!process.env[name+'_FILE'])console.warn(`PPH_SECURITY: ${name} is set as an environment variable (visible to docker inspect). Prefer ${name}_FILE (see compose.secrets.yaml).`);
@@ -305,7 +310,7 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
         if(params.has('overdue'))return respond(res,{rows:ops.overdue()});
         if(params.has('history'))return respond(res,{history:ops.history(params.get('host')||'',(params.get('q')||'').slice(0,160))});
         const s=ops.settings();
-        return respond(res,{timeZone,version,mode:access.mode,autoUpdate:false,serverLock:{...boundary,policyLocked:true,policySHA256:serverPolicy.sha256,contactThreshold:serverPolicy.contactThreshold},
+        return respond(res,{timeZone,version,mode:access.mode,autoUpdate:false,serverLock:{...boundary,policyLocked:true,secondFactor:home.secondFactor,policySHA256:serverPolicy.sha256,contactThreshold:serverPolicy.contactThreshold},
           integrations:admin?integrations.info():undefined,smtp:admin?reporting.configured:undefined,smtpInfo:admin?reporting.smtpInfo:undefined,health:ops.health(),restart:schedule.rebootRequiredHosts(),
           policy:admin?s:{days:s.days,securityDays:s.securityDays},status:admin?tasks.status():null});
       }
