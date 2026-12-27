@@ -1,7 +1,8 @@
 // S4 (3.4.0): optional second factor. Time is given to homeLogin, everything else is the real sign-in code.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import fs,{chmodSync,existsSync,linkSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,statSync,symlinkSync,writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Readable} from 'node:stream';
@@ -14,9 +15,10 @@ const step=t=>Math.floor(t/30000);
 function setup(t,{file=text,at=Date.parse('2026-12-27T10:00:00Z'),log=[],env={}}={}){
   const dir=mkdtempSync(join(tmpdir(),'pph-totp-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const path=join(dir,'totp');if(file!==null)writeFileSync(path,file);
-  const f={at,mono:0,events:[],log};
+  const f={at,mono:0,events:[],log,dir};
+  f.state=()=>join(dir,'sign-in',readdirSync(join(dir,'sign-in')).find(n=>n.endsWith('.json')));
   f.start=(change={})=>{
-    f.login=homeLogin({PATCHPLAN_HOME_USERNAME:'admin',PATCHPLAN_HOME_PASSWORD:password,PATCHPLAN_HOME_TOTP_FILE:path,...env,...change},{now:()=>f.at,monotonic:()=>f.mono,
+    f.login=homeLogin({PATCHPLAN_HOME_USERNAME:'admin',PATCHPLAN_HOME_PASSWORD:password,PATCHPLAN_HOME_TOTP_FILE:path,PATCHPLAN_DATA_DIR:dir,...env,...change},{now:()=>f.at,monotonic:()=>f.mono,
       audit:e=>{f.events.push(e);if(e.event==='login-succeeded')f.log.push({at:f.at,id:e.secondFactor});},
       lastSignIn:id=>f.log.filter(r=>r.id===id).reduce((m,r)=>Math.max(m,r.at),0)||null});
     return f.login;
@@ -114,15 +116,17 @@ test('of simultaneous attempts with the same code exactly one succeeds',async t=
   assert.equal(more.filter(r=>r.status===303).length,1,'also from one address, one at a time');
 });
 
-test('restart: no code that an earlier process could accept works again, at any moment of a step, also codes of the tolerance',()=>{
+test('restart: no code that an earlier process could accept works again, at any moment of a step, also codes of the tolerance',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pph-totp-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const fresh=()=>mkdtempSync(join(dir,'x')); // no audit log and no stored step: the start lock alone must be enough
   let tried=0;
   for(const offset of [0,1,15000,29999])for(const ahead of [-1,0,1])for(const down of [0,1,999,29*S,30*S,31*S,59*S,60*S,61*S,90*S]){
     let at=Date.parse('2026-12-27T10:00:00Z')+offset;
     const now=()=>at,used=step(at)+ahead,code=totp(secret,used);
-    at-=90*S;const first=secondFactor(secret,{now});at+=90*S; // no audit log: the start lock alone must be enough
-    assert.equal(first.match(code),used);first.use(used);
+    at-=90*S;const first=secondFactor(secret,{now,directory:fresh()});at+=90*S;
+    assert.equal(first.match(code),used);assert.equal(first.use(used),true);
     at+=down;
-    const second=secondFactor(secret,{now});
+    const second=secondFactor(secret,{now,directory:fresh()});
     for(let i=0;i<150;i++,at+=S){assert.equal(second.match(code),0,[offset,ahead,down,i].join());tried++;}
     assert.equal(second.match(totp(secret,step(at))),step(at),'and a new code works');
   }
@@ -168,7 +172,7 @@ test('the clock goes back and the server restarts: the audit log closes the used
   const code=f.code();
   assert.equal((await f.post(code)).status,303);
   f.move(-600*S);f.start();
-  assert.match(errors.mock.calls[0].arguments[0],/PPH_TOTP: the clock is \d+ minutes behind/);
+  assert.match(errors.mock.calls.at(-1).arguments[0],/PPH_TOTP: the clock is \d+ minutes behind/);
   for(let i=0;i<22;i++){const r=await f.post(code,{source:'203.0.113.'+i});assert.notEqual(r.status,303);f.move(30*S);}
   // Recovery when the earlier time was the wrong one: replace the secret.
   f.move(-600*S);
@@ -222,4 +226,117 @@ test('neither code nor secret reaches the log',async t=>{
   const log=JSON.stringify(f.events);
   for(const v of [code,'123456',text,secret.toString('hex'),secret.toString('base64'),password])assert.ok(!log.includes(v));
   assert.match(log,/"secondFactor":"[a-f0-9]{12}"/);
+});
+
+// R01: the last used step is stored in its own file before a session is made.
+const fault=(t,name,error)=>{
+  const real=fs[name],state={on:true};
+  fs[name]=(...a)=>{if(state.on)throw Object.assign(Error('simulated'),{code:error});return real(...a);};syncBuiltinESMExports();
+  state.end=()=>{fs[name]=real;syncBuiltinESMExports();};t.after(state.end);
+  return state;
+};
+
+test('stored step: a used code stays closed after a restart with the clock set back and no audit row at all',async t=>{
+  t.mock.method(console,'error',()=>{});
+  for(const ahead of [-1,0,1]){
+    const f=ready(t);f.move(600*S);
+    const code=f.code(ahead);
+    assert.equal((await f.post(code)).status,303);
+    for(const back of [120,600,86400]){
+      f.log.length=0;f.at-=back*S;f.start();
+      f.at+=back*S-60*S;
+      for(let i=0;i<8;i++){assert.notEqual((await f.post(code,{source:'203.0.113.'+i})).status,303,[ahead,back,i].join());f.at+=15*S;}
+      f.at-=60*S;
+    }
+    f.move(120*S);
+    assert.equal((await f.post(f.code())).status,303,'and new codes work');
+  }
+});
+
+test('stored step: first use makes a private file with the step alone; switching off and on keeps it; a new secret has its own',async t=>{
+  t.mock.method(console,'error',()=>{});
+  const f=ready(t),code=f.code();
+  assert.equal((await f.post(code)).status,303);
+  const file=f.state(),text1=readFileSync(file,'utf8');
+  assert.deepEqual([statSync(file).mode&0o777,statSync(join(f.dir,'sign-in')).mode&0o777],[0o600,0o700]);
+  assert.equal(JSON.parse(text1).step,step(f.at));
+  for(const v of [text,secret.toString('hex'),secret.toString('base64'),code])assert.ok(!(text1+file).includes(v));
+  f.log.length=0;
+  f.start({PATCHPLAN_HOME_TOTP_FILE:undefined});
+  assert.equal((await f.post()).status,303,'password only, as configured');
+  assert.equal(readFileSync(file,'utf8'),text1);
+  f.at-=300*S;f.start();f.at+=300*S; // on again, with the clock set back meanwhile
+  assert.notEqual((await f.post(code)).status,303);
+  writeFileSync(join(f.dir,'new'),'KRUGKIDROVUWG2ZAMJZG653OEBTG66BA');
+  f.start({PATCHPLAN_HOME_TOTP_FILE:join(f.dir,'new')});f.move(60*S);
+  assert.equal((await f.post(totp(totpSecret('KRUGKIDROVUWG2ZAMJZG653OEBTG66BA'),step(f.at)))).status,303);
+  assert.equal(readFileSync(file,'utf8'),text1);
+  assert.equal(readdirSync(join(f.dir,'sign-in')).length,2);
+});
+
+test('stored step: when it cannot be written there is no session, the answer is the usual refusal, and the code is used up',async t=>{
+  const errors=t.mock.method(console,'error',()=>{});
+  for(const [name,error] of [['writeSync','ENOSPC'],['fsyncSync','EIO'],['renameSync','EACCES'],['openSync','EROFS']]){
+    const f=ready(t),before=readFileSync(f.state(),'utf8'),usual=(await f.post('000000',{word:'wrong'})).body;
+    const broken=fault(t,name,error),code=f.code(),r=await f.post(code);
+    assert.deepEqual([r.status,r.headers['Set-Cookie'],r.body],[401,undefined,usual],name);
+    broken.end();
+    assert.equal(f.events.some(e=>e.event==='login-succeeded'),false);
+    assert.equal(f.events.some(e=>e.event==='second-factor-refused'),false,'it was no wrong code');
+    assert.match(errors.mock.calls.at(-1).arguments[0],new RegExp('PPH_TOTP: a sign-in was refused.*'+error));
+    if(name!=='fsyncSync')assert.equal(readFileSync(f.state(),'utf8'),before);
+    assert.equal((await f.post(code)).status,401);
+    f.move(30*S);
+    assert.equal((await f.post(f.code())).status,303,'it recovers by itself');
+  }
+  assert.ok(!JSON.stringify(errors.mock.calls.map(c=>c.arguments)).includes(text));
+});
+
+test('stored step: damaged, unsafe or missing state closes sign-in for everybody and is never replaced',async t=>{
+  const errors=t.mock.method(console,'error',()=>{});
+  const cases={
+    empty:p=>writeFileSync(p,''),part:(p,v)=>writeFileSync(p,v.slice(0,40)),'no JSON':p=>writeFileSync(p,'step 5'),zero:(p,v)=>writeFileSync(p,v.replace(/"step":\d+/,'"step":0')),
+    'other form':(p,v)=>writeFileSync(p,' '+v),'other secret':(p,v)=>writeFileSync(p,v.replace(/"secret":"./,'"secret":"z')),long:(p,v)=>writeFileSync(p,v+' '.repeat(300)),
+    'writable by others':p=>chmodSync(p,0o666),'second name':p=>linkSync(p,p+'.x'),link:(p,v)=>{writeFileSync(p+'.x',v,{mode:0o600});rmSync(p);symlinkSync(p+'.x',p);},folder:p=>{rmSync(p);mkdirSync(p);},
+    'open folder':p=>chmodSync(join(p,'..'),0o777),missing:p=>rmSync(p),'missing with its folder':p=>rmSync(join(p,'..'),{recursive:true}),
+  };
+  for(const [name,damage] of Object.entries(cases)){
+    const f=ready(t);
+    assert.equal((await f.post(f.code())).status,303);
+    const p=f.state(),value=readFileSync(p,'utf8');
+    damage(p,value);const look=()=>existsSync(p)&&statSync(p).isFile()?readFileSync(p,'utf8')+(statSync(p).mode&0o777):existsSync(p);
+    const before=look();
+    f.start();f.move(120*S);
+    assert.match(errors.mock.calls.at(-1).arguments[0],/PPH_TOTP: sign-in is closed/,name);
+    const events=f.events.length,pages=new Set();
+    for(const [code,o] of [[f.code(),{}],[f.code(),{word:'wrong'}],['000000',{}]]){const r=await f.post(code,o);assert.equal(r.status,503,name);assert.equal(r.headers['Set-Cookie'],undefined);pages.add(r.body);}
+    assert.equal(pages.size,1);assert.match([...pages][0],/cannot rely on its stored sign-in state/);
+    assert.equal(f.events.length,events,'nothing was judged');
+    assert.deepEqual(look(),before,name+' is left as it was');
+  }
+});
+
+test('stored step: it never goes down, a file that disappears while the server runs is no first use, and the rest of a power cut does not matter',async t=>{
+  t.mock.method(console,'error',()=>{});
+  const f=ready(t);
+  assert.equal((await f.post(f.code())).status,303);
+  const p=f.state(),value=JSON.parse(readFileSync(p,'utf8'));
+  writeFileSync(p+'.tmp','{"version":1,"sec'); // unfinished: never read, replaced by the next sign-in
+  f.start();f.move(60*S);
+  assert.equal((await f.post(f.code())).status,303);
+  assert.equal(existsSync(p+'.tmp'),false);
+  const later=JSON.stringify({...value,step:step(f.at)+10})+'\n';
+  writeFileSync(p,later);f.move(60*S);
+  assert.equal((await f.post(f.code())).status,401);
+  assert.equal(readFileSync(p,'utf8'),later);
+  rmSync(p);f.move(600*S);
+  assert.equal((await f.post(f.code())).status,401);
+  assert.equal(existsSync(p),false);
+});
+
+test('without a second factor nothing is stored and a damaged state does not matter',async t=>{
+  const f=setup(t,{file:null});mkdirSync(join(f.dir,'sign-in'),{mode:0o777});
+  f.start({PATCHPLAN_HOME_TOTP_FILE:undefined});
+  assert.equal((await f.post()).status,303);
+  assert.deepEqual(readdirSync(join(f.dir,'sign-in')),[]);
 });

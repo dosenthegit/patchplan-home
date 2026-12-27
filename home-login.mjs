@@ -1,5 +1,6 @@
 import {createHash, createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync} from 'node:fs';
+import {dirname, join} from 'node:path';
 import {promisify} from 'node:util';
 
 const derive = promisify(scrypt);
@@ -119,20 +120,65 @@ export function totpSecret(text) {
   if (bytes.length<20 || new Set(bytes).size<8) throw Error('strength');
   return Buffer.from(bytes);
 }
-// A code is accepted once: only a time step after "floor" counts, and an accepted step becomes the floor.
-// Nothing about codes is stored, so a start closes every step that an earlier process could have accepted:
-//  - by its clock: up to one step ahead of now, which is the tolerance;
-//  - by the audit log, if this secret has been used: one step ahead of the last sign-in. This also holds when
-//    the clock was set back before the restart.
+// The last accepted time step of one secret, in its own small file outside the database: a restored database, a
+// lost audit row or another server version does not change it. The name is the SHA-256 of the secret (160 random
+// bits cannot be found from it); the file holds the step alone, never the secret or a code. read() returns null
+// only when there is no file. Anything that is not exactly what write() makes throws.
+export function stepFile(directory, name) {
+  const folder = join(directory,'sign-in'), file = join(folder,'totp-'+name+'.json'), temporary = file+'.tmp';
+  const text = step => JSON.stringify({version:1,secret:name,step})+'\n';
+  const own = (st, kind) => { if (!st[kind]() || st.uid!==process.getuid() || st.mode&0o022) throw Error('unsafe type, owner or mode'); };
+  function sync(path) { const fd = openSync(path,constants.O_RDONLY|constants.O_DIRECTORY); try { fsyncSync(fd); } finally { closeSync(fd); } }
+  function read() {
+    let fd;
+    try { own(lstatSync(folder),'isDirectory'); fd = openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK); }
+    catch (error) { if (error.code==='ENOENT') return null; throw error; }
+    try {
+      const st = fstatSync(fd);
+      own(st,'isFile');
+      if (st.nlink!==1 || st.size>256) throw Error('unexpected file');
+      const raw = readFileSync(fd,'utf8'), step = JSON.parse(raw).step;
+      if (!Number.isSafeInteger(step) || step<1 || raw!==text(step)) throw Error('unexpected content');
+      return step;
+    } finally { closeSync(fd); }
+  }
+  // Durable before it returns: new file, fsync, rename, fsync of the folder. After a power cut the old or the new
+  // content is there, never a part.
+  function write(step) {
+    try { mkdirSync(folder,{mode:0o700}); sync(dirname(folder)); } catch (error) { if (error.code!=='EEXIST') throw error; }
+    own(lstatSync(folder),'isDirectory');
+    rmSync(temporary,{force:true});
+    const fd = openSync(temporary,'wx',0o600);
+    try { writeSync(fd,text(step)); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temporary,file);
+    sync(folder);
+  }
+  return {read,write};
+}
+// A code is accepted once: only a time step after "floor" counts, and an accepted step becomes the floor. The
+// floor of a new process is the highest of
+//  - the stored step of this secret, which is written before a session is made;
+//  - its own clock: one step ahead of now, which is the tolerance;
+//  - the audit log, as further evidence: one step ahead of the last sign-in with this secret.
+// First use of a secret: no file and no sign-in in the audit log. The file is then made at the start. A file that
+// is missing although the log knows the secret, or that cannot be read, checked or written, closes the sign-in.
+// It is never replaced by guesswork: a new secret opens the sign-in again.
 // While the process runs, "seen" is the latest step it has met: when the clock goes back, older steps stay closed.
-export function secondFactor(secret, {now = Date.now, monotonic = () => performance.now(), lastSignIn = () => null} = {}) {
-  const id = createHash('sha256').update('patchplan-home-totp\0').update(secret).digest('hex').slice(0,12);
+export function secondFactor(secret, {now = Date.now, monotonic = () => performance.now(), lastSignIn = () => null, directory} = {}) {
+  const name = createHash('sha256').update('patchplan-home-totp\0').update(secret).digest('hex'), id = name.slice(0,12);
+  const file = stepFile(directory,name);
   const step = t => Math.floor(t/stepMs);
   const last = lastSignIn(id);
-  const opened = Math.max(step(now()),last?step(last):0)+2; // first step that this process may accept
-  let floor = opened-1, seen = 0, refused = [];
+  let floor = Math.max(step(now()),last?step(last):0)+1, seen = 0, refused = [], problem = '';
+  try {
+    const stored = file.read();
+    if (stored!==null) floor = Math.max(floor,stored);
+    else if (last) problem = 'the file with the last used time step is missing, but this secret has been used';
+    else file.write(floor);
+  } catch (error) { problem = 'the last used time step cannot be read or stored ('+(error.code||error.message)+')'; }
+  const opened = floor+1; // first step that this process may accept
   const current = () => { const s = step(now()); if (s>seen) seen = s; return s; };
-  return {id,
+  return {id,problem,
     // Seconds until a code can be accepted at all; the same for everybody and independent of what is sent.
     wait() {
       const s = current(), first = Math.max(opened,seen-1);
@@ -149,7 +195,20 @@ export function secondFactor(secret, {now = Date.now, monotonic = () => performa
       }
       return hit;
     },
-    use(at) { floor = at; },
+    // Uses the step up. false: it could not be stored safely, and there must be no session. It is used up anyway.
+    // The file is read again, so that it never goes down, whatever has happened to it since the start.
+    use(at) {
+      floor = at;
+      try {
+        const stored = file.read();
+        if (stored===null || stored>=at) throw Error(stored===null?'the file is missing':'a later step is stored');
+        file.write(at);
+        return true;
+      } catch (error) {
+        console.error('PPH_TOTP: a sign-in was refused: the used time step cannot be stored ('+(error.code||error.message)+'). See docs/MAINTENANCE.md, Two-factor sign-in.');
+        return false;
+      }
+    },
     // Wrong codes with the right password, from every source together: whoever gets here knows the password, and
     // forged or many addresses must not give more guesses. Nobody without the password can cause this limit.
     limited() { const t = monotonic(); refused = refused.filter(x=>t-x<15*60_000); return refused.length>=10; },
@@ -157,7 +216,7 @@ export function secondFactor(secret, {now = Date.now, monotonic = () => performa
   };
 }
 
-export function homeLogin(config = process.env, {audit = () => {}, now = Date.now, monotonic, lastSignIn} = {}) {
+export function homeLogin(config = process.env, {audit = () => {}, now = Date.now, monotonic, lastSignIn, directory = config.PATCHPLAN_DATA_DIR || '/data'} = {}) {
   const username = config.PATCHPLAN_HOME_USERNAME || 'admin';
   function allowsOrigin(origin) {
     const url = new URL(origin);
@@ -187,7 +246,7 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
     let secret;
     if (text!==undefined) try { secret = totpSecret(text); }
     catch { configurationError ??= 'PATCHPLAN_HOME_TOTP_FILE must contain one random base32 secret of at least 160 bits (32 characters A–Z and 2–7).'; }
-    if (secret) factor = secondFactor(secret,{now,monotonic,lastSignIn});
+    if (secret) factor = secondFactor(secret,{now,monotonic,lastSignIn,directory});
   }
   const salt = randomBytes(16);
   const proof = configurationError ? null : scryptSync(password,salt,32);
@@ -207,11 +266,13 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
   const invalid = factor ? 'Invalid username, password or authentication code.' : 'Invalid username or password.';
   const page = (req,res,status,next,message='',showForm=true,retryAfter=60) => loginPage(req,res,status,next,message,showForm,retryAfter,Boolean(factor));
   const opens = () => {
+    if (factor?.problem) return 'Sign-in is closed: the server cannot rely on its stored sign-in state. Its log and the maintenance guide say what to do.';
     const wait = factor?.wait();
     return !wait ? '' : wait<=90 ? 'The server has just started. Sign-in opens in '+wait+' seconds.' :
       'The clock of the server is behind an earlier sign-in. Check the time on the server. Sign-in opens in '+Math.ceil(wait/60)+' minutes.';
   };
-  if (factor?.wait()>90) console.error('PPH_TOTP: the clock is '+Math.round(factor.wait()/60)+' minutes behind the last sign-in with this secret. Sign-in stays closed until then. Correct the clock; if the earlier time was the wrong one, replace the secret (docs/MAINTENANCE.md).');
+  if (factor?.problem) console.error('PPH_TOTP: sign-in is closed: '+factor.problem+'. Agents and jobs go on. See docs/MAINTENANCE.md, Two-factor sign-in.');
+  else if (factor?.wait()>90) console.error('PPH_TOTP: the clock is '+Math.round(factor.wait()/60)+' minutes behind the last sign-in with this secret. Sign-in stays closed until then. Correct the clock; if the earlier time was the wrong one, replace the secret (docs/MAINTENANCE.md).');
 
   const cookieName = origin => origin.startsWith('https://')?'__Host-patchplan-home-session':'patchplan-home-session';
   const cookie = (origin,value,maxAge) => cookieName(origin)+'='+value+
@@ -244,7 +305,7 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
     const next = returnPath(form.get('next'),origin);
     const user = form.get('username') || '', submitted = form.get('password') || '';
     // Before anything is judged or counted: no code can be right yet, for nobody.
-    const closed = factor?.wait();
+    const closed = factor?.problem ? 3600 : factor?.wait();
     if (closed) return page(req,res,503,next,opens(),true,closed);
     // The network boundary supplies the client address (trusted proxies only).
     const source = req.patchplanClient || req.socket?.remoteAddress || 'unknown';
@@ -271,7 +332,7 @@ export function homeLogin(config = process.env, {audit = () => {}, now = Date.no
         const limited = factor.limited();
         const known = valid;
         valid = valid && code>0 && !limited;
-        if (valid) factor.use(code);
+        if (valid) valid = factor.use(code); // stored before there is a session
         else if (known) { if (!limited) factor.refuse(); refused = {event:'second-factor-refused',source,user:username,limited}; }
       }
     } finally { pending--; limiter.finish(source); }
