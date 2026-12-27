@@ -151,7 +151,8 @@ export function service(db,root,schedule,reporting){
   function backupStatus(now=Date.now()){
     const success=newestBackup(root,now),failed=backupFailure(),hours=schedule.ops.settings().backupHours;
     const open=failed&&!failed.resolved;
-    return {success,failed,next:!hours?null:open?failed.at+300000:success?success.at+hours*3600000:now};
+    // A failure from the future (the clock was set back) must not stop the backups until then.
+    return {success,failed,next:!hours?null:open?(failed.at>now?now:failed.at+300000):success?success.at+hours*3600000:now};
   }
   try{cleanUnfinished(join(root,'backups'));}catch{} // no backup folder yet
   function run(){

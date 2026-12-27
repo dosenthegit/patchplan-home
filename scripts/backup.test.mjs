@@ -115,6 +115,20 @@ test('a status that cannot be saved is still shown and does not start an endless
   assert.equal(s.backupFailure.at,at,'the next attempt waits five minutes');
 });
 
+test('a clock that was wrong and is set back does not stop the backups',async t=>{
+  clock(t);const f=setup(t),disk=failing(t);quiet(t);f.start();
+  await f.tick(48*hour);
+  disk.full=true;await f.tick(24*hour);disk.full=false;
+  t.mock.timers.setTime(Date.parse('2026-12-27T10:00:00Z')); // three days back: a backup and a failure are in the future
+  f.start();
+  const s=await f.tick(minute);
+  assert.equal(s.backup.at,Date.now());
+  assert.equal(s.backupFailure.resolved,true);
+  assert.equal(s.backupNext,Date.now()+24*hour);
+  await f.tick(minute);
+  assert.equal(f.files().length,2,'and no backup every minute');
+});
+
 test('leftovers of a killed process are removed; finished, foreign and linked files are not',async t=>{
   const f=setup(t);
   mkdirSync(f.folder);
