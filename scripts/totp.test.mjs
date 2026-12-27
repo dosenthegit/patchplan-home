@@ -277,7 +277,7 @@ test('stored step: first use makes a private file with the step alone; switching
 
 test('stored step: when it cannot be written there is no session, the answer is the usual refusal, and the code is used up',async t=>{
   const errors=t.mock.method(console,'error',()=>{});
-  for(const [name,error] of [['writeSync','ENOSPC'],['fsyncSync','EIO'],['renameSync','EACCES'],['openSync','EROFS']]){
+  for(const [name,error] of [['writeFileSync','ENOSPC'],['fsyncSync','EIO'],['renameSync','EACCES'],['openSync','EROFS']]){
     const f=ready(t),before=readFileSync(f.state(),'utf8'),usual=(await f.post('000000',{word:'wrong'})).body;
     const broken=fault(t,name,error),code=f.code(),r=await f.post(code);
     assert.deepEqual([r.status,r.headers['Set-Cookie'],r.body],[401,undefined,usual],name);

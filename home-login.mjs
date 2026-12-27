@@ -1,6 +1,6 @@
 import {createHash, createHmac, randomBytes, scrypt, scryptSync, timingSafeEqual} from 'node:crypto';
-import {closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync} from 'node:fs';
-import {dirname, join} from 'node:path';
+import {closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 import {promisify} from 'node:util';
 
 const derive = promisify(scrypt);
@@ -145,11 +145,12 @@ export function stepFile(directory, name) {
   // Durable before it returns: new file, fsync, rename, fsync of the folder. After a power cut the old or the new
   // content is there, never a part.
   function write(step) {
-    try { mkdirSync(folder,{mode:0o700}); sync(dirname(folder)); } catch (error) { if (error.code!=='EEXIST') throw error; }
+    try { mkdirSync(folder,{mode:0o700}); } catch (error) { if (error.code!=='EEXIST') throw error; }
     own(lstatSync(folder),'isDirectory');
+    sync(directory);
     rmSync(temporary,{force:true});
     const fd = openSync(temporary,'wx',0o600);
-    try { writeSync(fd,text(step)); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeFileSync(fd,text(step)); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary,file);
     sync(folder);
   }
