@@ -1,6 +1,6 @@
-# SMTP and email notifications (Home 3.3.0)
+# SMTP and email notifications (Home 3.4.0)
 
-Home supports SMTP providers and private SMTP relays that offer STARTTLS or implicit TLS. Gmail is one optional example. The deployment administrator configures the transport; permanent automatic alert recipients are configured separately in [server-policy.json](SERVER-POLICY.md).
+Home supports SMTP providers and private SMTP relays that offer STARTTLS or implicit TLS. Any provider with username and password or an authorized relay works; nothing in Home depends on one provider, and Gmail is only an example. The deployment administrator configures the transport; permanent automatic alert recipients are configured separately in [server-policy.json](SERVER-POLICY.md).
 
 ## Transport configuration
 
@@ -79,6 +79,8 @@ For a Google account that permits app passwords, enable two-step verification an
 
 In Settings > Notifications, enter a test recipient and select Send test email. SMTP acceptance does not guarantee inbox delivery; check spam and relay logs as needed. This action does not save the recipient.
 
-To enable automatic alerts, set `alerts` in the deployment-managed [server policy](SERVER-POLICY.md), mount it read-only and recreate the workspace. The Email alerts field remains read-only by design. Scheduled reports are a separate feature with their own recipients.
+To enable automatic alerts, set `alerts` in the deployment-managed [server policy](SERVER-POLICY.md), mount it read-only and recreate the workspace. The Email alerts field remains read-only by design. Scheduled reports are a separate feature with their own recipients, chosen in the GUI; see [Recipients and data](SERVER-POLICY.md#recipients-and-data).
+
+While SMTP or recipients are missing, Operations and Settings say that alerts are off, and the log has `PPH_ALERTS` at every start. Since 3.4.0 failed automatic backups are reported too, once for each series of failures.
 
 If the test works but automatic alerts are absent, check the displayed policy recipients, whether a relevant alert condition exists and the last delivery/error status. Do not bypass the disabled input or relax container security.

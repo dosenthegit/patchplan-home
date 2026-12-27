@@ -71,12 +71,31 @@ A Windows channel scheduled task has no execution limit: `ExecutionTimeLimit` PT
 
 ## Exposure and deployment conditions
 
-- The administrator login is a password with limits per source and in total, without a second factor. It must not be reachable from the internet (README, *What the login protects*).
+- The administrator login is a password with limits per source and in total, and an optional second factor (below). It must not be reachable from the internet (README, *What the login protects*).
+- An administrator session can send reports with host names and patch status to any address. See [Recipients and data](SERVER-POLICY.md#recipients-and-data).
 - Whoever controls the server or an administrator session can order everything that hosts have allowed locally: with Full, all updates and restarts. Choose Managed or Inventory only where that is too much.
 - In `loopback-proxy` and `isolated-http` mode the path between proxy and container is not encrypted. Use end-to-end TLS when the proxy is on another machine.
-- A client address in the log is only as good as the proxy configuration.
+- A client address in the log, and with it the sign-in limit for each address, is only as good as the proxy configuration. The proxy must append the address it sees to `X-Forwarded-For` (or replace the header) and delete `Forwarded`. The server refuses a request in which the two headers name different clients. It cannot recognize a proxy that passes one header of the client on unchanged and writes none itself.
+- An IPv6 client can use many addresses. The limit for each address slows it less than an IPv4 client.
 - Only one local maintenance operation runs at a time (Linux: agent and deployment locks; Windows: the `PatchplanHomeDeployment` mutex and the channel locks). Installation, restart, upgrade and removal therefore cannot overlap.
 - Restart detection sees new kernels and the hints of the distribution. A host without such hints does not report that, for example, an updated C library wants a restart.
+
+## Sign-in with a second factor
+
+Optional, TOTP (RFC 6238): HMAC-SHA-1, 30 seconds, six digits, one step of tolerance in each direction, a secret of at least 160 bits in a read-only file.
+
+| Property | How |
+|---|---|
+| No session before both factors are right | The session is made after both checks. Every refusal has the same text and status. |
+| A code works once | The step that matched becomes the floor; only later steps are accepted. Check and use happen without a pause in one process, so of two simultaneous attempts one succeeds. |
+| Not again after a restart | A start closes every step that an earlier process could have accepted: up to one step after its own clock, and one step after the last sign-in with this secret in the security audit log. Sign-in therefore opens 30 to 60 seconds after a start. No code or step is stored. |
+| Clock set back | A running server keeps the latest step it has met; earlier ones stay closed. After a restart the audit log does the same for used codes. Sign-in then waits until the clock has caught up and says so. |
+| Guessing codes with a known password | At most ten wrong codes in 15 minutes from all addresses together, then every code is refused for the rest of that time. Each one is in the log and the audit log: somebody knows the password. |
+| Configured but unusable secret | The server does not start. |
+
+What it does not do: it does not protect against a phishing page that passes the code on at once, a stolen session, or anybody who can read the secret file or change the clock of the host. If the clock is set back and the server restarted, a code that had been shown but never used could be accepted.
+
+**Locking the administrator out on purpose.** Without the password nobody can do it from another address: failures for the account slow only addresses that have failed themselves. Exceptions: all clients share one address when the proxy does not pass addresses on; a flood of sign-ins can fill the eight parallel password checks; and somebody who *has* the password can keep the code limit full. In the last case the log names it: change the password and restart, which also ends the limit.
 
 ## Release trust
 

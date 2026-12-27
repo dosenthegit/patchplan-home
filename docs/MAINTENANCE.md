@@ -20,6 +20,53 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 
 Restore a snapshot: README, *Restore a backup*.
 
+### From 3.3.0 to 3.4.0
+
+Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps above. What is different afterwards:
+
+- A policy without `backupHours` now makes a backup every 24 hours, the first one within a minute after the start. Check the free space of the volume: up to eight copies of the database while a backup runs. An explicit 0 stays off.
+- `restrict` and `teams` in the policy file are named in the log and not used ([Server policy](SERVER-POLICY.md#retired-restrict-and-teams)).
+- A proxy that sends both `X-Forwarded-For` and `Forwarded` with different clients gets 400. Remove one of them in the proxy.
+- The second factor is off until you switch it on.
+
+**Back to 3.3.0** with the same volume works: restore the 3.3.0 image reference and start. Note:
+
+- **3.3.0 has no second factor. It ignores the setting without a message, and the password alone is enough.** Before you go back, make sure that the login is reachable only through your VPN or proxy rule. Remove `compose.totp.yaml` from the selection and keep the secret for the next upgrade.
+- Backups stop if the policy file does not name `backupHours`. Set it explicitly.
+- 3.3.0 shows a failed backup in place of the last success. The files are not touched.
+
+## Two-factor sign-in
+
+Optional. Codes come from any authenticator application that supports TOTP. Host and phone need the right time; the tolerance is 30 seconds.
+
+**Switch on** (in the deployment directory, on the Docker host):
+
+```bash
+umask 077
+test ! -e secrets/home-totp && head -c 20 /dev/urandom | base32 > secrets/home-totp   # 160 random bits
+chmod 600 secrets/home-totp && sudo chown 1000:1000 secrets/home-totp                 # or the mapped UID
+sudo cat secrets/home-totp                                                            # not in a shared terminal or a recorded session
+```
+
+1. Add an account in the authenticator by hand: any name, this key, *time based*, six digits, 30 seconds. Do not use a website to make a QR code of the key.
+2. Compare the host clock with the phone (`timedatectl` should say that the clock is synchronized).
+3. Append `compose.totp.yaml` to the existing Compose selection and recreate the workspace: `docker compose config --quiet && docker compose up -d --no-build --force-recreate workspace`. In one consolidated file, add its setting and a read-only mount instead.
+4. The log says `Patchplan sign-in: password and authentication code (TOTP)`. Sign in after one minute. Everybody is signed out by the restart.
+5. Keep a copy of the key where you keep the other secrets, not on the phone alone.
+
+The server refuses to start when the file is missing, unreadable, empty or too weak. The secret is not in the database, a backup or a log.
+
+**Lost phone, or the key may be known:** make a new key as above (delete the old file first), add it to the authenticator, recreate the workspace. This needs access to the Docker host; there is no recovery through the web. The old key is worthless at once and all sessions end.
+
+**Switch off:** remove `compose.totp.yaml` from the selection and recreate the workspace.
+
+| Sign-in page or log | Meaning and action |
+|---|---|
+| *Sign-in opens in … seconds* | Normal for up to one minute after a start. |
+| *The clock of the server is behind an earlier sign-in*, `PPH_TOTP` | Correct the time on the host. If the earlier time was the wrong one, make a new key: the wait belongs to the old one. |
+| *Invalid username, password or authentication code* with a right code | Compare the clocks. A code works once: wait for the next one. |
+| `second-factor-refused` in the log, *right password and a wrong or used authentication code* in the audit log | If it was not you, somebody knows the password: change it. With `limited` codes are refused for up to 15 minutes; a restart ends that. |
+
 ## Upgrade an agent
 
 ```bash

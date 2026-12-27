@@ -1,6 +1,6 @@
 # Versions and compatibility
 
-Applies to Patchplan Home Edition 3.3.0, the first release of the supported generation.
+Applies to Patchplan Home Edition 3.4.0 (server) with packages, agents and Guard 3.3.0. 3.3.0 was the first release of this generation.
 
 ## What each version means
 
@@ -13,16 +13,17 @@ Applies to Patchplan Home Edition 3.3.0, the first release of the supported gene
 | Database schema | `PRAGMA user_version` (1), identity `PRAGMA application_id` | a migration is added in `database.mjs` | Older supported schema: verified copy, then migration. Newer or unknown: refused, unchanged. |
 | Release identity | commit + SHA-256 of `RELEASE-INDEX.json` + image manifest digest | every build of a candidate | What the evidence is attested for and what is published. Tags are never an identity. |
 
-All numbers are 3.3.0 in this release, on purpose: the first release of a generation starts with one number. Later they move independently. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
+The first release of the generation had one number, 3.3.0, for everything. 3.4.0 raises only the product version: package version, programs, protocol 1 and schema 1 are unchanged, and the packages are the bytes published with 3.3.0. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
 
 ## Supported combinations
 
 | Combination | Behaviour |
 |---|---|
-| Server 3.3.x with agent 3.3.0 or later, protocol 1 | Supported. A newer agent than the server's own packages is accepted. |
+| Server 3.3.x or 3.4.x with agent 3.3.0 or later, protocol 1 | Supported. A host with 3.3.0 is current with server 3.4.0; no upgrade is offered. A newer agent than the server's own packages is accepted. |
 | Agent before 3.3.0 | Refused with 426. It keeps running nothing: no jobs, no inventory. Remove it locally and enroll the host again. |
 | Package 3.3.x on a host with an installation from before 3.3.0 | Refused, nothing is changed. A verified local removal is offered. |
 | Rollback on a host | One step, to the previous signed release of this generation that was installed there. |
+| Server 3.4.0 with the database of 3.3.0, and back | Supported in both directions, schema 1. Read [the upgrade notes](MAINTENANCE.md#from-330-to-340) first: 3.3.0 has no second factor. |
 | Database from before 3.3.0 | Refused, not one byte is changed. Start with an empty volume and keep the old one. |
 | Older 3.3 server on a database that a newer one migrated | Refused, unchanged. Use the copy `before-schema-N-….sqlite` or a snapshot. |
 
