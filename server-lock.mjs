@@ -2,7 +2,7 @@
 // image, mounts and environment. These checks are diagnostics, not attestation.
 import { readFileSync, realpathSync, statSync, existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { defaults, validateSettings } from './operations.mjs';
+import { defaults, validateSettings, retiredSettings, validRetired } from './operations.mjs';
 import { createHash } from 'node:crypto';
 
 const unescapeMount = value => value.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)));
@@ -63,12 +63,12 @@ export function verifyContainer(config=process.env) {
 export function policyDocument(raw) {
   const input=JSON.parse(raw);
   if(!input||typeof input!=='object'||Array.isArray(input)||
-    Object.keys(input).some(k=>!Object.hasOwn(defaults,k)&&k!=='contactThreshold'))
+    Object.keys(input).some(k=>!Object.hasOwn(defaults,k)&&k!=='contactThreshold'&&!retiredSettings.includes(k)))
     throw Error('Invalid server policy keys.');
-  const {contactThreshold=48,...settings}=input;
+  const {contactThreshold=48,restrict,teams,...settings}=input;
   const policy={...structuredClone(defaults),...settings};
-  if(!validateSettings(policy)||!Number.isInteger(contactThreshold)||contactThreshold<1||contactThreshold>8760)
+  if(!validateSettings(policy)||!validRetired(input)||!Number.isInteger(contactThreshold)||contactThreshold<1||contactThreshold>8760)
     throw Error('Invalid server policy values.');
-  return {settings:policy,contactThreshold,sha256:createHash('sha256').update(raw).digest('hex')};
+  return {settings:policy,contactThreshold,retired:retiredSettings.filter(k=>Object.hasOwn(input,k)),restrict:restrict===true,sha256:createHash('sha256').update(raw).digest('hex')};
 }
 export const loadServerPolicy=file=>policyDocument(file?readFileSync(file,'utf8'):'{}');

@@ -42,6 +42,9 @@ const databaseFile=join(dataDirectory,'patchplan-home.sqlite');
 const db = openDatabase(databaseFile);
 
 const serverPolicy=loadServerPolicy(process.env.PATCHPLAN_SERVER_POLICY_FILE);
+if(serverPolicy.retired.length)
+  console.warn('PPH_POLICY: '+serverPolicy.retired.join(' and ')+' in the server policy file '+(serverPolicy.retired.length>1?'are':'is')+' no longer used and can be removed.'+
+    (serverPolicy.restrict?' restrict was true: it did not limit the administrator before either, and Home has no other account. Limit what a host accepts with its local profile.':''));
 const access=security(db);
 // H-08: every sign-in decision goes to the container log; successful sign-ins and source
 // blocks also go to the security audit table (at most one block row per second, bounded).
@@ -309,12 +312,12 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
       const result = isReport ? await reporting.api(url.pathname,req.method,payload,url.searchParams) :
         schedule.api(url.pathname,req.method,payload,req.headers.authorization,url.searchParams,fingerprint,origin.startsWith('https://'),principal,certificate);
       if(url.pathname==='/api/schedule/package-inventory' && req.method==='GET')result.canExport=principal?.role==='admin';
-      if (url.pathname==='/api/schedule/exceptions' && req.method==='GET') result.canManage=['operator','admin'].includes(principal?.role);
-      if (url.pathname==='/api/schedule/vulnerabilities' && req.method==='GET') result.canScan = principal?.role==='operator' || principal?.role==='admin';
-      if (url.pathname==='/api/schedule' && req.method==='GET') result.canSchedule = principal?.role==='operator' || principal?.role==='admin';
+      if (url.pathname==='/api/schedule/exceptions' && req.method==='GET') result.canManage=principal?.role==='admin';
+      if (url.pathname==='/api/schedule/vulnerabilities' && req.method==='GET') result.canScan = principal?.role==='admin';
+      if (url.pathname==='/api/schedule' && req.method==='GET') result.canSchedule = principal?.role==='admin';
       if (url.pathname==='/api/reports' && req.method==='GET') result.canManage = principal?.role==='admin';
       if (url.pathname==='/api/schedule/inventory' && req.method==='GET' && result.host) {
-        result.canRequestScan = principal?.role==='operator' || principal?.role==='admin';
+        result.canRequestScan = principal?.role==='admin';
       }
       if (isRunner && url.pathname.endsWith('/enroll')) access.record({id:'device:'+fingerprint,role:'agent'},req.method,url.pathname,200,result.host+' / '+result.channel);
       if (principal && !auditSubject && typeof result?.id==='string') auditSubject=result.id;

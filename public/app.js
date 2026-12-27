@@ -329,7 +329,7 @@ function hostDeleteControl(host) {
     (reason?' disabled':'')+'>Delete host</button>'+(reason?'<small>'+esc(reason)+'</small>':'')+'</span>';
 }
 async function queueInventoryScanForm(host) {
-  if (!host || demo || !['admin','operator'].includes(securityInfo?.role)) return;
+  if (!host || demo || securityInfo?.role!=='admin') return;
   try {
     const response=await fetch('/api/schedule/inventory?host='+encodeURIComponent(host.id));
     const detail=await response.json();
@@ -787,7 +787,7 @@ function mountHostActivityTabs(form, host) {
     demo?'':link('/operations?host='+id,'Operations'),
     host.os==='Linux'?link('/vulnerabilities?host='+id,'Vulnerabilities'):'',
   ].join(''):'';
-  const canAct=!demo&&['admin','operator'].includes(securityInfo?.role);
+  const canAct=!demo&&securityInfo?.role==='admin';
   function overview(v){
     const report=v.report||rolloutFor(host);
     const system=v.system||{}, job=v.installation;

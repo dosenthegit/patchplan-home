@@ -13,11 +13,12 @@ import { prepareDatabase } from '../database.mjs';
 import { test } from 'node:test';
 import { scheduler, wallTime } from '../schedule.mjs';
 import { homeLogin } from '../home-login.mjs';
+import { policyDocument } from '../server-lock.mjs';
 
 const minute=60_000;
 // 3.3.0: release needs an explicit administrator attestation in addition to fresh inventory.
 const ATTEST={noActiveMutation:true,packageStateChecked:true,note:'Checked dpkg --audit and ps on the host.'};
-function setup(t,{components,agentRelease,centralTrivy=false}={}) {
+function setup(t,{components,agentRelease,centralTrivy=false,serverPolicy}={}) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   prepareDatabase(db);
@@ -25,7 +26,7 @@ function setup(t,{components,agentRelease,centralTrivy=false}={}) {
   const advance=amount=>{now+=amount;};
   const hosts=['one','two'].map(id=>({id,name:id,os:'Windows',site:'QA',group:'QA',env:'Test'}));
   db.prepare('INSERT INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify({hosts}));
-  const schedule=scheduler(db,()=>now,{components,agentRelease,centralTrivy});
+  const schedule=scheduler(db,()=>now,{components,agentRelease,centralTrivy,serverPolicy});
   const api=(path,body,token,params)=>schedule.api('/api/'+path,body?'POST':'GET',body??{},
     token?'Bearer '+token:undefined,new URLSearchParams(params));
   const register=(host,channel)=>{
@@ -1094,7 +1095,7 @@ test('package inventory keeps team and system filters, groups KBs and flags miss
 
 import {snapshot,restore,service} from '../backup.mjs';
 import {windowOpen} from '../operations.mjs';
-test('maintenance and team policy are checked again at confirmation',t=>{
+test('maintenance windows are checked again at confirmation',t=>{
   const f=setup(t), token=f.register('one','windows-update'),o=f.schedule.ops;
   f.plan('reboot');f.advance(minute);
   const job=f.poll(token);
@@ -1103,8 +1104,6 @@ test('maintenance and team policy are checked again at confirmation',t=>{
   assert.equal(f.claim(token,job),false);
   assert.equal(o.health()[0].window,false);
   assert.equal(windowOpen({group:'QA'},[rule],Date.parse('2026-12-06T23:10:00Z')),true);
-  o.save({...o.settings(),restrict:true,teams:[{user:'sam',team:'QA'}]});
-  assert.throws(()=>o.authorize({role:'operator',id:'sam'},'/api/schedule/plans',{scope:'selected',targets:['one']}),/Team access/);
   assert.throws(()=>o.save({...o.settings(),revision:0}),/Reload/);
 });
 test('partial inventories never remove packages and complete versions are compared',t=>{
@@ -1190,19 +1189,39 @@ test('operations notifications are deduplicated after acceptance',async t=>{
   assert.match(calls[0],/Offline.*\n.*failed.*\n.*Restart required/);
 });
 
-test('team reassignment prevents dispatch for an operator plan',t=>{
-  const f=setup(t),o=f.schedule.ops,token=f.register('one','windows-update');
-  const move=team=>f.db.prepare("UPDATE rollout_workspace SET payload=json_set(payload,'$.hosts[0].team',?)").run(team);
-  move('Alpha');
-  o.save({...o.settings(),restrict:true,teams:[{user:'sam',team:'Alpha'}]});
-  const create=targets=>f.schedule.api('/api/schedule/plans','POST',{name:'Restart',action:'reboot',confirmReboot:true,
-    wall:wallTime(f.time()+minute),repeat:'once',window:60,parallel:1,scope:'selected',targets},null,null,'',true,{role:'operator',id:'sam'});
-  assert.throws(()=>create(['one','two']),/Team access/);
-  create(['one']);
-  move('Beta');f.advance(minute);
+// S2 (3.4.0): this check used to depend on "restrict" or on a maintenance window in the policy.
+for(const legacy of [undefined,{},{restrict:true,teams:[{user:'sam',team:'QA'}]}])
+test('no job of any origin reaches a host that is not in the inventory; policy '+JSON.stringify(legacy),t=>{
+  const f=setup(t,{serverPolicy:legacy&&policyDocument(JSON.stringify(legacy))}),token=f.register('one','windows-update');
+  const payload=f.db.prepare('SELECT payload FROM rollout_workspace').get().payload;
+  const store=value=>f.db.prepare('UPDATE rollout_workspace SET payload=?').run(value);
+  const without=JSON.stringify({hosts:JSON.parse(payload).hosts.filter(h=>h.id!=='one')});
+  const id=f.plan('reboot');
+  f.api('schedule/plans',{name:'every day',action:'reboot',targets:['one'],window:60,parallel:1,wall:wallTime(f.time()+minute),repeat:'daily',scope:'selected',confirmReboot:true});
+  f.advance(minute);
+  const offered=f.poll(token);
+  assert.ok(offered,'a known host gets its job, also with the retired settings');
+  store(without);
+  assert.equal(f.claim(token,offered),false,'gone between offer and confirmation');
+  f.advance(3*minute);
   assert.equal(f.poll(token),null);
-  move('Alpha');
-  assert.ok(f.poll(token));
+  // A row that no API made: written into the database directly.
+  f.db.prepare("INSERT INTO schedule_run (id,plan_id,due,deadline,name,action,packages,parallel,host_delay_minutes) VALUES ('direct',?,?,?,'x','reboot','[]',1,0)").run(id,f.time()-1,f.time()+60*minute);
+  f.db.prepare("INSERT INTO schedule_result (run_id,host,hostname,channel,state,target_order) VALUES ('direct','one','one','windows-update','waiting',0)").run();
+  assert.equal(f.poll(token),null);
+  // Every call that makes a job for a named host.
+  for(const [path,body] of [['schedule/plans',{name:'x',action:'reboot',targets:['one'],window:60,parallel:1,wall:wallTime(f.time()+minute),repeat:'once',scope:'selected',confirmReboot:true}],
+    ['schedule/install-all',{host:'one',channel:'windows-update',confirmed:true}],
+    ['schedule/install-all',{host:'one',channels:['windows-update'],confirmed:true,requestId:'0123456789abcdef'}],
+    ['schedule/patches',{channel:'windows-update',package:'KB1234567',when:'now',selected:[{host:'one',version:'KB1234567'}],requestId:'00000000-0000-4000-8000-000000000000',parallel:1}],
+    ['schedule/vulnerabilities',{host:'one',action:'scan'}],['schedule/inventory/rescan',{host:'one',channel:'windows-update'}],['schedule/runner',{host:'one',channel:'windows-update'}]])
+    assert.throws(()=>f.api(path,body),{name:'Error'},path+' '+JSON.stringify(body));
+  f.advance(24*60*minute);
+  assert.equal(f.poll(token),null,'the recurring schedule makes no job either');
+  store(payload);
+  f.advance(24*60*minute);
+  assert.ok(f.poll(token),'back in the inventory');
+  assert.equal(f.db.prepare('SELECT count(*) n FROM ops_owner').get().n,0,'the table stays and is not written');
 });
 test('inventory cache invalidates when a different KB replaces the previous one',t=>{
   const f=setup(t),token=f.register('one','windows-update');
@@ -1333,7 +1352,7 @@ test('permissions are HTTPS-only, scoped to the credential, role and channel, an
  const status=(role)=>rows(role).find(r=>r.channel==='windows-update').permissions;
  send(values,false);assert.equal(status().state,'unknown');
  send(values);assert.deepEqual(status().values,values);assert.equal(status().canSchedule,false);
- assert.equal(status('admin').admin,true);assert.equal(status('operator').canSchedule,true);
+ assert.equal(status('admin').admin,true);assert.equal(status('operator').canSchedule,false);
  assert.equal(rows().find(r=>r.channel==='winget').permissions.state,'unknown');
  assert.equal(JSON.stringify(rows()).includes(token),false);
  send({...values,patch:'true'});assert.equal(status().state,'unknown');

@@ -83,10 +83,9 @@ const field=(label,name,value,type='text',extra='')=>'<label class="field">'+lab
 function addRule(key,r={}){
   const line=document.createElement('div');
   line.className='actions';
-  line.innerHTML=(key==='teams'?field('Operator ID','user',r.user||'','text','required')+field('Team','team',r.team||'','text','required'):
-    '<label class="field">Scope<select name="key">'+['team','system','group'].map(k=>'<option '+(r.key===k?'selected':'')+'>'+k+'</option>').join('')+'</select></label>'+
+  line.innerHTML='<label class="field">Scope<select name="key">'+['team','system','group'].map(k=>'<option '+(r.key===k?'selected':'')+'>'+k+'</option>').join('')+'</select></label>'+
     field('Exact name','value',r.value||'','text','required')+field('Days (Sun 0 – Sat 6)','days',(r.days||[1,2,3,4,5]).join(','),'text','required pattern="[0-6](,[0-6])*"')+
-    field('From','start',r.start||'22:00','time','required')+field('Until','end',r.end||'04:00','time','required'))+
+    field('From','start',r.start||'22:00','time','required')+field('Until','end',r.end||'04:00','time','required')+
     '<button class="button" type="button">Remove</button>';
   line.querySelector('button').onclick=()=>line.remove();
   $(key).append(line);
@@ -98,8 +97,6 @@ function policy(){
     field('Other (days)','days',s.days,'number','required min="1" max="365"')+'</div>'+
     '<h2>Maintenance windows · '+esc(data.timeZone)+'</h2><p>Start restrictions apply to installations and restarts. Multiple scopes must overlap. Hosts without matching rules are unrestricted.</p>'+
     '<div id="windows"></div><button type="button" class="button" id="addWindow">Add window</button>'+
-    '<h2>Operator access</h2><label><input type="checkbox" name="restrict" '+(s.restrict?'checked':'')+'> Restrict operator actions to assigned teams</label>'+
-    '<p>Use exact account IDs and team names. Unassigned operators cannot schedule jobs. Read access is unchanged.</p><div id="teams"></div><button class="button" id="addTeam" type="button">Assign team</button>'+
     '<h2>Email alerts</h2>'+field('Failed or interrupted jobs, offline agents, pending restarts and failed backups · comma-separated recipients','alerts',s.alerts,'email','multiple')+
     '<p>'+esc(data.status.mailError?'Delivery failed. Check SMTP.':'Last delivery · '+stamp(data.status.lastMail))+'</p>'+
     '<h2>SQLite backups</h2><div class="actions">'+field('Interval in hours (0 disables)','backupHours',s.backupHours,'number','required min="0" max="168"')+
@@ -108,7 +105,7 @@ function policy(){
     '<p>Next planned backup · '+esc(data.status.backupNext==null?'automatic backups are off':data.status.backupNext<=Date.now()?'within a minute':stamp(data.status.backupNext))+'</p>'+
     '<p class="muted">Backups are kept on the same volume as the database. They do not replace an external backup: copy them, the deployment configuration and the secret files to other storage.</p>'+
     '<div class="actions"><button type="button" class="button" id="backup">Back up now</button><button class="button primary">Save policies</button></div>';
-  const names=['patch','windows','access','notifications','backup'];
+  const names=['patch','windows','notifications','backup'];
   const form=$('policy');
   const sections=[...form.querySelectorAll('h2')];
   for(const [i,h] of sections.entries()){
@@ -145,12 +142,11 @@ function policy(){
   }
   form.querySelector('[data-section=patch]').insertAdjacentHTML('beforeend','<div id="exceptions"></div>');
   exceptions().catch(error);
-  for(const key of ['teams','windows'])s[key].forEach(r=>addRule(key,r));
+  s.windows.forEach(r=>addRule('windows',r));
   $('addWindow').onclick=()=>addRule('windows');
-  $('addTeam').onclick=()=>addRule('teams');
   if(s.locked){
-    for(const input of form.querySelectorAll('input[name],select[name],textarea[name],#addWindow,#addTeam'))if(!input.closest('#exceptions'))input.disabled=true;
-    for(const button of form.querySelectorAll('#windows button,#teams button'))button.disabled=true;
+    for(const input of form.querySelectorAll('input[name],select[name],textarea[name],#addWindow'))if(!input.closest('#exceptions'))input.disabled=true;
+    for(const button of form.querySelectorAll('#windows button'))button.disabled=true;
     save.hidden=true;
     const notice=document.createElement('p');notice.className='muted';notice.textContent='Deployment-managed policy. Edit the read-only policy source and recreate the workspace to change settings.';form.prepend(notice);
   }
@@ -161,9 +157,9 @@ function policy(){
 $('policy').onsubmit=e=>{
   e.preventDefault();
   if(data.policy.locked)return;
-  const f=new FormData(e.target),s={revision:data.policy.revision,restrict:f.has('restrict'),alerts:f.get('alerts')};
+  const f=new FormData(e.target),s={revision:data.policy.revision,alerts:f.get('alerts')};
   for(const k of ['interval','days','securityDays','keep','backupHours'])s[k]=Number(f.get(k));
-  for(const k of ['teams','windows'])s[k]=Array.from($(k).children,line=>{
+  for(const k of ['windows'])s[k]=Array.from($(k).children,line=>{
     const r=Object.fromEntries(Array.from(line.querySelectorAll('[name]'),el=>[el.name,el.value.trim()]));
     if(r.days)r.days=r.days.split(',').map(Number);
     return r;
@@ -272,7 +268,7 @@ function setupSettings(){
   if(lock){
     $('general').insertAdjacentHTML('beforeend','<h2>Server protection</h2><p>Server policy · Read-only deployment configuration</p><p>Container startup checks · '+(lock.container?'Passed':'Outside verified container')+'</p><p>Contact threshold · '+esc(lock.contactThreshold)+' hours</p><p>DNS certificate enrollment · '+(lock.dnsEnrollment?'Enabled':'Disabled')+'</p><p class="muted">Policy SHA-256 · '+esc(lock.policySHA256)+'</p><p>Changes require deployment access and a container recreation. This view is diagnostic and cannot attest a compromised process.</p>');
   }
-  const items={general:'General',agents:'Agents',patch:'Patch policies',windows:'Maintenance windows',notifications:'Notifications',access:'Access control',integrations:'Integrations',backup:'Backup'};
+  const items={general:'General',agents:'Agents',patch:'Patch policies',windows:'Maintenance windows',notifications:'Notifications',integrations:'Integrations',backup:'Backup'};
   $('integrations')?.remove();
   const panel=document.createElement('section');
   panel.id='integrations';$('general').after(panel);

@@ -142,7 +142,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   }
   function permissionSnapshot(row,now,principal,credential){
     const report=permissionCache.get(permissionKey(row));
-    const canSchedule=principal?.role==='admin'||principal?.permittedHosts?.has(row.host)===true;
+    const canSchedule=principal?.role==='admin';
     const base={canSchedule,admin:principal?.role==='admin',expected:expected[row.channel]??null};
     if(!report||!credential||!report.credential.equals(credential)||row.agent_version!==report.version||row.last_seen==null)return {...base,state:'unknown'};
     if(now<report.at||now-report.at>5*minute)return {...base,state:'stale',at:report.at};
@@ -240,7 +240,6 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   const patches = patchManagement(db,registeredRunners,clock);
   const packages = packageInventory(db,clock);
   const ops=createOps(db,clock,workspace,registeredRunners,InputError,serverPolicy?.settings);
-  let actor;
   const channelFor = (action, host) => action === 'reboot'
     ? (host.os === 'Linux' ? 'linux' : 'windows-update') : action;
 
@@ -513,7 +512,6 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const id = randomUUID();
     query('INSERT INTO schedule_plan (id,membership,pilots,name,action,packages,targets,wall,repeat,window_minutes,parallel,host_delay_minutes,next_due) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id,...fields);
-    if(actor)query('INSERT INTO ops_owner(plan,actor) VALUES(?,?)').run(id,actor);
     const warning = immediate ? undefined : dstNotice(body.wall);
     return warning ? { id, warning } : { id };
   }
@@ -668,7 +666,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
             AND (active.state IN ('running','unknown') OR (active.state='waiting' AND active.reservation_expires>?))) < r.parallel
         ORDER BY r.due,r.id LIMIT 1
       `).get(host,channel,now,now,now,now);
-      return candidate && ops.permitted(host,candidate.plan_id,now,channel==='trivy')?candidate:null;
+      return candidate && ops.permitted(host,now,channel==='trivy')?candidate:null;
   }
 
   function poll(runner, now, body) {
@@ -766,10 +764,10 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   function confirmReservation(runner, now, claim) {
     const id=text(claim?.id,80), reservation=text(claim?.reservation,64);
     if (!/^[a-f0-9]{32}$/.test(reservation)) return {accepted:false};
-    const pending=query(`SELECT r.action,r.plan_id FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+    const pending=query(`SELECT r.action FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       WHERE q.run_id=? AND q.host=? AND q.channel=? AND q.reservation=? AND q.state='waiting' AND q.reservation_expires>?`)
       .get(id,runner.host,runner.channel,reservation,now);
-    if (pending && !ops.permitted(runner.host,pending.plan_id,now,runner.channel==="trivy")) return {accepted:false};
+    if (pending && !ops.permitted(runner.host,now)) return {accepted:false};
     if (pending && patchChannels.includes(pending.action) &&
         (!inventory.patchReady(runner,now) || inventory.due(runner,now,{}))) {
       query(`UPDATE schedule_result SET reservation=NULL,reservation_expires=NULL
@@ -947,14 +945,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     });
   }
 
-  function api(path,method,body,auth,params,fp,secure,principal,certificate){
-    if(principal&&method==='POST'){
-      ops.authorize(principal,path,body);
-      actor=principal.role==='operator'?principal.id:null;
-    }
-    try{return dispatch(path,method,body,auth,params,fp,secure,principal,certificate);}finally{actor=null;}
-  }
-  function dispatch(path, method, body, auth, parameters, fingerprint = '', secure = false, principal, certificate) {
+  function api(path, method, body, auth, parameters, fingerprint = '', secure = false, principal, certificate) {
     const now = clock();
     if (path === '/api/runner/uninstall') return acknowledgeUninstall(method,body,auth,secure,now);
     if (path === '/api/runner/enroll' && method === 'POST') return enroll(auth,fingerprint,now,body.channel,certificate);
@@ -1170,11 +1161,6 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     }
     if (path === '/api/schedule/agents' && method === 'GET') {
       const runners = listRunners();
-      const roleScope={role:principal?.role};
-      if(principal?.role==='operator'){
-        const policy=ops.settings(), teams=new Set(policy.teams.filter(x=>x.user===principal.id).map(x=>x.team));
-        roleScope.permittedHosts=new Set(hosts().filter(h=>!policy.restrict||teams.has(h.team)).map(h=>h.id));
-      }
       const credentials=new Map(query('SELECT host,channel,token_hash FROM schedule_runner').all().map(r=>[permissionKey(r),r.token_hash]));
       const registrations = new Map(runners.filter(runner=>runner.channel==='linux').map(runner=>[runner.host,runner.last_seen]));
       const excluded = new Set(query('SELECT host FROM host_removal').all().map(row=>row.host));
@@ -1185,7 +1171,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         const versionStatus=componentStatus(row.agent_version,target, deployment);
         const guardStatus=componentStatus(row.guard_version,components?.guard);
         const scan=row.channel==='linux' ? scanners.get(row.host) : null;
-        return {...row,permissions:permissionSnapshot(row,now,roleScope,credentials.get(permissionKey(row))),deployment,target,versionStatus,guardStatus,localHold:row.local_hold?JSON.parse(row.local_hold):null,update_available:[versionStatus,guardStatus].some(s=>s==='available'||s==='required'),
+        return {...row,permissions:permissionSnapshot(row,now,principal,credentials.get(permissionKey(row))),deployment,target,versionStatus,guardStatus,localHold:row.local_hold?JSON.parse(row.local_hold):null,update_available:[versionStatus,guardStatus].some(s=>s==='available'||s==='required'),
           ...(scan ? {trivyStatus:scan?.running?'Scanning':scan?.queued?'Queued':({completed:'Completed',partial:'Partial results',unsupported:'Coverage unverified',failed:'Failed'})[scan?.status] || 'Not scanned',
           trivyAvailable:scan.available, trivyCapabilityStatus:scan.capabilityStatus, trivySeen:scan.lastSeen} : {})};
       })};
