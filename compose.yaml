@@ -2,7 +2,7 @@ name: patchplan-home
 services:
   workspace:
     build: .
-    image: patchplan-home:3.4.0
+    image: patchplan-home:3.4.1
     init: true
     user: "1000:1000"
     pids_limit: 128

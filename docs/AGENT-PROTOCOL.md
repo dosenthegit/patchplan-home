@@ -1,6 +1,6 @@
 # Agent protocol, version 1
 
-The complete contract between the server and an agent. There is one variant. Source: `schedule.mjs`, `home-packages.mjs`, `agents/go`, `agents/windows`.
+The complete contract between the server and an agent. There is one variant with one optional addition, attempts (3.4.1). Source: `schedule.mjs`, `home-packages.mjs`, `agents/go`, `agents/windows`.
 
 ## Transport
 
@@ -25,7 +25,7 @@ Every other path under `/api/runner/` and `/install/` is 404. The server has no 
 
 ### Poll
 
-Sent by the agent: `agentVersion`, `agentApi: 1`, `agentProfile`, `guardProfile`, `guardVersion` or `guardStatus`, `permissions {account, patch, bulk, reboot}`, `localHold`, optional `inventory`, `trivyEvidence` and `deliveryDiagnostic`. All of it is information for the administrator; the server cannot send it back as policy.
+Sent by the agent: `agentVersion`, `agentApi: 1`, `agentProfile`, `guardProfile`, `guardVersion` or `guardStatus`, `permissions {account, patch, bulk, reboot}`, `localHold`, optional `jobAttemptsV1`, `inventory`, `trivyEvidence` and `deliveryDiagnostic`. All of it is information for the administrator; the server cannot send it back as policy.
 
 Reply: `inventoryDue`, `inventoryAccepted`, optional `job`, optional `trivyDue`.
 
@@ -38,11 +38,24 @@ A job is offered as `{id, reservation, action, packages, excluded, deadline}` wi
 5. journal `executing`, then the operation
 6. journal `result`, then report until the server confirms
 
-An interruption before step 4 ends as `CLAIM_ABANDONED`: nothing was executed. After step 5 a recorded result is reported; without one the outcome is `unknown` and the host holds itself (`OUTCOME_UNKNOWN`). Nothing is run twice. A restart is requested at most once and is verified by a new boot identity. Without one after ten minutes the job is `unknown` with `RESTART_NOT_OBSERVED`. The restart may still come, so the host holds itself: no job and no local upgrade, repair or removal until it has started again or a local administrator releases the hold.
+Before step 4 a Linux agent asks Guard for its status (nothing is used up) and looks for other package operations. An interruption before step 4 ends as `CLAIM_ABANDONED`: nothing was executed. After step 5 a recorded result is reported; without one the outcome is `unknown` and the host holds itself (`OUTCOME_UNKNOWN`). Nothing is run twice. A restart is requested at most once and is verified by a new boot identity. Without one after ten minutes the job is `unknown` with `RESTART_NOT_OBSERVED`. The restart may still come, so the host holds itself: no job and no local upgrade, repair or removal until it has started again or a local administrator releases the hold.
+
+### Attempts
+
+An agent that can prove that a refused job started nothing sends `jobAttemptsV1: true` with `reserveJob: true`; the server repeats it in the reply. Its jobs then also have `attempt` (1–6), and `id` is a new UUID for every attempt instead of the ID of the run. An agent that gets no `attempt` behaves as 3.3.0. An agent with the *restricted* profile does not send it: the local signature is bound to an ID that is known beforehand.
+
+- One attempt belongs to one run, host, channel and reservation. The report must contain the `reservation`; without the right one the answer is 404.
+- An offer that is not claimed within two minutes lapses. The attempt keeps its ID and gets a new reservation. A claimed ID is never offered again.
+- The same report again gets the same answer and changes nothing. Another report for an attempt that has ended is kept as evidence (`stale: true`) and changes nothing.
+- The mode of a target is fixed with its first attempt. An agent that no longer sends `jobAttemptsV1` gets no further attempt of it.
+
+Only this result is tried again: `state: "action"`, `code: "PACKAGE_MANAGER_BUSY"`, `retryDisposition: "SAFE_PRE_MUTATION_BUSY"`, `mutationStarted: false`, no `installed`, no `packageOutput`, no `reboot`, for a claimed attempt of a package job. The server alone decides about the next attempt: 60, 120, 240, 300 and 300 seconds plus up to ten percent, at most 330, at most six claimed attempts, thirty minutes after the first busy result, never past the start window, never after a cancellation. With `mutationStarted` other than `false` the result is unknown.
+
+Before every offer and again at every claim the server checks the inventory of hosts, removal, agent hold, reported rights, maintenance window, exceptions, pilot, limits and a complete inventory from after the busy result.
 
 ### Report
 
-`{id, state, code?, message, …}` with state `running`, `installed`, `verified`, `noop`, `failed`, `action` or `unknown`. The agent keeps the result until it is confirmed.
+`{id, state, code?, message, …}`, for an attempt also `reservation` and, if nothing was started because the package manager was busy, `retryDisposition` and `mutationStarted`. The state is `installed`, `verified`, `noop`, `failed`, `action` or `unknown`. The agent keeps the result until it is confirmed.
 
 | Answer | Agent |
 |---|---|

@@ -20,6 +20,27 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 
 Restore a snapshot: README, *Restore a backup*.
 
+### From 3.4.0 to 3.4.1
+
+The database changes (schema 2) and both agents change. Upgrade the server first, then the hosts.
+
+1. Do not order new jobs. Wait until no job is running and look at *Agent management* for local holds and open restarts. Waiting jobs may stay: they keep their start window.
+2. Take a snapshot and upgrade the server as above. It writes `before-schema-2-….sqlite` and then migrates.
+3. Everything works with agents of 3.3.0, but a busy package manager still ends their jobs. Upgrade one Linux host and one Windows host locally, order a job on each, then upgrade the rest. On a Windows host upgrade both channels; until then they still exclude each other.
+
+What is different afterwards:
+
+- Jobs of one host run one at a time over all channels, at least 65 seconds apart in one channel.
+- A job that meets a busy package manager waits. *View host results* shows why, the attempts and the next possible time. Cancel the schedule to end the waiting; an installation that has started is never stopped.
+- *Action required* with `PACKAGE_MANAGER_BUSY_TIMEOUT`: the retries ended. Look at what occupies the package manager of the host. Order the job again when it is idle.
+- `PACKAGE_STATE_UNREADABLE`: the agent could not read the process table, the lock table or a lock file. That is no busy host: look at the protected log of the agent.
+- A Debian or Ubuntu host on which *every* job ended with `PACKAGE_MANAGER_BUSY` needs agent 3.4.1: older agents take the waiting service of unattended-upgrades for a running update. There is no need to stop that service.
+- On a Docker host a package manager inside a container is visible to the agent and counts as busy.
+
+**Switch the retries off:** `"busyRetries": 0` in the [server policy](SERVER-POLICY.md), or *Settings* when the policy is not deployment-managed. Waiting retries end at the next contact or page load; nothing that runs is touched.
+
+**Back to 3.4.0:** stop ordering jobs, cancel what waits, let running jobs end, then go back as described above with the `before-schema-2` copy. Remove `busyRetries` from the policy file first: 3.4.0 refuses to start with a key that it does not know. Jobs from after the upgrade are unknown to the old server; when an agent still has a result for one of them, the server answers 404 and the agent archives it as evidence. Agents of 3.4.1 work with server 3.4.0. If you restore a snapshot instead, waiting jobs are cancelled and running ones need verification, as always. Never delete the state of an agent or of Guard on a host for this.
+
 ### From 3.3.0 to 3.4.0
 
 Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps above. What is different afterwards:

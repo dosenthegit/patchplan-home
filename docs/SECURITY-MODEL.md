@@ -58,7 +58,7 @@ Properties applying to all managers:
 - `--no-remove` (apt) and `update`/`upgrade` instead of `dist-upgrade` mean the agent never removes packages to resolve dependencies.
 - `--force-confold` preserves locally modified configuration files.
 - Names validated against `^[A-Za-z0-9][A-Za-z0-9.+_-]{0,119}$`, with optional Debian architecture after `:`. A name cannot start with `-` and be interpreted as a flag, including dnf and zypper which lack `--`.
-- If a package process is active (apt, dpkg, unattended-upgrades, dnf, yum, rpm, zypper or apk), agent starts no job, reports `PACKAGE_MANAGER_BUSY` (action), and never kills another process.
+- If a package process is active (apt, dpkg, unattended-upgrades, dnf, yum, rpm, zypper or apk) or one of the lock files of the package managers is locked, the agent starts no job, reports `PACKAGE_MANAGER_BUSY`, and never kills another process or removes a lock. A lock file without a lock does not count, and neither does the service of unattended-upgrades that only waits for a shutdown. If the lock table, the process table or a lock file cannot be read, it also starts nothing and reports `PACKAGE_STATE_UNREADABLE`.
 
 ### Windows
 
@@ -67,7 +67,22 @@ Properties applying to all managers:
 | Windows Update | Windows Update Agent (COM: `Microsoft.Update.Session`) in SYSTEM context, no command-line arguments | Search for uninstalled software updates. KB exclusions compared uppercase. Reboot only via separate `reboot` job with `allowReboot`. |
 | WinGet | `winget.exe` as SYSTEM. An administrator must accept the agreements locally (`acceptWinget`). | `upgrade --silent --disable-interactivity --id <id> --exact` per package. Without exclusions `--all`; with exclusions one command per installed ID that is not excluded. Inventory uses `export --output <file> --include-versions --disable-interactivity`. |
 
+An installation holds `executor.lock` of both channels from before the last checks until the worker process ends, so Windows Update, WinGet and a restart exclude each other on the host. Right before the first license, download or installation the worker asks the Windows Update Agent (`IsBusy`) and looks for the documented Windows Installer mutex. EXE and MSIX installers have no such signal; if one of them is in the way the installation fails and is not repeated.
+
 A Windows channel scheduled task has no execution limit: `ExecutionTimeLimit` PT0S and `MultipleInstances IgnoreNew`, so a second instance never starts while one runs. Nothing in Home stops or kills a running task. Upgrade, repair, rollback and uninstall are refused while `executor.lock` is held or MSI activity persists. Deadlines can only prevent mutation startup.
+
+## Automatic retries
+
+A job is tried again only while it provably has not started. The boundary is the start of the package manager on Linux and the first license, download or installer call on Windows.
+
+- **Before it**, and only there, an agent may say `SAFE_PRE_MUTATION_BUSY`. The statement comes from the code that has not yet passed the boundary, never from an exit code, an HRESULT or a text, and is stored durably with the attempt before it is reported. Reading package indexes does not count as a change of packages.
+- **After it** there is no retry whatever the reason: a known result ends the job, an unknown one holds the host until a local administrator has looked.
+- **Each attempt is a new job for Guard.** The ID is new, so policy, integrity, window, rights, rate limit and replay protection are applied again. A denial ends the job. No Guard rule, marker or limit was changed for this.
+- **The server cannot widen a job.** Host, channel, action, packages, versions, exceptions and deadline of a retry are those of the first attempt or narrower.
+- **The agent cannot buy attempts.** Number, pauses and total time are decided and stored by the server with its own clock. A compromised agent can at most let its own job wait; it has no influence on other hosts. The statement of an agent is no independent proof, as every report.
+- **Reservations** are stored as SHA-256 hashes on the server and in the private journal on the host. They are not shown, exported or logged.
+
+What remains: an agent with a compromised host can lie about its own host, as before. A package manager inside a container of the host is seen as activity of the host. An operation that starts between the last look and the start of the package manager makes the package manager itself fail or wait; that result is judged as every other one and never retried.
 
 ## Exposure and deployment conditions
 

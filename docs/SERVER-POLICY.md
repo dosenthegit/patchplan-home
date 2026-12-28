@@ -1,4 +1,4 @@
-# Deployment-managed server policy (Home 3.4.0)
+# Deployment-managed server policy (Home 3.4.1)
 
 The Home server loads its policy at startup from `PATCHPLAN_SERVER_POLICY_FILE`. Without a file it uses the built-in defaults. Policy fields in Settings are intentionally read-only, even for an administrator. The SMTP test is separate and does not save alert recipients.
 
@@ -73,6 +73,7 @@ Copy this JSON into a private `server-policy.json` if you want an explicit start
   "securityDays": 7,
   "backupHours": 24,
   "keep": 7,
+  "busyRetries": 5,
   "windows": []
 }
 ```
@@ -86,6 +87,7 @@ Copy this JSON into a private `server-policy.json` if you want an explicit start
 | `securityDays` | 7 | Integer 1–365 days; security patch deadline from first offer. |
 | `backupHours` | 24 | Integer 0–168 hours; automatic SQLite backup interval. An explicit 0 disables automatic backups. The default was 0 in 3.3.0. |
 | `keep` | 7 | Integer 1–90; backup copies to retain. An old copy is removed only after a new one has been verified, so there is room for one more while a backup runs. |
+| `busyRetries` | 5 | Integer 0–5; automatic retries while the package manager of a host is busy. 0 switches them off. The other limits are fixed: 60–330 seconds between attempts, 30 minutes in all, never after the start window. New in 3.4.1; an older server does not start with this key. |
 | `windows` | `[]` | Array, up to 500 maintenance rules. |
 
 Unknown top-level keys, invalid JSON or invalid values fail policy loading at startup. Numbers and booleans must not be quoted. Window values must be nonempty trimmed strings, at most 256 characters, without ASCII control characters U+0000–U+001F.

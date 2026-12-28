@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.4.1 — not published yet
+
+Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchanged. Agent protocol 1 with one optional addition; database schema 2. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-340-to-341).
+
+### A busy package manager is waited for
+
+- When another package operation runs on the host, a job no longer ends as *Action required*. It waits and is tried again by itself: at most six attempts, 60 to 330 seconds apart, at most 30 minutes after the first busy answer, and never after the start window of the job. This needs agent 3.4.1. A host with 3.3.0 works as before: busy ends the job.
+- It is tried again only when the agent states that nothing was started and that the other operation is confirmed. A denial by the local policy or Guard, a host that cannot be read, a partial result, a failed or an unknown installation is never repeated. Restarts are never repeated.
+- Every attempt has an ID of its own, so Guard admits it anew with everything that it checks. Guard, its replay protection and its limits are unchanged.
+- A retry installs the ordered versions or nothing. It needs an inventory from after the busy answer. When the versions are already installed the job ends as *No changes needed*; when other ones are offered it ends as *Action required*. Exceptions of earlier attempts stay in force.
+- Hosts with the *restricted* profile get no automatic retry: their local signature is bound to one job ID.
+
+### One queue per host
+
+- All changing jobs of a host run one at a time in the order of their start times, over all channels. A job that waits for the package manager keeps its place. Other hosts, inventories and scans go on.
+- Two jobs of a channel are at least 65 seconds apart, so that they never meet the limit of one admission per minute in Guard.
+- Windows Update and WinGet also exclude each other on the host itself, for the whole life of an installation, together with a channel that still has 3.3.0.
+- At most 100 waiting jobs per host.
+
+### Pages and policy
+
+- A waiting job says why it waits, its place, its attempts and the next possible time. The attempts stay visible after the end.
+- `busyRetries` in the server policy (0–5, default 5) lowers the number of retries or switches them off, at once also for jobs that wait.
+
+### Agents
+
+- **A Debian or Ubuntu host with the package unattended-upgrades was busy forever**, so every job ended with `PACKAGE_MANAGER_BUSY`. The service of that package waits for a shutdown all the time, and the agent took it for a running update. Fixed in agent 3.4.1; a server upgrade alone does not help.
+- A package manager that cannot be examined is reported as such (`PACKAGE_STATE_UNREADABLE`) instead of as busy. An ended process that nobody collected no longer counts as activity.
+- On Linux local policy, integrity and activity are checked before Guard uses up the job ID.
+
 ## After 3.4.0 — no new version
 
 Server, agents, Guard and packages are unchanged.

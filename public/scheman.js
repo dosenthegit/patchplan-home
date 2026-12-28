@@ -1,7 +1,7 @@
-import {refreshed} from './workspace.js?v=3.4.0';
+import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { isDemoMode, jobAttempts, jobStates as states, jobWait } from './model.js?v=3.4.0';
+import { isDemoMode, jobAttempts, jobStates as states, jobWait } from './model.js?v=3.4.1';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
