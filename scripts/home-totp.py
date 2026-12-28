@@ -86,6 +86,10 @@ class Project:
         self.config = json.loads(raw)
         self.service = (self.config.get('services') or {}).get('workspace')
         need(self.service, 'This Compose project has no service "workspace"')
+        # Once more, with the services that are switched off and with the names of the env files instead of their content.
+        old = 'This Docker Compose cannot tell which env files the project uses, so the place of the key cannot be checked. Update Docker Compose, or make the key by hand'
+        self.whole = json.loads(docker('compose', '--profile', '*', 'config', '--no-env-resolution', '--format', 'json', problem=old))
+        self.names = dict(x.split('=', 1) for x in docker('compose', 'config', '--environment', problem=old).decode().splitlines() if re.match('COMPOSE_[A-Z_]+=', x))
         self.env = {k: str(v).replace('$$', '$') for k, v in (self.service.get('environment') or {}).items() if v is not None}
         ids = docker('compose', 'ps', '--all', '--quiet', 'workspace', problem='The containers of the project cannot be listed').decode().split()
         need(len(ids) <= 1, 'There is more than one workspace container')
@@ -114,11 +118,11 @@ class Project:
         for v in service.get('volumes') or []:
             source = v.get('source')
             if v.get('type') != 'bind':  # a volume may also be made of a directory of the host
-                source = (((self.config.get('volumes') or {}).get(source) or {}).get('driver_opts') or {}).get('device')
+                source = (((self.whole.get('volumes') or {}).get(source) or {}).get('driver_opts') or {}).get('device')
             found.append((v.get('target') or '', source, v.get('type') == 'bind' and v.get('read_only') is True))
         for kind in ('secrets', 'configs'):
             for x in service.get(kind) or []:
-                file = ((self.config.get(kind) or {}).get(x['source']) or {}).get('file')
+                file = ((self.whole.get(kind) or {}).get(x['source']) or {}).get('file')
                 found.append((self.target(kind, x), file, bool(file)))
         return found
 
@@ -129,8 +133,7 @@ class Project:
             return None
         plain = lambda p: re.sub('^/var/run/', '/run/', posixpath.normpath(p))
         need(path.startswith('/') and plain(path) == path, SETTING + ' must be a plain absolute path in the container')
-        services = self.config['services'].values()
-        rows = [m for s in services for m in self.mounts(s or {})]
+        rows = [m for s in self.whole['services'].values() for m in self.mounts(s or {})]
         own = [m for m in self.mounts(self.service) if plain(m[0]) == path]
         need(len(own) == 1, f'{SETTING} is {path}: exactly one mount must have that target, the key file itself, not its directory' + OWN_FILE)
         need(own[0][1] and own[0][1].startswith('/'), f'{path} must be a file of this host, not a volume' + OWN_FILE)
@@ -142,14 +145,22 @@ class Project:
         rows.remove(own[0])
         others = [m[1] for m in rows]
         used = {x['source'] for x in self.service.get('secrets') or [] if plain(self.target('secrets', x)) == path}
-        others += [d.get('file') for kind in ('secrets', 'configs') for n, d in (self.config.get(kind) or {}).items() if not (kind == 'secrets' and n in used)]
-        others += [m.get('Source') for m in (self.container or {}).get('Mounts') or [] if plain(m['Destination']) != path]
+        others += [d.get('file') for kind in ('secrets', 'configs') for n, d in (self.whole.get(kind) or {}).items() if not (kind == 'secrets' and n in used)]
+        # The running container may still use that same target, and so the file, for something else than the key.
+        uses = {k for k, v in self.running_env().items() if v.startswith('/') and plain(v) == path}
+        others += [m.get('Source') for m in (self.container or {}).get('Mounts') or [] if plain(m['Destination']) != path or uses != {SETTING}]
+        others += self.configuration_files()
         for label in ('config_files', 'environment_file'):
             others += self.labels.get('com.docker.compose.project.' + label, '').split(',')
         others += [str(x) for x in Path.cwd().iterdir() if x.name.startswith('.env') or re.fullmatch(r'(docker-)?compose.*\.ya?ml', x.name)]
         for other in filter(None, others):
-            need(not shared(file, other), f'{file} is not for the key alone: {other} is the same file or contains it' + OWN_FILE)
+            need(not shared(file, other), f'{file} is not for the key alone: {other} is the same file or contains it, in the saved configuration or in the running container' + OWN_FILE)
         return file
+
+    def configuration_files(self):
+        """Env files and Compose files, as Compose itself names them, also of services that are switched off."""
+        found = [f['path'] if isinstance(f, dict) else f for s in self.whole['services'].values() for f in (s or {}).get('env_file') or []]
+        return found + self.names.get('COMPOSE_FILE', '').split(self.names.get('COMPOSE_PATH_SEPARATOR') or ':') + self.names.get('COMPOSE_ENV_FILES', '').split(',')
 
     def uid(self):
         user = self.service.get('user') or (inspect('image', self.service['image'])['Config'].get('User') or '')
@@ -176,7 +187,7 @@ class Project:
     def activity(self, file):
         """(ACTIVE, PENDING or UNVERIFIED; why). ACTIVE needs every proof; the server reads the key only at its start."""
         c, path = self.container, self.env[SETTING]
-        if not c or not c['State'].get('Running') or c['State'].get('Restarting'):
+        if not running(c):
             return PENDING, 'the workspace is not running'
         env = self.running_env()
         if SETTING not in env:
@@ -186,24 +197,9 @@ class Project:
             return PENDING, 'the running container was started with another key file'
         if mount[0]['Type'] != 'bind' or mount[0]['RW']:
             return UNVERIFIED, 'the key file is writable for the running container'
-        # What the process has mounted, not what the path would mean now: a replaced file keeps the old one mounted.
-        try:
-            fd = walk(f'/proc/{int(c["State"]["Pid"])}/root', path)
-            try:
-                seen = os.fstat(fd)
-            finally:
-                os.close(fd)
-            now = os.lstat(file)
-        except (OSError, ValueError, KeyError):
-            return UNVERIFIED, 'the file that the running container has mounted cannot be examined from here'
-        if (seen.st_dev, seen.st_ino) != (now.st_dev, now.st_ino):
-            return PENDING, 'the running container still has the key file of before'
-        started = nanoseconds(c['State'].get('StartedAt'))
-        if not started or max(started, now.st_mtime_ns, now.st_ctime_ns) > time.time_ns():
-            return UNVERIFIED, 'the times of the container and the key file are not clear. Check the clock of the host (timedatectl)'
-        # Docker notes the start a little after the process began, and file times are a little coarse: no close calls.
-        if max(now.st_mtime_ns, now.st_ctime_ns) > started - 2 * 10**9:
-            return UNVERIFIED, 'the key file was changed after the start of the container or just before it'
+        problem = file_problem(c, path, file)
+        if problem:
+            return problem
         try:
             done = subprocess.run(['docker', 'logs', '--since', c['State']['StartedAt'], c['Id']], env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError:
@@ -212,13 +208,41 @@ class Project:
             return UNVERIFIED, 'the server has closed the sign-in, see PPH_TOTP in its log'
         if done.returncode or b'Patchplan sign-in: password and authentication code (TOTP).' not in done.stdout or b'Patchplan sign-in: password only.' in done.stdout:
             return UNVERIFIED, 'the log since the start of the container does not say that the server asks for a code'
+        # Docker took its time: the container once more, and then, last of all, the file once more.
+        c = inspect('container', c['Id'])
+        if not running(c) or any(c['State'].get(k) != self.container['State'].get(k) for k in ('StartedAt', 'Pid')):
+            return UNVERIFIED, 'the container was stopped or started again meanwhile'
         health = (c['State'].get('Health') or {}).get('Status', 'unknown')
         if health != 'healthy':
             return UNVERIFIED, f'the health of the container is: {health}'
-        again = inspect('container', c['Id'])['State']
-        if any(again.get(k) != c['State'].get(k) for k in ('StartedAt', 'Pid', 'Running')):
-            return UNVERIFIED, 'the container was started again meanwhile'
-        return ACTIVE, 'the running server was started with this key file and asks for password and code'
+        return file_problem(c, path, file) or (ACTIVE, 'the running server was started with this key file and asks for password and code')
+
+
+def running(c):
+    return bool(c and c['State'].get('Running') and not c['State'].get('Restarting') and not c['State'].get('Paused'))
+
+
+def file_problem(c, path, file):
+    """None when the process has this very file mounted and it is older than the start; else (state, why)."""
+    # What the process has mounted, not what the path would mean now: a replaced file keeps the old one mounted.
+    try:
+        fd = walk(f'/proc/{int(c["State"]["Pid"])}/root', path)
+        try:
+            seen = os.fstat(fd)
+        finally:
+            os.close(fd)
+        now = os.lstat(file)
+    except (OSError, ValueError, KeyError):
+        return UNVERIFIED, 'the file that the running container has mounted cannot be examined from here'
+    if (seen.st_dev, seen.st_ino) != (now.st_dev, now.st_ino):
+        return PENDING, 'the running container still has the key file of before'
+    started = nanoseconds(c['State'].get('StartedAt'))
+    if not started or max(started, now.st_mtime_ns, now.st_ctime_ns) > time.time_ns():
+        return UNVERIFIED, 'the times of the container and the key file are not clear. Check the clock of the host (timedatectl)'
+    # Docker notes the start a little after the process began, and file times are a little coarse: no close calls.
+    if max(now.st_mtime_ns, now.st_ctime_ns) > started - 2 * 10**9:
+        return UNVERIFIED, 'the key file was changed after the start of the container or just before it'
+    return None
 
 
 ACTIVE, PENDING, UNVERIFIED = 'ACTIVE', 'CONFIGURED, NOT ACTIVE YET', 'NOT VERIFIED'
@@ -342,7 +366,12 @@ def examine(path, owner):
                 return Found('unsafe', f'it must belong to user {owner} with mode 400, as the server needs it: sudo chown {owner}:{owner} and sudo chmod 400')
             text = os.read(fd, 4097).decode('ascii', 'replace')
             identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-            return Found('valid', None, text, identity) if parse(text) else Found('invalid', 'no valid key', None, identity)
+            if parse(text):
+                return Found('valid', None, text, identity)
+            # A damaged or empty key may be replaced. A setting, a certificate or a Compose file is no damaged key.
+            if not re.fullmatch(r'[A-Za-z0-9\s]*=*\s*', text):
+                return Found('unsafe', 'it holds something else than a key. If it really is a damaged key, move it away yourself and use setup')
+            return Found('invalid', 'no valid key', None, identity)
         finally:
             os.close(fd)
     finally:

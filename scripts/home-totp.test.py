@@ -29,6 +29,8 @@ S = Path(%r); s = json.loads((S / 'state').read_text()); a = sys.argv[1:]
 with (S / 'calls').open('a') as f: f.write(json.dumps([a, sorted(k for k in os.environ if k.startswith(('COMPOSE_', 'PATCHPLAN_')))]) + '\n')
 def put(x): sys.stdout.write(x if isinstance(x, str) else json.dumps(x)); sys.exit()
 if a[:2] == ['context', 'inspect']: put(s.get('host', 'unix:///var/run/docker.sock'))
+if a == ['compose', '--profile', '*', 'config', '--no-env-resolution', '--format', 'json']: sys.exit('unknown flag') if s.get('old') else put(s.get('whole') or s['config'])
+if a == ['compose', 'config', '--environment']: put('PASSWORD=secret-in-compose\n' + s.get('names', ''))
 if a[:2] == ['compose', 'config']: sys.exit('bad configuration secret-in-compose') if s.get('invalid') else put(s['config'])
 if a[:2] == ['compose', 'ps']: put('c1' if s['container'] else '')
 if a[0] == 'ps': put(s.get('other', ''))
@@ -41,7 +43,9 @@ if a[0] == 'cp':
     raw = json.dumps({'version': s['version']}).encode(); t = tarfile.TarInfo('package.json'); t.size = len(raw)
     with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as out: out.addfile(t, io.BytesIO(raw))
     sys.exit()
-if a[0] == 'logs': put(s['log'])
+if a[0] == 'logs':  # what happens on the host while docker answers
+    if s.get('during'): exec(s['during'])
+    put(s['log'])
 sys.exit('unexpected docker ' + ' '.join(a))
 '''
 QR = '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s/qr-arguments\nprintf "QR<"; /bin/cat; printf ">"\n'
@@ -227,6 +231,18 @@ def main():
         times(lambda c, s: c['Mounts'][-1].update(RW=True), 'NOT VERIFIED', 'writable')
         times(lambda c, s: c['Mounts'][-1].update(Source='/other'), 'CONFIGURED, NOT ACTIVE YET', 'another key file')
         times(lambda c, s: s['config']['services']['workspace']['environment'].pop(T['SETTING']), 'NOT CONFIGURED', 'WARNING: the running container has the setting')
+        # Something changes while docker reads the log: the last look decides, at the file and at the container.
+        state = "s['container']['State'].update(%s); (S / 'state').write_text(json.dumps(s))"
+        for during, wanted, needle in (
+                (f"n = {str(w.key)!r}; t = n + '.new'; f = open(t, 'w'); f.write(open(n).read()); f.close(); os.chown(t, 1000, 1000); os.chmod(t, 0o400); os.rename(t, n)", 'CONFIGURED, NOT ACTIVE YET', 'key file of before'),
+                (f"os.utime({str(w.key)!r})", 'NOT VERIFIED', 'was changed after the start'), (f"os.unlink({str(w.key)!r})", 'NOT VERIFIED', 'cannot be examined'),
+                (state % "Health={'Status': 'unhealthy'}", 'NOT VERIFIED', 'unhealthy'), (state % 'Paused=True', 'NOT VERIFIED', 'meanwhile'), (state % 'Pid=1', 'NOT VERIFIED', 'meanwhile'), (state % "StartedAt='2026-01-01T00:00:00Z'", 'NOT VERIFIED', 'meanwhile')):
+            w.status('ACTIVE')
+            content = w.key.read_text()
+            times(lambda c, s: s.update(during=during), wanted, needle)
+            if str(w.key) in during:  # the owner starts the server with the file that is there now
+                w.key.unlink(missing_ok=True); w.key.write_text(content); os.chown(w.key, 1000, 1000); w.key.chmod(0o400)
+                w.start()
         w.status('ACTIVE')
         w.key.chmod(0o600)  # written into the same file after the start: also the running container sees it
         with w.key.open('r+') as f:
@@ -235,7 +251,7 @@ def main():
         # Neither key is in an argument, and no variable of the shell reached docker. It was only asked.
         rest = (w.base / 'calls').read_text() + (w.base / 'qr-arguments').read_text()
         assert key not in rest and new not in rest and all(names == [] for _, names in w.calls())
-        asked = {' '.join(a[:2]) if a[0] in ('compose', 'context', 'image', 'container') else a[0] for a, _ in w.calls()}
+        asked = {' '.join(a[:2]).replace('compose --profile', 'compose config') if a[0] in ('compose', 'context', 'image', 'container') else a[0] for a, _ in w.calls()}
         assert asked == {'context inspect', 'compose config', 'compose ps', 'container inspect', 'image inspect', 'info', 'create', 'cp', 'rm', 'logs'}, asked
 
         w = world(qr=False)
@@ -313,6 +329,29 @@ def main():
         case('PATCHPLAN_HOME_PASSWORD_FILE uses the same file', workspace(lambda s: s['environment'].update(PATCHPLAN_HOME_PASSWORD_FILE='/var' + T['TARGET'])))
         case('plain absolute path', workspace(lambda s: s['environment'].update({T['SETTING']: '/run/secrets/../secrets/patchplan_home_totp'})))
         case('exactly one mount', workspace(lambda s: s['volumes'][-1].update(source=str(Path(s['volumes'][-1]['source']).parent), target='/run/secrets')))
+        # The configuration was changed, but the running container still reads its password there, under the target of the key.
+        def still(name, extra=()):
+            def how(w, p):
+                w.workspace['volumes'][-1].update(source=str(p))
+                w.state['container']['Mounts'].append(dict(Type='bind', Source=str(p), Destination=T['TARGET'], RW=False))
+                w.state['container']['Config']['Env'] += [name + '=' + T['TARGET'], *extra]
+            return alias(how)
+        case('is not for the key alone', still('PATCHPLAN_HOME_PASSWORD_FILE'))
+        case('is not for the key alone', still('PATCHPLAN_HOME_PASSWORD_FILE', [T['SETTING'] + '=' + T['TARGET']]))
+        case('is not for the key alone', still('PATCHPLAN_SMTP_PASSWORD_FILE', [T['SETTING'] + '=/somewhere/else']))
+        # Env files and Compose files under any name; also those of a service that is switched off.
+        def named(change, content='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'):
+            def how(w):
+                p = w.dir / 'secrets/settings'; put(p, content); w.workspace['volumes'][-1].update(source=str(p)); change(w, p)
+            return how
+        case('is not for the key alone', named(lambda w, p: w.workspace.update(env_file=[{'path': str(p)}])))
+        case('is not for the key alone', named(lambda w, p: w.state.update(whole=dict(w.state['config'], services=dict(w.state['config']['services'], smtp={'env_file': [{'path': str(p)}]})))))
+        case('is not for the key alone', named(lambda w, p: w.state.update(whole=dict(w.state['config'], services=dict(w.state['config']['services'], smtp={'secrets': [{'source': 'x'}]}), secrets={'x': {'file': str(p)}}))))
+        case('is not for the key alone', named(lambda w, p: w.state.update(names='COMPOSE_FILE=compose.yaml:secrets/settings\n')))
+        case('is not for the key alone', named(lambda w, p: w.state['container']['Config']['Labels'].update({LABEL + 'config_files': f'{w.dir}/compose.yaml,{p}'})))
+        for content in ('PATCHPLAN_A=1\n', 'services:\n', '-----BEGIN PRIVATE KEY-----\n'):
+            case('something else than a key', named(lambda w, p: None, content))
+        case('cannot tell which env files', lambda w: w.state.update(old=True))
         def dotenv(w):
             put(w.dir / '.env', 'PATCHPLAN_ORIGIN=x\n'); w.workspace['volumes'][-1].update(source=str(w.dir / '.env'))
         case('is not for the key alone', dotenv)
