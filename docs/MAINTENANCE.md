@@ -39,33 +39,85 @@ Only the server changes. Database schema, agent protocol and agent packages are 
 
 Optional. Codes come from any authenticator application that supports TOTP. Host and phone need the right time; the tolerance is 30 seconds.
 
-**Switch on** (in the deployment directory, on the Docker host):
+**Switch on.** Four steps, on the Docker host, in the directory of the Compose project. They work with the published 3.4.0 image; nothing is built or pulled. The tool never starts, stops or changes the server or its configuration: the start stays yours.
+
+1. Save the setting, once. It then stays through every `docker compose up`, restart, upgrade and recreate, also from a systemd unit or a management UI that uses this directory.
+
+   *Several Compose files:* append `compose.totp.yaml` to the selection in `.env`, after the files that you use already:
+
+   ```bash
+   COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.home-https.yaml:compose.totp.yaml
+   ```
+
+   Leave `compose.home-https.yaml` out if you do not use it today. If your unit or UI names the files itself (`-f`), add it there too. An `export` in a shell is not enough: the next start from elsewhere would switch the second factor off.
+
+   *One consolidated file:* add these lines to the service `workspace`, under the lists that are there. If `environment` is written with dashes, write `- PATCHPLAN_HOME_TOTP_FILE=/run/secrets/patchplan_home_totp`.
+
+   ```yaml
+   services:
+     workspace:
+       environment:
+         PATCHPLAN_HOME_TOTP_FILE: /run/secrets/patchplan_home_totp
+       volumes:
+         - type: bind
+           source: ./secrets/home-totp
+           target: /run/secrets/patchplan_home_totp
+           read_only: true
+           bind:
+             create_host_path: false
+   ```
+
+   Do not recreate the server yet: without the key file it does not start.
+2. Make the key and scan it:
+
+   ```bash
+   sudo apt install qrencode                      # optional, for the QR code
+   sudo python3 scripts/home-totp.py setup        # or home-totp.py, copied beside your Compose file
+   ```
+
+   The tool checks the project, the image (3.4.0 or later, already on this host) and the place of the key. It shows the QR code on your terminal and waits for a code from the phone. Only then it writes the key: `./secrets/home-totp`, 160 random bits, owner 1000, mode 400. If anything is not right, nothing is written.
+3. Recreate the workspace with your **usual start procedure**, with the same files and project: the systemd unit that sets the firewall first, Dockhand or another UI. Only if you normally start it with Compose in this directory:
+
+   ```bash
+   docker compose up -d --no-build --pull never --no-deps --force-recreate workspace
+   ```
+
+   Everybody is signed out.
+4. `sudo python3 scripts/home-totp.py status` must say `ACTIVE`. Wait one minute after the start, then sign in with password and code. If setup was interrupted, or the start failed, run `status`: it says what is missing. The server never falls back to the password alone.
+
+| `status` says | Meaning and action |
+|---|---|
+| `NOT CONFIGURED` | Step 1 is missing. The password alone is enough. |
+| `CONFIGURED, NOT ACTIVE YET` | The running server was not started with this key: step 3. After a rotation the old key still counts until then. |
+| `NOT VERIFIED` | There is no proof, and the line before says why: for example, the key file was changed after the start or less than two seconds before it, the server is not healthy, or the log of its start is gone. Recreate the workspace once more. |
+| `ACTIVE` | The running, healthy server was started with exactly this file, mounted read-only, and says that it asks for a code. |
+
+**Lost phone, or the key may be known:** `sudo python3 scripts/home-totp.py rotate`, then steps 3 and 4. The key file is replaced, without a copy, when the phone has shown a right code of the new key. **The running server accepts the old key until you recreate it**, so do it at once. This needs access to the Docker host; there is no recovery through the web.
+
+**The key needs a file of its own**, mounted alone and read-only, in a directory that only root, the server's user or the owner of the project can change. The tool refuses a file or a directory that is also mounted for something else, such as the password, a certificate, an env file or the whole `secrets` directory, also when only the running container still uses it, and a path with links. A Docker Compose that is too old to name its env files is refused too: update it, or make the key by hand. For another place set `PATCHPLAN_HOME_TOTP_SECRET` in `.env`, or `source` in a consolidated file, to a file that nothing else uses.
+
+**Keep the key safe.** The QR code is the key: use a private terminal that is not recorded, and no website to make or read it. Keep the key where you keep the other secrets of the host, in an encrypted backup, not beside the database backups. The server refuses to start when the file is missing, unreadable, empty or too weak. The key is not in the database, a database backup, the files in `/data/sign-in/` or a log.
+
+**Switch off:** take `compose.totp.yaml`, or the lines above, out of the saved configuration and recreate the workspace. The password alone is then enough. Leave `/data/sign-in/` alone: when you switch the same key on again, used codes stay used.
+
+**By hand** (Docker with mapped user IDs, or without Python), in the project directory:
 
 ```bash
-umask 077
-test ! -e secrets/home-totp && head -c 20 /dev/urandom | base32 > secrets/home-totp   # 160 random bits
-chmod 600 secrets/home-totp && sudo chown 1000:1000 secrets/home-totp                 # or the mapped UID
-sudo cat secrets/home-totp                                                            # not in a shared terminal or a recorded session
+sudo sh -euc 'umask 077; set -C                       # -C: never write over a file
+  new="secrets/home-totp.$(date +%s)"
+  head -c 20 /dev/urandom | base32 > "$new"
+  chown 1000:1000 "$new"; chmod 400 "$new"            # or the mapped user
+  echo "$new"'
 ```
 
-1. Add an account in the authenticator by hand: any name, this key, *time based*, six digits, 30 seconds. Do not use a website to make a QR code of the key.
-2. Compare the host clock with the phone (`timedatectl` should say that the clock is synchronized).
-3. Append `compose.totp.yaml` to the existing Compose selection and recreate the workspace: `docker compose config --quiet && docker compose up -d --no-build --force-recreate workspace`. In one consolidated file, add its setting and a read-only mount instead.
-4. The log says `Patchplan sign-in: password and authentication code (TOTP)` and nothing with `PPH_TOTP`. The first start with a new key makes `/data/sign-in/`, where the server keeps the last used time step of each key. Sign in after one minute. Everybody is signed out by the restart.
-5. Keep a copy of the key where you keep the other secrets, not on the phone alone.
-
-The server refuses to start when the file is missing, unreadable, empty or too weak. The secret is not in the database, a database backup, the files in `/data/sign-in/` or a log.
-
-**Lost phone, or the key may be known:** make a new key as above (delete the old file first), add it to the authenticator, recreate the workspace. This needs access to the Docker host; there is no recovery through the web. The old key is worthless at once and all sessions end. The new key starts with its own state.
-
-**Switch off:** remove `compose.totp.yaml` from the selection and recreate the workspace. Leave `/data/sign-in/` alone: when you switch the same key on again, used codes stay used.
+Read the new file on a private terminal and add the key to the authenticator as *time based*, SHA-1, six digits, 30 seconds. When the phone shows codes, give the file its place: `sudo mv -n secrets/home-totp.NUMBER secrets/home-totp`. `-n` leaves a file that is there. To replace a key on purpose, look first that `secrets/home-totp` is the key and nothing else, then use `mv` without `-n`. Then steps 3 and 4; without the tool, the log of the new start must say `Patchplan sign-in: password and authentication code (TOTP)` and nothing with `PPH_TOTP`.
 
 **Restore:**
 
 | What goes back | What to do with the key |
 |---|---|
 | The database alone (README, *Restore a backup*) | Nothing. `/data/sign-in/` is not part of a database backup and stays as it is. |
-| The whole data volume, from a copy or a storage snapshot | Make a new key before you let anybody reach the login again. The stored steps have gone back with the volume, and used codes could work again if the clock was changed too. |
+| The whole data volume, from a copy or a storage snapshot | Make a new key (`rotate`) before you let anybody reach the login again. The stored steps have gone back with the volume, and used codes could work again if the clock was changed too. |
 | Back to 3.3.0 | See [above](#from-330-to-340): there is no second factor. The files stay and count again after the next upgrade. |
 
 | Sign-in page or log | Meaning and action |

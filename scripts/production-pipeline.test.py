@@ -574,13 +574,14 @@ def rapid_ci(rapid,ci):
     suites=lambda text:re.search(r'for t in ([a-z0-9 -]+); do',text)[1].split()
     # Left to the complete CI: the simulated releases (minutes) and the lab driver (needs qemu-img).
     assert sorted(suites(rapid))==sorted(set(suites(ci))-{'release-flow','lab-driver'})
-    assert 'set -euo pipefail\n          for t in ' in rapid and 'done | xargs -P 4 -I{} bash -c ' in rapid and rapid.count('set -euo pipefail')==rapid.count('run: |')-1
+    assert rapid.count('        run: sudo /usr/bin/python3 -I scripts/home-totp.test.py\n')==1
+    assert 'set -euo pipefail\n          for t in ' in rapid and 'done | xargs -P 4 -I{} bash -c ' in rapid and rapid.count('set -euo pipefail')==rapid.count('run: |')-1 and '|| true' not in rapid
 
 
 def static():
     """The workflow itself: one start, the order of the jobs, the rights and the secret of each."""
     names={p.name for p in (ROOT/'.github/workflows').glob('*')}
-    assert names=={'ci.yml','rapid-ci.yml','production-release.yml','registry-access.yml','trivy-review.yml'},names
+    assert names=={'ci.yml','rapid-ci.yml','security-scan.yml','production-release.yml','registry-access.yml','trivy-review.yml'},names
     wf=(ROOT/'.github/workflows/production-release.yml').read_text()
     ci=(ROOT/'.github/workflows/ci.yml').read_text()
     head,body=wf.split('\njobs:\n',1)
@@ -628,7 +629,7 @@ def static():
     assert re.search(r'^    env:\n      POLICY_REVISION: \$\{\{ vars\.PATCHPLAN_POLICY_REVISION \}\}\n    steps:$',job,re.M) and access.count('POLICY_REVISION:')==1
     assert 'secrets.' not in job.split(steps[2],1)[0] and 'scripts/registry-access-check.sh' in steps[2]
     assert not re.search(r'^        if:|always\(\)|failure\(\)|cancelled\(\)|success\(\)',job,re.M) and 'POLICY' not in parts['workflow-identity']
-    others=[(ROOT/'.github/workflows'/n).read_text() for n in ('ci.yml','rapid-ci.yml','trivy-review.yml')]
+    others=[(ROOT/'.github/workflows'/n).read_text() for n in ('ci.yml','rapid-ci.yml','security-scan.yml','trivy-review.yml')]
     assert not any('secrets.' in x or 'packages: write' in x or 'environment:' in x or 'production-' in x.replace('production-pipeline','').replace('production-release.yml','') for x in others)
     for n in ('candidate','accept','publish'):
         block=jobs[n];env=block.split('    env:\n',1)[1].split('    steps:\n',1)[0]
@@ -640,7 +641,15 @@ def static():
     assert all(f'needs.{n}.outputs.attempt' in wf and '      attempt: ${{ github.run_attempt }}\n' in jobs[n] for n in ('candidate','accept'))
     rapid=(ROOT/'.github/workflows/rapid-ci.yml').read_text()
     rapid_ci(rapid,ci)
-    for workflow in (wf,ci,access,rapid):
+    # The complete CI starts by hand only. The weekly scan only reads, and no condition can hide its result.
+    assert ci.split('\non:\n',1)[1].startswith('  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n') and M['CI_EVENT']=='workflow_dispatch'
+    weekly=(ROOT/'.github/workflows/security-scan.yml').read_text();top,job=weekly.split('\njobs:\n',1)
+    assert top.split('\non:\n',1)[1]=="  schedule:\n    - cron: '23 3 * * 1'\n  workflow_dispatch:\npermissions:\n  contents: read\n  packages: read\n  attestations: read"
+    assert re.findall(r'^  ([a-z-]+):$',job,re.M)==['security-scan'] and 'permissions' not in job and 'integration-image.sh runtime' not in job and 'docker push' not in job
+    order=['production-pipeline.py published-image)','scan-image.sh remote "$IMAGE"','integration-image.sh build','integration-image.sh scan','npm audit --omit=dev','upload-artifact','rm -rf']
+    assert [job.index(x) for x in order]==sorted(job.index(x) for x in order)
+    assert re.findall(r'^ +if: (.*)$',job,re.M)==['${{ !cancelled() }}','${{ !cancelled() }}','always()','always()','always()']
+    for workflow in (wf,ci,access,rapid,weekly):
         assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}',ref) for ref in re.findall(r'uses:\s*(\S+)',workflow))
         assert not any(x in workflow for x in ('continue-on-error','|| true','set +e','self-hosted','pull_request_target'))
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
@@ -676,7 +685,8 @@ def static():
             assert forbidden not in text,forbidden
         # The scanner of a release comes from the approved revision, and no other scanner is used.
         assert text.count('--target scanner-export')==1 and '"${SCANNER_SOURCE:-.}"\n' in text.split('--target scanner-export',1)[1].split('\n',1)[0]+'\n' and text.count('"$work/scanner/trivy" "$@"')==1
-    assert wf.count("REHEARSAL: 'true'")==1 and "REHEARSAL: 'true'" in jobs['accept'] and 'production-publish.sh verify' in jobs['accept'] and not re.search(r'production-publish\.sh (copy|release)',jobs['accept'])
+    # Everything is verified once, behind the approval and before the first write; no switch makes it weaker.
+    assert wf.count('production-publish.sh verify')==1 and 'production-publish.sh' not in jobs['accept'] and 'REHEARSAL' not in wf+publish
     assert [jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release')]==sorted(jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release'))
     # Decision and history; reservation before the first public byte; copy; draft, check, publish. Nothing is replaced or forced.
     for text,steps in ((verify,['fetch-evidence','PUBLISHER_PRESENT','scan-image.sh remote','fetch-integration','integration-image.sh rescan','pipeline approve','pipeline package-history','pipeline publication-state']),

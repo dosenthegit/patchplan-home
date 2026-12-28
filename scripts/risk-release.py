@@ -5,7 +5,7 @@ by commit messages or free text.
   risk-release.py plan   --commit SHA [--base SHA] [--output FILE]
   risk-release.py policy --revision SHA --commit SHA --repository DIR
 
-plan: a deterministic list. CI runs every group for every commit, so a plan cannot leave out a test;
+plan: a deterministic list. The complete CI runs every group for a released commit, so a plan cannot leave out a test;
 the gate calculates the plan again and refuses a release in which a named group has no result.
 
 policy: run it from a checkout of the approved revision, never from the commit that is judged. The

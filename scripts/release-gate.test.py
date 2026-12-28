@@ -921,7 +921,8 @@ def release_evidence_tests(rel, good):
     ci('another commit', lambda c: c.update(commit='b' * 40))
     ci('another ref', lambda c: c.update(ref='refs/heads/feature'))
     ci('another repository', lambda c: c.update(repository='another/fork'))
-    ci('not started by a push', lambda c: c.update(event='pull_request'))
+    for event in ('pull_request', 'push', 'schedule', 'workflow_run', None):
+        ci('not started by hand', lambda c, event=event: c.update(event=event))
     ci('another CI run', lambda c: c.update(attempt=2))
     ci('used another contract', lambda c: c.update(contractSha256='0' * 64))
     ci('no equal builds on two machines', lambda c: c['reproducedFiles'].popitem())

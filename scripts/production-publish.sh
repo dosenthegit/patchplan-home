@@ -4,7 +4,7 @@
 #   production-publish.sh copy      reserve the version, then copy the approved image to the public package
 #   production-publish.sh release   the GitHub release, its files, the receipt and the ledger pull request
 # publish runs the three after the owner's approval; only copy gets the publishing token, and it runs no
-# scanner and no container. accept runs verify alone, as a rehearsal without any right to write.
+# scanner and no container.
 set -euo pipefail
 umask 077
 part=${1:?}
@@ -16,16 +16,14 @@ work=${RUNNER_TEMP:?}/patchplan-release-publish
 candidate="ghcr.io/${GITHUB_REPOSITORY,,}-candidate"
 production="ghcr.io/${GITHUB_REPOSITORY,,}"
 notes="$work/APPROVED-IMAGE.txt"
-approved() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["image"]["ref"], d["image"]["indexDigest"], d["release"]["serverVersion"], d["policy"]["revision"])' "$work/evidence/release-evidence.json"; }
+approved() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); print(d["image"]["ref"], d["image"]["indexDigest"], d["release"]["serverVersion"])' "$work/evidence/release-evidence.json"; }
 
 verify() {
   pipeline preflight
   pipeline private-candidate
   pipeline fetch-evidence "$work/evidence" "$GITHUB_RUN_ID" "${EVIDENCE_ATTEMPT:?}"
-  read -r ref index version signed < <(approved)
-  if [[ "${REHEARSAL:-}" == true ]]; then
-    POLICY_REVISION=$signed  # this job has no protected environment that could name it
-  elif [[ "${PUBLISHER_PRESENT:-}" != true || -z "${PUBLISH_USER:-}" ]]; then
+  read -r ref index _ < <(approved)
+  if [[ "${PUBLISHER_PRESENT:-}" != true || -z "${PUBLISH_USER:-}" ]]; then
     echo '::error::BLOCKED: the environment production-publish has no PATCHPLAN_PUBLISH_TOKEN and PATCHPLAN_PUBLISH_USER (docs/PRODUCTION-RELEASE.md, One-time setup). Nothing was written.'
     exit 1
   fi
@@ -47,14 +45,10 @@ verify() {
     "$GITHUB_SHA" "$production" "${ref##*@}" "$production" "$index" > "$notes"
   state=$(pipeline publication-state "$work/packages" "$notes" "$index")
   echo "Publication state: $state"
-  if [[ "${REHEARSAL:-}" == true ]]; then
-    echo "REHEARSED, NOT PUBLISHED: evidence, attestations, registry bytes, new scans of both images and versions agree for $version."
-    echo 'The revision that the owner approved for publishing is compared only in the protected environment.'
-  fi
 }
 
 copy() {
-  read -r _ index version _ < <(approved)
+  read -r _ index version < <(approved)
   state=$(pipeline publication-state "$work/packages" "$notes" "$index")
   if [[ "$state" == new ]]; then
     : "${token:?}"
@@ -77,7 +71,7 @@ copy() {
 }
 
 release() {
-  read -r _ index version _ < <(approved)
+  read -r _ index version < <(approved)
   pipeline check-published "$index"
   state=$(pipeline publication-state "$work/packages" "$notes" "$index")
   if [[ "$state" == copied ]]; then

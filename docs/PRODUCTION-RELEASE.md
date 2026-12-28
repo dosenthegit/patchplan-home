@@ -1,20 +1,31 @@
 # Making a release
 
-There is one CI (`ci`), one release workflow (`production release`) and one gate (`scripts/release-gate.py`). You start the release once and approve twice. No manual build, artifact transfer, offline signing or extended VM run is required for the normal release. The maintainer still reviews the two approvals, merges the ledger and publishes the independent trust information.
+There is a quick check for every change (`rapid`), a complete CI for the commit that is to be released (`ci`), one release workflow (`production release`) and one gate (`scripts/release-gate.py`). You start `ci` once, the release once, and approve twice. No manual build, artifact transfer, offline signing or extended VM run is required for the normal release. The maintainer still reviews the two approvals, merges the ledger and publishes the independent trust information.
 
 ## The normal way
 
-1. Merge the change to `main` and wait for a green `ci`.
-2. *Actions → production release → Run workflow* on `main`. The version field may stay empty.
-3. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
-4. Approve `production-publish` when `accept` is green.
-5. Confirm `publish` and its attested receipt say PUBLISHED for the expected commit and digest. With automatic PR creation disabled, open a pull request from `ledger/vX.Y.Z` into `main` (title *Ledger: Patchplan Home X.Y.Z*). Wait for the required CI check and merge it. Wait for green CI on the resulting `main`. Do not start another release just to merge the ledger.
+1. Pull request, green `rapid-readiness`, merge. `rapid` runs once more on `main`. Changes that are not released yet need nothing else.
+2. When `main` is what you want to release: *Actions → ci → Run workflow* on `main`, once. Wait until `release-readiness` is green. Merge nothing until the release is done: another commit needs its own `ci`.
+3. *Actions → production release → Run workflow* on `main`, for the same commit. The version field may stay empty.
+4. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
+5. Approve `production-publish` when `accept` is green and says READY. The job verifies everything again, with new scans, and stops before the first write if anything is wrong.
+6. Confirm `publish` and its attested receipt say PUBLISHED for the expected commit and digest. With automatic PR creation disabled, open a pull request from `ledger/vX.Y.Z` into `main` (title *Ledger: Patchplan Home X.Y.Z*), wait for `rapid-readiness` and merge it like any other change. The ledger alone needs no `ci`, no new release and no new policy revision.
+
+| Workflow | Starts | Is |
+|---|---|---|
+| `rapid` | every pull request to `main` and every commit on it, also of documentation and the ledger | the required check: linters, Node, Go and Python tests, ledger. Some minutes. Never evidence for a release |
+| `ci` | by hand | every test of `release/ci-contract.json` on Linux, Windows and ARM64, both images, both scans. Its attested result for exactly the release commit is what `plan` and `publish` demand |
+| `production release` | by hand | this page |
+| `security scan` | every Monday and by hand | the published image, the integration image of `main` and the server dependencies against today's vulnerabilities. A finding, an incomplete scan or an old database is red. No evidence for a release |
+
+If the pull request cannot be made in the browser: `gh pr create --base main --head ledger/vX.Y.Z --title 'Ledger: Patchplan Home X.Y.Z' --body 'Published release X.Y.Z'`. Always use that branch; never type the entry again.
 
 Then publish `RELEASE-TRUST.txt` through a channel that the Home server does not control, and deploy by the digest in `APPROVED-IMAGE.txt`.
 
 ```mermaid
 flowchart LR
-  A[Run workflow on main] --> B[plan<br>finds the green CI of this commit]
+  R[Pull request and main<br>rapid] --> C0[Run ci on main<br>every test, attested]
+  C0 --> A[Run production release<br>on the same commit] --> B[plan<br>finds the green CI of this commit]
   B --> C{{Approval<br>production-signing}}
   C --> D[candidate<br>approved policy, then sign,<br>build, private registry, scan]
   D --> E[accept<br>real agent, evidence, gate<br>READY]
@@ -31,7 +42,7 @@ flowchart LR
 
 ### With fewer pull requests
 
-The entry of a published release has to be on `main` before the *next* release starts, not at once. You can therefore bring it in with the version pull request of the next release: merge the branch `ledger/vX.Y.Z` into it (a merge commit, not a retyped entry). One review and one CI run cover both. Nothing is skipped: the release still compares every reservation, image and GitHub release with the ledger on `main`, the ledger with its own history, and the packages with every earlier entry. Until then no other release can start, also no urgent one. For the ledger of a release that was interrupted, use the procedure below.
+The entry of a published release has to be on `main` before the *next* release starts, not at once. You can therefore bring it in with the version pull request of the next release: merge the branch `ledger/vX.Y.Z` into it (a merge commit, not a retyped entry). One review covers both. Nothing is skipped: the release still compares every reservation, image and GitHub release with the ledger on `main`, the ledger with its own history, and the packages with every earlier entry. Until then no other release can start, also no urgent one. For the ledger of a release that was interrupted, use the procedure below.
 
 `PATCHPLAN_POLICY_REVISION` is needed once for a release, after its last pull request, and only if the protected chain has changed: not once for each changed test.
 
@@ -41,7 +52,7 @@ The entry of a published release has to be on `main` before the *next* release s
 |---|---|---|
 | `plan` | read | Version equals `package.json` and is new; the commit is the head of `main`; both environments have a reviewer, allow only `main` and cannot be bypassed; no earlier release is unfinished; the **newest** CI of exactly this commit is green, every job and test of the contract, live attestation. |
 | `candidate` | signing key in one step, private registry | Compares the control chain with the approved policy before anything of the commit runs. Signs without Docker, builds without the key, binds registry bytes, manifest, configuration and local pull, starts and scans the exact digest. |
-| `accept` | read | Tests that digest and its signed packages with the real agent, writes the evidence and runs the gate. Then it rehearses the publication up to the first write, with the real registry, attestations and scans. |
+| `accept` | read | Tests that digest and its signed packages with the real agent, writes the evidence and runs the gate. It cannot publish. |
 | `publish` | releases, branch `ledger/*`; the publishing token in one step | Compares the control chain again, verifies everything again live, scans the server image and the integration image again, reserves the version, copies the digest. No signing key, no build. Never writes to `main`. |
 
 What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RELEASE-ACCEPTANCE.md).
@@ -50,7 +61,7 @@ What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RE
 
 | Where | Setting |
 |---|---|
-| Branch rule for `main` | Pull request, `release-readiness` as required check (it needs all other jobs), no force push, no deletion, no bypass. *Require review from Code Owners* only if a second person can review: nobody can approve a pull request of their own, and without bypass you would lock yourself out. |
+| Branch rule for `main` | Pull request, `rapid-readiness` (source: GitHub Actions) as required check, no force push, no deletion, no bypass. *Require review from Code Owners* only if a second person can review: nobody can approve a pull request of their own, and without bypass you would lock yourself out. |
 | Tag rule for `v*` | No update, no deletion. *Immutable releases* (Settings, General) protects the files of a release too. Neither protects the package registry. |
 | Environment `production-signing` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY`. Variable `PATCHPLAN_POLICY_REVISION`. |
 | Environment `production-publish` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PUBLISH_TOKEN`, variables `PATCHPLAN_PUBLISH_USER` and `PATCHPLAN_POLICY_REVISION`. No signing key. |
@@ -79,7 +90,7 @@ The publishing account is a GitHub account of its own (a *machine user*), with t
 3. Do the same for the candidate package, with **Write** for the repository and without the account.
 4. As the account: *Settings → Developer settings → Tokens (classic)*, scope `write:packages` only (clear `repo` if GitHub selects it), expiry 90 days. Save it as the secret `PATCHPLAN_PUBLISH_TOKEN` of the environment `production-publish`, not of the repository, and the name of the account as the variable `PATCHPLAN_PUBLISH_USER` there.
 5. Run *registry access check* with *create*. It makes the empty package `<repository>-acl-test`. Give that package the settings of the table. This needs neither the token nor an approved policy.
-6. Review the head of `main`, wait for its green `ci`, and set `PATCHPLAN_POLICY_REVISION` in **both** environments to that commit (below: *The approved policy*). That approves the release chain, not a publication.
+6. Review the head of `main`, run `ci` on it, wait until it is green, and set `PATCHPLAN_POLICY_REVISION` in **both** environments to that commit (below: *The approved policy*). That approves the release chain, not a publication.
 7. Run *registry access check* without *create* and approve it. The job with the token first compares the control chain with the approved policy, as the release does, and stops before the token when the variable is missing or another chain is on `main`. Then each identity begins and cancels an upload: the workflow may write the candidate package and not the test package, the account the opposite. The public package is never tried.
 8. Compare the settings of the public package with those of the test package by eye: that is the one thing no program can read. Make no release before steps 7 and 8 are done.
 
@@ -113,11 +124,11 @@ What remains: the entry point is the workflow file of the release commit, becaus
 
 ## When something stops
 
-**Before `publish`:** nothing is public. Correct the cause on `main`, wait for CI, start again. Unused candidates in the private registry are harmless.
+**Before `publish`:** nothing is public. Correct the cause on `main`, run `ci` there, start again. Unused candidates in the private registry are harmless.
 
 | Message | Do |
 |---|---|
-| There is no CI for this commit on main | Run `ci` on `main`, then start the release again. |
+| There is no CI for this commit on main | Run `ci` on `main`, then start the release again. Only a run that was started by hand on `main` counts, for exactly this commit; `rapid` never does. |
 | CI run … of this commit is queued, in progress | Wait, then start again. Any unfinished CI run of the commit on `main` blocks, also after the second approval. |
 | The newest CI run … ended with failure, cancelled | An older green run does not count. Correct the cause, or run `ci` again. |
 | An earlier release is not recorded | Merge the pull request from the branch that the message names (below: *During `publish`*). |
@@ -140,6 +151,6 @@ If the message says *has other content*, *already names other content* or *is re
 
 Only if the package registry has no tag `X.Y.Z` and there is no release or draft may you delete the branch instead. The registry is asked as well: an image without a ledger entry stops the next release even if the branch is gone.
 
-**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. Normally open the ledger pull request yourself. If the workflow opened it with `GITHUB_TOKEN`, GitHub may create approval-required PR workflow runs: use *Approve workflows to run* if shown, as described in [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). If CI did not start and no approval is pending, close and reopen the PR yourself. Never bypass `release-readiness`; merge when green. The next release needs a green CI of the merged commit too. If a correction to a test is necessary, review it through a separate PR before retrying the ledger PR; a protected test change needs the approved policy revision updated in both environments after review and green CI. Do not modify the signed release or its ledger identity.
+**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. Normally open the ledger pull request yourself. If the workflow opened it with `GITHUB_TOKEN`, GitHub may create approval-required PR workflow runs: use *Approve workflows to run* if shown, as described in [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). If `rapid` did not start and no approval is pending, close and reopen the PR yourself. Never bypass `rapid-readiness`; merge when green. The next release needs a `ci` of its own commit. If a correction to a test is necessary, review it through a separate PR before retrying the ledger PR; a protected test change needs the approved policy revision updated in both environments after review and green CI. Do not modify the signed release or its ledger identity.
 
 **A published release is bad:** do not remove it. Raise the version, release the correction, and mark the old release in its notes. On a host, `rollback` goes one step back ([MAINTENANCE.md](MAINTENANCE.md)).

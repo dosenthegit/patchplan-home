@@ -1,6 +1,13 @@
 # Changelog
 
-## 3.4.0 — not published
+## After 3.4.0 — no new version
+
+Server, agents, Guard and packages are unchanged.
+
+- `scripts/home-totp.py` on the Docker host makes and renews the key of the second factor, with a QR code, and tells whether the running server really uses it. It works with the published 3.4.0 image and never starts or changes the server. The guide keeps the choice of Compose files in `.env`.
+- Every change has one quick required check, `rapid-readiness`. The complete CI is started by hand for the commit that is released, and is still the only accepted evidence. A weekly scan covers the published image. The publication is verified once, behind the approval and before the first write.
+
+## 3.4.0 — 2026-12-28
 
 Server release. Agents, Guard and packages stay 3.3.0, byte for byte; agent protocol 1; database schema 1. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-330-to-340).
 

@@ -63,7 +63,7 @@ The optional integration service has an image of its own (`integrations/Dockerfi
 
 ### 4.1 What every release must pass
 
-`release/ci-contract.json` is the list. Every CI run executes all of it, on GitHub's own runners, and one missing, failed, skipped, unknown or duplicated result refuses the run.
+`release/ci-contract.json` is the list. Every run of the complete CI (`ci`, started by hand) executes all of it, on GitHub's own runners, and one missing, failed, skipped, unknown or duplicated result refuses the run.
 
 An exit status of zero is not enough. For each test the contract says how its log proves that it ran to its end (`count`) and how many results it must have (`minimum`): the summary of the Node.js tests with every number consistent, each Go test begun and passed, a complete `unittest` result, the end markers of the Python and PowerShell suites, or every check and the last line of an agent case. A log with a skipped, blocked, failed, empty, shortened or contradictory result is refused, by the recorder and again when the results are assembled. Only five tools are judged by their exit status, each with its reason in the contract.
 
@@ -98,7 +98,7 @@ The manifest also has the versions, commit, source tree, every package hash, the
 A file that says PASS proves nothing. `scripts/production-pipeline.py` therefore asks GitHub, before signing and again right before publishing:
 
 1. `gh attestation verify` for the CI results, the candidate and the evidence: this repository, exactly this workflow, this commit, `main`, a GitHub-hosted runner. The certificate of the verified attestation must also name exactly this run and attempt.
-2. The CI run as GitHub reports it now: started by a push, by hand or by its schedule on `main`, finished, successful, every job successful on a hosted runner. The newest run of the commit decides; an unfinished, cancelled or failed one is never hidden by an older green one, neither at the start nor right before publishing. A run of a pull request, a fork or another branch neither helps nor blocks.
+2. The CI run as GitHub reports it now: started by hand on `main`, finished, successful, every job successful on a hosted runner. The newest run of the commit decides; an unfinished, cancelled or failed one is never hidden by an older green one, neither at the start nor right before publishing. A run of a pull request, a fork or another branch neither helps nor blocks.
 3. Artifacts by run, attempt, ID and digest, never "the newest".
 4. The commit is still the head of `main`, and both environments still have a reviewer.
 5. The release chain is the one that the owner approved outside the commit ([PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md)).

@@ -1045,7 +1045,7 @@ def verify_release_evidence(directory, V, expected, entries, index_raw, external
     if ci is not None:
         check(ci.get('contractSha256') == hashlib.sha256((ROOT / 'release/ci-contract.json').read_bytes()).hexdigest(), where + ': CI used another contract')
         check_ci(ci, contract, dict(repository=flow.get('repository'), commit=expected['gitCommit'], ref='refs/heads/main'), check, now)
-        check(ci.get('event') in ('push', 'workflow_dispatch', 'schedule'), where + ': CI was not started by a push, by hand or by its schedule')
+        check(ci.get('event') == 'workflow_dispatch', where + ': CI was not started by hand')
         check(doc['ci'] == {k: ci.get(k) for k in ('run', 'attempt')}, where + ': another CI run')
     # Risk: calculated again from Git with the policy of this checkout.
     risk = runpy.run_path(str(ROOT / 'scripts/risk-release.py'))

@@ -85,7 +85,8 @@ def check_contract(jobs, wf):
         assert set(job['tests']) == started[name], (name, sorted(set(job['tests']) ^ started[name]))
     assert set(started) == set(contract['jobs'])
     # Every Python suite of the repository is started somewhere; no file is a forgotten test.
-    others = {'home-setup-isolated', 'agent-container', 'reproducible-build', 'windows-package'}
+    # home-totp tests a tool of the Docker host, which no image or package contains; rapid-ci.yml runs it.
+    others = {'home-setup-isolated', 'agent-container', 'reproducible-build', 'windows-package', 'home-totp'}
     assert {f.name[:-len('.test.py')] for f in (ROOT / 'scripts').glob('*.test.py')} == {*suites, *others}
     for name in ('linux', 'windows', 'agent', 'packages', 'windows-package'):
         block = jobs[name]
