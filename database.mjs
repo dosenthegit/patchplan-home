@@ -11,9 +11,10 @@ import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const applicationId = 0x50504833; // "PPH3"
-export const schemaVersion = 1;
+export const schemaVersion = 2;
 // {to: <schema number>, sql: <statements>} for every step after schema 1, in order.
-export const migrations = [];
+const file = n => readFileSync(new URL('./database/migrate-'+n+'.sql',import.meta.url),'utf8');
+export const migrations = [{to:2,get sql(){ return file(2); }}];
 
 const pragma = (db,name) => db.prepare('PRAGMA '+name).get()[name];
 const objects = db => db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n;

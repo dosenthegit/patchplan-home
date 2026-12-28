@@ -48,9 +48,26 @@ const localResultMessages=Object.freeze({
   OUTCOME_UNKNOWN:'The operation may have changed the host but its outcome is unknown. The host keeps a local mutation hold until it is checked and released locally.',
   RESTART_NOT_OBSERVED:'The requested restart was not observed within ten minutes and may still happen. The host takes no new job until it has restarted or the hold is released locally.',
   PACKAGE_MANAGER_BUSY:'Another package operation was active on the host. The job was not started.',
+  // 3.4.1: a busy package manager is waited for; these end the job.
+  PACKAGE_MANAGER_BUSY_TIMEOUT:'The package manager on the host was still busy when the automatic retries ended. No attempt started a change. Check the package manager on the host. Create a new job after it is idle.',
+  PACKAGE_STATE_UNREADABLE:'The agent could not determine whether another package operation is active. The job was not started. Check the protected host logs.',
+  RESTART_PENDING:'A requested restart of the host is not finished. The job was not started.',
+  CANDIDATE_CHANGED:'The offered packages or versions changed while the job waited. Nothing was started. Review the current updates and create a new job.',
   EXECUTOR_START_FAILED:'The local package executor could not be started. The job was not started.',
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'
 });
+// Automatic retries when the package manager of a host is busy (3.4.1). Hard limits: a setting can only
+// lower the number of retries. All times are server time and are written once for each accepted result.
+export const busyPolicy=Object.freeze({
+  attempts:6,                                             // claimed attempts, the first one included
+  backoff:Object.freeze([60,120,240,300,300].map(s=>s*1000)), // earliest next attempt, plus 0-10 %
+  longestDelay:330_000,
+  budget:30*minute,                                       // from the first busy result, never past the start window
+  guardPause:65_000                                       // Guard admits one job per channel and UTC minute
+});
+const safeBusy='SAFE_PRE_MUTATION_BUSY';
+const contactFresh=5*minute;
+const queueLimit=100;                                     // waiting changing jobs of one host when a new one is ordered
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 export const wallTime = t => civilTime.format(new Date(t)).replace(' ', 'T');
 
@@ -113,7 +130,7 @@ export function componentStatus(installed,target,deployment){
   for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]<b[i]?'available':'newer';
   return 'current';
 }
-export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null} = {}) {
+export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null, jitter = Math.random} = {}) {
   // Creates the schema in an empty database; refuses a database that this release does not support.
   prepareDatabase(db);
   db.exec('PRAGMA foreign_keys=ON;');
@@ -202,7 +219,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       ON CONFLICT(host,channel) DO UPDATE SET scan_requested=excluded.scan_requested,
         scan_started_at=NULL,scan_attempt=NULL,scan_offered_at=NULL`).run(host,channel,now);
     query(`UPDATE schedule_result SET reservation=NULL,reservation_expires=NULL
-      WHERE host=? AND channel=? AND state='waiting' AND reservation IS NOT NULL AND run_id IN
+      WHERE host=? AND channel=? AND state='waiting' AND reservation_expires IS NOT NULL AND run_id IN
         (SELECT id FROM schedule_run WHERE action IN ('linux','windows-update','winget'))`).run(host,channel);
   }
   function inventoryAttempt(runner) {
@@ -227,7 +244,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       SELECT id FROM host_agent_event WHERE host=? ORDER BY id DESC LIMIT -1 OFFSET 50
     )`).run(runner.host,runner.host);
   }
-  const registeredRunners='SELECT r.host,r.channel,r.last_seen,r.agent_version,r.guard_version,r.agent_api,r.local_hold FROM schedule_runner r';
+  const registeredRunners='SELECT r.host,r.channel,r.last_seen,r.agent_version,r.guard_version,r.agent_api,r.local_hold,r.job_attempts FROM schedule_runner r';
   db.exec(`INSERT INTO host_boot(host,boot)
     SELECT i.host,MAX(json_extract(i.payload,'$.system.boot'))
     FROM runner_inventory i JOIN (${registeredRunners}) r ON r.host=i.host AND r.channel=i.channel
@@ -509,6 +526,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
 
   function addPlan(body, now, immediate = false) {
     const fields = planValues(body,now,undefined,immediate);
+    if (body.action!=='trivy') {
+      const full=new Set(query(`SELECT host FROM schedule_result WHERE state='waiting' AND channel<>'trivy'
+        GROUP BY host HAVING count(*)>=?`).all(queueLimit).map(row=>row.host));
+      const target=JSON.parse(fields[5]).find(item=>full.has(item.id));
+      if (target) throw new InputError(target.name+' already has '+queueLimit+' waiting jobs. Wait for them or cancel some first.',409);
+    }
     const id = randomUUID();
     query('INSERT INTO schedule_plan (id,membership,pilots,name,action,packages,targets,wall,repeat,window_minutes,parallel,host_delay_minutes,next_due) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
       .run(id,...fields);
@@ -566,8 +589,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const plan = existingPlan(body.id);
       if (deleting || body.revision !== undefined) requireRevision(plan,body.revision);
       query('UPDATE schedule_plan SET cancelled=1,deleted=?,next_due=NULL,revision=revision+1 WHERE id=?').run(deleting ? 1 : 0,plan.id);
-      query("UPDATE schedule_result SET state='cancelled',finished=? WHERE state='waiting' AND run_id IN (SELECT id FROM schedule_run WHERE plan_id=?)")
-        .run(now,plan.id);
+      const ended=query(`UPDATE schedule_result SET state='cancelled',finished=?,reservation=NULL,reservation_expires=NULL
+        WHERE state='waiting' AND run_id IN (SELECT id FROM schedule_run WHERE plan_id=?) RETURNING host,channel,attempt_count`).all(now,plan.id);
+      for (const row of ended) if (row.attempt_count) recordAgentEvent(row,now,'job cancelled',plan.name+': cancelled while it waited for the package manager. No further attempt.');
       return {ok:true};
     });
   }
@@ -588,9 +612,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       for (const row of interrupted) {
         queueInventory(row.host,row.channel,now);
       }
+      for (const row of query(`SELECT q.run_id,q.host,q.channel,q.attempt_count,q.first_busy_at,q.last_busy_at,r.deadline,r.name
+        FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id WHERE q.state='waiting' AND q.first_busy_at IS NOT NULL`).all())
+        if (row.attempt_count>=allowedAttempts() || retryEnd(row)<=now) endRetry(row,now);
       query("UPDATE schedule_result SET state='missed',finished=? WHERE state='waiting' AND run_id IN (SELECT id FROM schedule_run WHERE deadline <= ?)").run(now,now);
       reviewPilots(now);
-      const due = query('SELECT * FROM schedule_plan WHERE cancelled=0 AND deleted=0 AND next_due <= ?').all(now);
+      const due = query('SELECT * FROM schedule_plan WHERE cancelled=0 AND deleted=0 AND next_due <= ? ORDER BY next_due,rowid').all(now);
       if (!due.length) return;
       const excluded=new Set(query('SELECT host FROM host_removal').all().map(row=>row.host));
       const activeHosts=new Set(hosts().map(host=>host.id).filter(id=>!excluded.has(id)));
@@ -651,22 +678,172 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     }
   }
 
-  function nextJob(host,channel,now) {
-      const candidate=query(`
-        SELECT r.plan_id,q.run_id,r.action,r.packages,r.deadline FROM schedule_result q
-        JOIN schedule_run r ON r.id=q.run_id
-        WHERE q.host=? AND q.channel=? AND q.state='waiting' AND r.deadline>?
-          AND (r.host_delay_minutes=0 OR NOT EXISTS (SELECT 1 FROM schedule_result earlier WHERE earlier.run_id=q.run_id AND earlier.target_order<q.target_order AND earlier.started IS NULL))
-          AND (r.host_delay_minutes=0 OR q.target_order=0 OR COALESCE((SELECT MAX(earlier.started) FROM schedule_result earlier WHERE earlier.run_id=q.run_id AND earlier.target_order<q.target_order),0)+r.host_delay_minutes*60000<=?)
-          AND (EXISTS(SELECT 1 FROM schedule_pilot p WHERE p.run_id=r.id AND p.host=q.host)
-            OR NOT EXISTS(SELECT 1 FROM pilot_gate g WHERE g.run_id=r.id AND g.state<>'released'))
-          AND NOT EXISTS (SELECT 1 FROM schedule_result active WHERE active.host=q.host
-            AND (active.state IN ('running','unknown') OR (active.state='waiting' AND active.reservation_expires>?)))
-          AND (SELECT count(*) FROM schedule_result active WHERE active.run_id=q.run_id
-            AND (active.state IN ('running','unknown') OR (active.state='waiting' AND active.reservation_expires>?))) < r.parallel
-        ORDER BY r.due,r.id LIMIT 1
-      `).get(host,channel,now,now,now,now);
-      return candidate && ops.permitted(host,now,channel==='trivy')?candidate:null;
+  // --- One queue per host ---------------------------------------------------------------------------
+  //
+  // All changing jobs of a host share one queue over its channels (Linux, Windows Update, WinGet, restart),
+  // the oldest first; equal times keep the order in which the server created the runs. Trivy only reads and
+  // has its own. At most one job of a host is reserved or running. Which job may pass another:
+  //   - A job held by a gate of its own (pilot, delay between hosts, parallel limit, an agent without contact
+  //     or with a local hold, missing inventory of another channel) lets later jobs of the host pass.
+  //   - A job that waits for the package manager keeps its place until it is retried or ended, and so does
+  //     the next job during the pause that Guard needs between two admissions of a channel.
+  function waitingJobs(host,now,scan) {
+    return query(`SELECT r.plan_id,r.name,r.action,r.packages,r.deadline,r.parallel,q.run_id,q.host,q.channel,q.retry_protocol,
+        q.active_attempt_id,q.attempt_count,q.first_busy_at,q.last_busy_at,q.next_eligible_at,q.excluded,q.reservation_expires,
+        CASE WHEN r.host_delay_minutes=0 OR q.target_order=0 THEN 0 ELSE (
+          SELECT CASE WHEN count(*)>count(COALESCE(e.first_claimed,e.started)) THEN ${Number.MAX_SAFE_INTEGER}
+            ELSE MAX(COALESCE(e.first_claimed,e.started))+r.host_delay_minutes*60000 END
+          FROM schedule_result e WHERE e.run_id=q.run_id AND e.target_order<q.target_order) END AS after,
+        EXISTS(SELECT 1 FROM pilot_gate g WHERE g.run_id=r.id AND g.state<>'released')
+          AND NOT EXISTS(SELECT 1 FROM schedule_pilot p WHERE p.run_id=r.id AND p.host=q.host) AS pilot,
+        (SELECT count(*) FROM schedule_result a WHERE a.run_id=q.run_id
+          AND (a.state IN ('running','unknown') OR (a.state='waiting' AND a.reservation_expires>?))) AS active
+      FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      WHERE q.host=? AND q.state='waiting' AND (q.channel='trivy')=? AND r.deadline>?
+      ORDER BY r.due,r.rowid`).all(now,host,Number(scan),now);
+  }
+  const occupied = (host,now) => Boolean(query(`SELECT 1 FROM schedule_result WHERE host=?
+    AND (state IN ('running','unknown') OR (state='waiting' AND reservation_expires>?)) LIMIT 1`).get(host,now));
+  // Guard admits one job per channel and minute of the host clock. A report comes after its admission, so
+  // 65 seconds after the last report the next admission falls in another minute. Claimed jobs of both
+  // protocols count, also those that ended before Guard was asked.
+  function guardFree(host,channel) {
+    const last=query(`SELECT MAX(at) AS at FROM (
+      SELECT MAX(finished_at) AS at FROM schedule_attempt WHERE host=?1 AND channel=?2 AND claimed_at IS NOT NULL
+      UNION ALL SELECT MAX(finished) FROM schedule_result WHERE host=?1 AND channel=?2 AND started IS NOT NULL AND retry_protocol=0)`).get(host,channel).at;
+    return last===null ? 0 : last+busyPolicy.guardPause;
+  }
+  function held(row,now,own,capable) {
+    if (row.pilot) return 'pilot';
+    if (row.after>now) return 'delay';
+    if (row.active>=row.parallel) return 'parallel';
+    if (row.channel==='trivy') return null;
+    if (row.next_eligible_at>now) return 'busy';
+    if (guardFree(row.host,row.channel)>now) return 'pause';
+    if (own) return row.retry_protocol===1 && !capable ? 'agent' : null;
+    const agent=query('SELECT last_seen,local_hold,job_attempts FROM schedule_runner WHERE host=? AND channel=?').get(row.host,row.channel);
+    if (!agent?.last_seen || now-agent.last_seen>contactFresh) return 'contact';
+    if (agent.local_hold) return 'hold';
+    if (row.retry_protocol===1 && !agent.job_attempts) return 'agent';
+    return patchChannels.includes(row.action) && !currentInventory(row,now) ? 'inventory' : null;
+  }
+  const keepsPlace = (row,why) => row.first_busy_at!==null || why==='pause';
+  function nextJob(host,channel,now,capable=false) {
+    const scan=channel==='trivy';
+    if (!ops.permitted(host,now,scan) || occupied(host,now)) return null;
+    for (const row of waitingJobs(host,now,scan)) {
+      const own=row.channel===channel, why=held(row,now,own,capable);
+      if (own && !why) return row;
+      if (!why || keepsPlace(row,why)) return null;
+    }
+    return null;
+  }
+  /** Why each waiting job of a host waits, by the same rules as nextJob. For the pages only. */
+  function waitReasons(host,now) {
+    const reasons=new Map(), busy=occupied(host,now), open=ops.permitted(host,now);
+    let position=0, first=null;
+    for (const row of waitingJobs(host,now,false)) {
+      const why=held(row,now,false), queued=!why || keepsPlace(row,why);
+      const denied=deniedPermission(host,row.channel,row.action,JSON.parse(row.packages),now);
+      const gate=['pilot','delay','parallel','busy'].includes(why);
+      const reason=row.reservation_expires>now ? 'offered' : gate ? why : busy ? 'blocked' : queued && first ? 'queue' :
+        !open ? 'window' : denied ? 'permission' : why ?? (row.first_busy_at!==null && !currentInventory(row,now) ? 'inventory' : 'ready');
+      reasons.set(row.run_id,{reason,position:queued?++position:undefined,
+        behind:reason==='queue'?first:undefined, code:reason==='permission'?denied:undefined,
+        until:reason==='delay'?(row.after===Number.MAX_SAFE_INTEGER?undefined:row.after):reason==='pause'?guardFree(host,row.channel):undefined});
+      if (queued) first??=row.name;
+    }
+    return reasons;
+  }
+
+  // --- Attempts (agent protocol 1 with jobAttemptsV1) -------------------------------------------------
+  //
+  // An agent that can prove that a refused job started nothing gets a new job ID for every attempt. Guard
+  // consumes each ID once, so a retry needs a new admission, with everything that this checks on the host.
+  // The attempt belongs to one run, host, channel and reservation. Only the server decides about the next.
+  const allowedAttempts=()=>{
+    const retries=ops.settings().busyRetries;
+    return 1+(Number.isInteger(retries) && retries>=0 ? Math.min(retries,busyPolicy.attempts-1) : 0);
+  };
+  const retryEnd=row=>Math.min(row.deadline,row.first_busy_at+busyPolicy.budget);
+  // A retry needs an inventory from after the busy result: the other operation may have changed packages.
+  function currentInventory(row,now) {
+    if (!inventory.patchReady(row,now)) return false;
+    return row.first_busy_at===null || query('SELECT received FROM runner_inventory WHERE host=? AND channel=?').get(row.host,row.channel).received>row.last_busy_at;
+  }
+  /** Requests that inventory when a retry is due. After a scan that did not help, again after five minutes. */
+  function refreshForRetry(runner,now) {
+    const row=query(`SELECT q.last_busy_at,i.received,i.update_state,i.scan_error_at,i.scan_requested,i.scan_attempt
+      FROM schedule_result q LEFT JOIN runner_inventory i ON i.host=q.host AND i.channel=q.channel
+      WHERE q.host=? AND q.channel=? AND q.state='waiting' AND q.next_eligible_at<=? LIMIT 1`).get(runner.host,runner.channel,now);
+    if (!row || row.scan_requested!==null || row.scan_attempt!==null) return;
+    const last=Math.max(row.received ?? 0,row.scan_error_at ?? 0);
+    if (last<=row.last_busy_at || (row.scan_error_at!==null || row.update_state!=='ok') && now-last>=5*minute) queueInventory(runner.host,runner.channel,now);
+  }
+  function exclusions(host,action,now) {
+    const group=hosts().find(h=>h.id===host)?.group ?? '';
+    // KB numbers are case-insensitive on input but delivered upper-case: Guard and the agents
+    // apply one case-sensitive grammar (3.3.0, N-06).
+    return query('SELECT package FROM patch_exception WHERE channel=? AND host_group=? AND expires>? ORDER BY package').all(action,group,now)
+      .map(row=>action==='windows-update'?row.package.toUpperCase():row.package);
+  }
+  function endTarget(runId,host,state,now,report) {
+    query(`UPDATE schedule_result SET state=?,finished=?,reservation=NULL,reservation_expires=NULL,next_eligible_at=NULL,report=?
+      WHERE run_id=? AND host=?`).run(state,now,JSON.stringify(report),runId,host);
+  }
+  function endRetry(row,now) {
+    const limit=row.attempt_count>=allowedAttempts() ? 'attempts' : row.deadline<=row.first_busy_at+busyPolicy.budget ? 'start window' : 'time';
+    endTarget(row.run_id,row.host,'action',now,{code:'PACKAGE_MANAGER_BUSY_TIMEOUT',message:localResultMessages.PACKAGE_MANAGER_BUSY_TIMEOUT,limit});
+    recordAgentEvent(row,now,'retries ended',row.name+': the package manager was busy in '+row.attempt_count+' of at most '+allowedAttempts()+' attempts. No further attempt.');
+  }
+  function offerAttempt(row,now,excluded) {
+    const reservation=randomBytes(16).toString('hex'), hash=digest(reservation);
+    let id=row.active_attempt_id;
+    // An attempt that was never claimed keeps its ID and gets a new reservation; a claimed ID is never offered again.
+    if (!id || !query("UPDATE schedule_attempt SET reservation=?,offered_at=? WHERE attempt_id=? AND status='offered'").run(hash,now,id).changes) {
+      id=randomUUID();
+      query(`INSERT INTO schedule_attempt(attempt_id,run_id,host,channel,sequence,status,offered_at,reservation) VALUES(?,?,?,?,?,'offered',?,?)`)
+        .run(id,row.run_id,row.host,row.channel,row.attempt_count+1,now,hash);
+    }
+    query(`UPDATE schedule_result SET retry_protocol=1,active_attempt_id=?,reservation=NULL,reservation_expires=?,excluded=?
+      WHERE run_id=? AND host=? AND state='waiting'`)
+      .run(id,Math.min(now+2*minute,row.first_busy_at===null?row.deadline:retryEnd(row)),JSON.stringify(excluded),row.run_id,row.host);
+    return {id,reservation,attempt:row.attempt_count+1};
+  }
+  function claimAttempt(runner,now,attempt,reservation) {
+    const no={accepted:false};
+    if (!digest(reservation).equals(attempt.reservation)) return no;
+    const row=query(`SELECT q.*,r.action,r.packages,r.deadline,r.name FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      WHERE q.run_id=? AND q.host=? AND q.active_attempt_id=?`).get(attempt.run_id,attempt.host,attempt.attempt_id);
+    if (!row) return no;
+    // The reply to this very claim was lost: say it again, start nothing.
+    if (attempt.status==='claimed' && row.state==='running') return {accepted:true};
+    if (attempt.status!=='offered' || row.state!=='waiting' || !(row.reservation_expires>now)) return no;
+    // Everything that allowed the offer has to hold now as well.
+    const patch=patchChannels.includes(row.action), allowed=JSON.parse(row.excluded);
+    if (row.deadline<=now || row.first_busy_at!==null && (retryEnd(row)<=now || row.attempt_count>=allowedAttempts()) ||
+        runner.local_hold || !ops.permitted(runner.host,now) || deniedPermission(runner.host,runner.channel,row.action,JSON.parse(row.packages),now) ||
+        query("SELECT 1 FROM schedule_result WHERE host=? AND state IN ('running','unknown') AND channel<>'trivy' LIMIT 1").get(runner.host) ||
+        patch && (!currentInventory(row,now) || inventory.due(runner,now,{}) || exclusions(runner.host,row.action,now).some(name=>!allowed.includes(name)))) {
+      query("UPDATE schedule_result SET reservation_expires=NULL WHERE run_id=? AND host=? AND state='waiting'").run(row.run_id,row.host);
+      return no;
+    }
+    query("UPDATE schedule_attempt SET status='claimed',claimed_at=? WHERE attempt_id=?").run(now,attempt.attempt_id);
+    query(`UPDATE schedule_result SET state='running',started=?,first_claimed=COALESCE(first_claimed,?),attempt_count=attempt_count+1,
+      reservation_expires=NULL,next_eligible_at=NULL WHERE run_id=? AND host=?`).run(now,now,row.run_id,row.host);
+    recordAgentEvent(runner,now,'job attempt',row.name+': attempt '+(row.attempt_count+1)+(patch?' of at most '+Math.max(allowedAttempts(),row.attempt_count+1):'')+' claimed by the agent.');
+    return {accepted:true};
+  }
+  /** Nothing was started and the package manager is busy: wait, or end the job when no retry fits any more. */
+  function deferBusy(run,attempt,now) {
+    const first=run.first_busy_at ?? now;
+    const delay=Math.min(busyPolicy.longestDelay,Math.round(busyPolicy.backoff[Math.min(run.attempt_count,busyPolicy.backoff.length)-1]*(1+0.1*jitter())));
+    const row={...run,first_busy_at:first}, next=now+Math.max(delay,busyPolicy.guardPause);
+    query(`UPDATE schedule_result SET state='waiting',finished=NULL,report=NULL,reservation_expires=NULL,
+      first_busy_at=?,last_busy_at=?,last_busy_code='PACKAGE_MANAGER_BUSY',next_eligible_at=? WHERE run_id=? AND host=?`)
+      .run(first,now,next,run.run_id,run.host);
+    if (run.attempt_count>=allowedAttempts() || next>=retryEnd(row)) return endRetry(row,now);
+    recordAgentEvent(run,now,'job waits',run.name+': the package manager was busy before attempt '+run.attempt_count+' changed anything. Next attempt no earlier than '+wallTime(next).replace('T',' ')+'.');
   }
 
   function poll(runner, now, body) {
@@ -717,11 +894,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           .run(now,JSON.stringify({message:'The Go agent could not read its local job journal after restarting. Refresh the host inventory and verify the interrupted operation.'}),runner.host);
         queueInventory(runner.host,runner.channel,now);
       }
-      const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded };
+      const capable=body.jobAttemptsV1===true && body.reserveJob===true;
+      if (!runner.local_hold) refreshForRetry(runner,now);
+      const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded, ...(body.jobAttemptsV1===true?{jobAttemptsV1:true}:{}) };
       if (inventoryAccepted) reviewPilots(now);
-      const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now);
+      const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now,capable);
       const patchBlocked=candidate && patchChannels.includes(candidate.action) &&
-        (!inventory.patchReady(runner,now) || inventoryFields.inventoryDue && !inventoryAccepted);
+        (!currentInventory(candidate,now) || inventoryFields.inventoryDue && !inventoryAccepted);
       if (!candidate || patchBlocked) {
         if (inventoryFields.inventoryDue && !hasResult) {
           if (body.inventoryAttemptProtocol===true) inventoryFields.inventoryAttempt=offerInventory(runner,now);
@@ -730,34 +909,42 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         }
         return {job:null,...inventoryFields};
       }
-      const job={id:candidate.run_id,action:candidate.action,packages:JSON.parse(candidate.packages),deadline:candidate.deadline};
+      const run=candidate.run_id, patch=patchChannels.includes(candidate.action);
+      const job={id:run,action:candidate.action,packages:JSON.parse(candidate.packages),deadline:candidate.deadline};
       const denied=deniedPermission(runner.host,runner.channel,job.action,job.packages,now);
       if(denied){
-        query("UPDATE schedule_result SET state='action',finished=?,report=? WHERE run_id=? AND host=?").run(now,JSON.stringify({code:denied,message:localResultMessages[denied]}),job.id,runner.host);
+        endTarget(run,runner.host,'action',now,{code:denied,message:localResultMessages[denied]});
         return {job:null,...inventoryFields};
       }
-      ops.expect(runner,job);
-      if (patchChannels.includes(job.action)) {
-        const group=hosts().find(h=>h.id===runner.host)?.group ?? '';
-        // KB numbers are case-insensitive on input but delivered upper-case: Guard and the agents
-        // apply one case-sensitive grammar (3.3.0, N-06).
-        const excluded=[...new Set(query('SELECT package FROM patch_exception WHERE channel=? AND host_group=? AND expires>? ORDER BY package').all(job.action,group,now)
-          .map(row=>job.action==='windows-update'?row.package.toUpperCase():row.package))];
-        if (excluded.length) {
-          if (!body.packageExceptions || job.packages.some(p=>excluded.some(e=>e.toLowerCase()===p.toLowerCase()))) {
-            query("UPDATE schedule_result SET state='action',finished=?,report=? WHERE run_id=? AND host=?").run(now,JSON.stringify({message:'Patch exception applies. Review the package list and agent capability.'}),job.id,runner.host);
-            return {job:null,...inventoryFields};
-          }
-          job.excluded=excluded;
+      if (candidate.attempt_count===0) ops.expect(runner,job);
+      else if (job.packages.length) {
+        // The order was for the versions offered at the first attempt. A retry never installs another one.
+        const offers=ops.compare(runner,run,job.packages);
+        if (offers!=='same') {
+          endTarget(run,runner.host,offers==='installed'?'noop':'action',now,offers==='installed' ?
+            {message:'The ordered versions were installed while the job waited. Verified by a new complete inventory. This job started nothing.'} :
+            {code:'CANDIDATE_CHANGED',message:localResultMessages.CANDIDATE_CHANGED});
+          recordAgentEvent(runner,now,'retries ended',candidate.name+': '+(offers==='installed'?'the ordered versions are already installed.':'the offered packages or versions changed.')+' No further attempt.');
+          return {job:null,...inventoryFields};
         }
       }
-      if (body.reserveJob === true) {
+      // What was excepted at an earlier attempt stays excepted, also when the exception has ended since then.
+      const excluded=patch?[...new Set([...(candidate.attempt_count>0?JSON.parse(candidate.excluded):[]),...exclusions(runner.host,job.action,now)])].sort():[];
+      if (excluded.length) {
+        if (!body.packageExceptions || job.packages.some(p=>excluded.some(e=>e.toLowerCase()===p.toLowerCase()))) {
+          endTarget(run,runner.host,'action',now,{message:'Patch exception applies. Review the package list and agent capability.'});
+          return {job:null,...inventoryFields};
+        }
+        job.excluded=excluded;
+      }
+      if (capable) Object.assign(job,offerAttempt(candidate,now,excluded));
+      else if (body.reserveJob === true) {
         job.reservation=randomBytes(16).toString('hex');
         query("UPDATE schedule_result SET reservation=?,reservation_expires=? WHERE run_id=? AND host=?")
-          .run(job.reservation,Math.min(now+2*minute,job.deadline),job.id,runner.host);
+          .run(job.reservation,Math.min(now+2*minute,job.deadline),run,runner.host);
       } else {
         query("UPDATE schedule_result SET state='running',started=?,reservation=NULL,reservation_expires=NULL WHERE run_id=? AND host=?")
-          .run(now,job.id,runner.host);
+          .run(now,run,runner.host);
       }
       return {job,...inventoryFields};
     });
@@ -766,6 +953,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   function confirmReservation(runner, now, claim) {
     const id=text(claim?.id,80), reservation=text(claim?.reservation,64);
     if (!/^[a-f0-9]{32}$/.test(reservation)) return {accepted:false};
+    const attempt=query('SELECT * FROM schedule_attempt WHERE attempt_id=? AND host=? AND channel=?').get(id,runner.host,runner.channel);
+    if (attempt) return claimAttempt(runner,now,attempt,reservation);
     const pending=query(`SELECT r.action FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       WHERE q.run_id=? AND q.host=? AND q.channel=? AND q.reservation=? AND q.state='waiting' AND q.reservation_expires>?`)
       .get(id,runner.host,runner.channel,reservation,now);
@@ -789,13 +978,21 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
 
   function report(runner, body, now) {
     requireValue(['installed','verified','failed','action','noop','unknown'].includes(body.state), 'Invalid run result.');
-    const run = query(`SELECT q.state,q.channel,r.action,q.report FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-      WHERE q.run_id=? AND q.host=?`).get(text(body.id, 80),runner.host);
+    const attempt = query('SELECT * FROM schedule_attempt WHERE attempt_id=? AND host=? AND channel=?').get(text(body.id,80),runner.host,runner.channel);
+    if (attempt && !digest(text(body.reservation,64)).equals(attempt.reservation)) throw new InputError('The agent has no such job.',404);
+    const id = attempt?.run_id ?? text(body.id,80);
+    const run = query(`SELECT q.*,r.action,r.name,r.deadline,p.cancelled AS stopped FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      JOIN schedule_plan p ON p.id=r.plan_id WHERE q.run_id=? AND q.host=?`).get(id,runner.host);
     if (!run || run.channel !== runner.channel) throw new InputError('The agent has no such job.',404);
-    const code = typeof body.code==='string' && Object.hasOwn(localResultMessages,body.code) && ['action','failed','unknown'].includes(body.state) ? body.code : null;
+    // A target with attempts is changed only through one of them, and only after it was claimed.
+    if (attempt ? attempt.status==='offered' : run.retry_protocol===1) return {ok:true,stale:true};
+    let state = body.state, code = typeof body.code==='string' && Object.hasOwn(localResultMessages,body.code) && ['action','failed','unknown'].includes(state) ? body.code : null;
+    // "Busy, nothing was started" and a trace of a change exclude each other: such a report proves nothing about the host.
+    const given = value => value!==undefined && value!==null && value!=='' && value!==false;
+    if (attempt && code==='PACKAGE_MANAGER_BUSY' && [body.mutationStarted,body.installed,body.packageOutput,body.reboot].some(given)) { state='unknown'; code='OUTCOME_UNKNOWN'; }
     const message = code ? localResultMessages[code] : text(body.message,6000);
     requireValue(message, 'Provide result details.');
-    requireValue(body.state !== 'verified' || run.action === 'reboot', 'Only restart jobs can report a verified restart.');
+    requireValue(state !== 'verified' || run.action === 'reboot', 'Only restart jobs can report a verified restart.');
     const packageOutput = !code && patchChannels.includes(run.action) && typeof body.packageOutput === 'string'
       ? body.packageOutput
         .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
@@ -806,17 +1003,46 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       : '';
     const detail = JSON.stringify({message,...(code?{code}:{}), installed:text(body.installed,16000), reboot:body.reboot === true,
       ...(packageOutput ? {packageOutput} : {})});
+    if (attempt) {
+      const hash = digest(JSON.stringify([state,detail,body.retryDisposition ?? null,body.mutationStarted ?? null]));
+      const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
+      // Sent again because the answer was lost: the same answer, and nothing happens twice.
+      if (attempt.report_hash && hash.equals(attempt.report_hash)) { seen(); return {ok:true}; }
+      const current = run.active_attempt_id===attempt.attempt_id;
+      if (!(current && run.state==='unknown')) return transaction(()=>{
+        seen();
+        if (!current || attempt.status!=='claimed' || run.state!=='running') {
+          const late=JSON.stringify({state,...JSON.parse(detail)});
+          if (attempt.late_report!==late) {
+            query('UPDATE schedule_attempt SET late_report=? WHERE attempt_id=?').run(late,attempt.attempt_id);
+            recordAgentEvent(runner,now,'stale result',run.name+': another result ('+state+') for attempt '+attempt.sequence+' came after it had ended. Kept as evidence; nothing was changed.');
+          }
+          return {ok:true,stale:true};
+        }
+        // Contradictions are unknown already (above). What is left needs both statements, exactly.
+        const busy = state==='action' && code==='PACKAGE_MANAGER_BUSY' && patchChannels.includes(run.action) &&
+          body.retryDisposition===safeBusy && body.mutationStarted===false;
+        const wait = busy && !run.stopped && !removing(run.host) && allowedAttempts()>1;
+        query("UPDATE schedule_attempt SET status='finished',finished_at=?,outcome=?,code=?,report_hash=? WHERE attempt_id=?")
+          .run(now,busy?'busy':state,code,hash,attempt.attempt_id);
+        if (wait) { deferBusy(run,attempt,now); return {ok:true}; }
+        endTarget(id,run.host,state,now,JSON.parse(detail));
+        recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
+        if (state==='unknown') queueInventory(runner.host,runner.channel,now);
+        return {ok:true};
+      });
+    }
     const alreadySaved = run.state === body.state && run.report === detail;
     if (!alreadySaved && run.state === 'unknown') {
       // N-05: an unknown job is a host-wide block. A later agent result is evidence only:
       // it never changes the state, the block or the release requirements.
       return transaction(() => {
-        const late = JSON.stringify({state:body.state, received:now, ...JSON.parse(detail)});
-        const previous = query('SELECT late_report FROM schedule_result WHERE run_id=? AND host=?').get(text(body.id,80),runner.host)?.late_report;
-        const same = previous && (()=>{ try { const p=JSON.parse(previous); return p.state===body.state && JSON.stringify({...p,received:0})===JSON.stringify({...JSON.parse(late),received:0}); } catch { return false; } })();
+        const late = JSON.stringify({state, received:now, ...JSON.parse(detail)});
+        const previous = query('SELECT late_report FROM schedule_result WHERE run_id=? AND host=?').get(id,runner.host)?.late_report;
+        const same = previous && (()=>{ try { const p=JSON.parse(previous); return p.state===state && JSON.stringify({...p,received:0})===JSON.stringify({...JSON.parse(late),received:0}); } catch { return false; } })();
         if (!same) {
-          query('UPDATE schedule_result SET late_report=? WHERE run_id=? AND host=? AND state=\'unknown\'').run(late,text(body.id,80),runner.host);
-          recordAgentEvent(runner,now,'late result','Late agent result kept as evidence: '+body.state+'. The host stays blocked until verified release.');
+          query('UPDATE schedule_result SET late_report=? WHERE run_id=? AND host=? AND state=\'unknown\'').run(late,id,runner.host);
+          recordAgentEvent(runner,now,'late result','Late agent result kept as evidence: '+state+'. The host stays blocked until verified release.');
         }
         query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
         return {ok:true,late:true};
@@ -826,11 +1052,11 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     transaction(() => {
       if (!alreadySaved) {
         query('UPDATE schedule_result SET state=?,finished=?,report=? WHERE run_id=? AND host=?')
-          .run(body.state,now,detail,body.id,runner.host);
+          .run(state,now,detail,id,runner.host);
         recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
       }
       query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
-      if (!alreadySaved && body.state==='unknown') {
+      if (!alreadySaved && state==='unknown') {
         queueInventory(runner.host,runner.channel,now);
       }
     });
@@ -858,6 +1084,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const runners = listRunners();
     const runs = query(`SELECT r.id,r.plan_id,r.due,r.deadline,r.name,r.action,(SELECT count(*) FROM schedule_pilot p WHERE p.run_id=r.id) AS pilotCount,(SELECT state FROM pilot_gate g WHERE g.run_id=r.id) AS gateState,(SELECT count(*) FROM schedule_result WHERE run_id=r.id) AS total,r.host_delay_minutes AS hostDelayMinutes,
       (SELECT count(*) FROM schedule_result WHERE run_id=r.id AND state='waiting') AS waiting,
+      (SELECT count(*) FROM schedule_result WHERE run_id=r.id AND state='waiting' AND first_busy_at IS NOT NULL) AS retrying,
       (SELECT count(*) FROM schedule_result WHERE run_id=r.id AND state='running') AS running,
       (SELECT count(*) FROM schedule_result WHERE run_id=r.id AND state IN ('installed','verified','noop','scanned')) AS done,
       (SELECT count(*) FROM schedule_result WHERE run_id=r.id AND state IN ('failed','action','unknown','missed')) AS issues
@@ -902,7 +1129,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const token=randomBytes(32).toString('hex');
       query('DELETE FROM agent_enrollment WHERE host=? AND channel=?').run(entry.host,entry.channel);
       query(`INSERT INTO schedule_runner(host,channel,token_hash,last_seen) VALUES(?,?,?,NULL)
-        ON CONFLICT(host,channel) DO UPDATE SET token_hash=excluded.token_hash,last_seen=NULL,guard_version=NULL,agent_api=NULL,agent_version=NULL,local_hold=NULL`).run(entry.host,entry.channel,digest(token));
+        ON CONFLICT(host,channel) DO UPDATE SET token_hash=excluded.token_hash,last_seen=NULL,guard_version=NULL,agent_api=NULL,agent_version=NULL,local_hold=NULL,job_attempts=NULL`).run(entry.host,entry.channel,digest(token));
       if(wasUninstalled) {
         cancelUninstalledWaiting(entry,now);
         recordAgentEvent(entry,now,'enrolled','New local enrollment after removal.');
@@ -983,8 +1210,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       }
       if (path.endsWith('/poll') && typeof body.agentVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.agentVersion)) {
         if(body.reserveJob===true||Object.hasOwn(body,'permissions'))rememberPermissions(runner,body,secure,now,token);
-        query('UPDATE schedule_runner SET agent_version=?,guard_version=?,agent_api=?,last_seen=? WHERE host=? AND channel=?')
-          .run(body.agentVersion,typeof body.guardVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.guardVersion)?body.guardVersion:null,body.agentApi===1?1:null,now,runner.host,runner.channel);
+        query('UPDATE schedule_runner SET agent_version=?,guard_version=?,agent_api=?,job_attempts=?,last_seen=? WHERE host=? AND channel=?')
+          .run(body.agentVersion,typeof body.guardVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.guardVersion)?body.guardVersion:null,body.agentApi===1?1:null,Number(body.jobAttemptsV1===true && body.reserveJob===true),now,runner.host,runner.channel);
       }
       if (path.endsWith('/poll') && Object.hasOwn(body,'localHold')) {
         // Advisory only: the host enforces and releases its own hold. A reported hold stops
@@ -1173,7 +1400,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         const versionStatus=componentStatus(row.agent_version,target, deployment);
         const guardStatus=componentStatus(row.guard_version,components?.guard);
         const scan=row.channel==='linux' ? scanners.get(row.host) : null;
-        return {...row,permissions:permissionSnapshot(row,now,principal,credentials.get(permissionKey(row))),deployment,target,versionStatus,guardStatus,localHold:row.local_hold?JSON.parse(row.local_hold):null,update_available:[versionStatus,guardStatus].some(s=>s==='available'||s==='required'),
+        return {...row,permissions:permissionSnapshot(row,now,principal,credentials.get(permissionKey(row))),deployment,target,versionStatus,guardStatus,localHold:row.local_hold?JSON.parse(row.local_hold):null,busyRetry:row.job_attempts===1,job_attempts:undefined,update_available:[versionStatus,guardStatus].some(s=>s==='available'||s==='required'),
           ...(scan ? {trivyStatus:scan?.running?'Scanning':scan?.queued?'Queued':({completed:'Completed',partial:'Partial results',unsupported:'Coverage unverified',failed:'Failed'})[scan?.status] || 'Not scanned',
           trivyAvailable:scan.available, trivyCapabilityStatus:scan.capabilityStatus, trivySeen:scan.lastSeen} : {})};
       })};
@@ -1276,8 +1503,16 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const where = `q.run_id=? AND (? IS NULL OR q.host=?) AND ${states[group]} AND instr(lower(q.hostname),lower(?))>0`;
       const total = query('SELECT count(*) AS total FROM schedule_result q WHERE '+where).get(key,target,target,search).total;
       const page = Math.min(requestedPage,Math.max(0,Math.ceil(total/50)-1));
-      const run=query('SELECT name FROM schedule_run WHERE id=?').get(key);
+      const run=query('SELECT name,deadline FROM schedule_run WHERE id=?').get(key);
+      const reasons=new Map();
+      const wait=row=>{
+        if (!reasons.has(row.host)) reasons.set(row.host,waitReasons(row.host,now));
+        return reasons.get(row.host).get(row.run_id);
+      };
+      const history=query(`SELECT sequence,claimed_at,finished_at,outcome,code,late_report IS NOT NULL AS late FROM schedule_attempt
+        WHERE run_id=? AND host=? AND claimed_at IS NOT NULL ORDER BY sequence`);
       const rows = query(`SELECT q.run_id,q.host,q.hostname,q.channel,q.state,q.started,q.finished,q.report,q.late_report,
+          q.retry_protocol,q.attempt_count,q.first_busy_at,q.last_busy_at,q.last_busy_code,q.next_eligible_at,
           (SELECT action FROM schedule_run WHERE id=q.run_id) AS action,
           i.received AS inventory_received,i.update_state AS inventory_state,i.total AS inventory_total,
           i.scan_requested AS inventory_scan_requested,
@@ -1296,11 +1531,18 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         )
         LEFT JOIN schedule_run blocked ON blocked.id=b.run_id
         WHERE ${where} ORDER BY q.hostname,q.host LIMIT 50 OFFSET ?`).all(key,target,target,search,page*50)
-        .map(row=>({...row,report:row.report?JSON.parse(row.report):null,
+        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,...row})=>({...row,report:row.report?JSON.parse(row.report):null,
+          wait:row.state==='waiting' && row.channel!=='trivy' ? wait(row) : undefined,
+          attempts:retry_protocol!==1 ? undefined : {count:attempt_count,max:patchChannels.includes(row.action)?Math.max(allowedAttempts(),attempt_count):1,
+            next:row.state==='waiting' && next_eligible_at!==null ? Math.max(next_eligible_at,guardFree(row.host,row.channel)) : undefined,
+            retryEnds:row.state==='waiting' && first_busy_at!==null ? retryEnd({deadline:run.deadline,first_busy_at}) : undefined,
+            lastBusy:last_busy_at===null ? undefined : {at:last_busy_at,message:localResultMessages[last_busy_code]},
+            history:history.all(row.run_id,row.host).map(a=>({n:a.sequence,claimed:a.claimed_at,finished:a.finished_at,outcome:a.outcome,
+              message:a.code ? localResultMessages[a.code] : undefined,late:a.late===1||undefined}))},
           verification:['unknown','running'].includes(row.state)?verificationState({...row,finished:Math.max(row.finished??0,row.started??0)},now):undefined,
           lateReport:row.late_report?JSON.parse(row.late_report):undefined,late_report:undefined,
           canRescan:row.can_rescan===1}));
-      return {total,page,name:run?.name,rows};
+      return {total,page,name:run?.name,deadline:run?.deadline,rows};
     }
     if (path === '/api/schedule/runner' && method === 'POST') {
       const host = hosts().find(h=>h.id===body.host);

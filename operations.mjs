@@ -4,7 +4,8 @@ import {applicationKey} from './windows-central.mjs';
 
 const day=86400000;
 const civil=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-export const defaults={interval:6,windows:[],days:30,securityDays:7,alerts:'',backupHours:24,keep:7};
+// busyRetries: automatic retries while the package manager of a host is busy. 5 is the most; a lower number or 0 (off) can be set.
+export const defaults={interval:6,windows:[],days:30,securityDays:7,alerts:'',backupHours:24,keep:7,busyRetries:5};
 export function windowOpen(host,rules,now) {
   const relevant=rules.filter(r=>host[r.key]===r.value);
   if (!relevant.length) return true;
@@ -41,6 +42,7 @@ export function validRetired(s) {
 }
 export function validateSettings(s) {
   return Number.isInteger(s?.interval??6)&&(s.interval??6)>=1&&(s.interval??6)<=12&&
+    Number.isInteger(s.busyRetries??5)&&(s.busyRetries??5)>=0&&(s.busyRetries??5)<=5&&
     Array.isArray(s?.windows)&&s.windows.length<=500 && s.windows.every(w=>
       ['team','system','group'].includes(w?.key)&&valid(w.value)&&time(w.start)&&time(w.end)&&w.start!==w.end&&
       Array.isArray(w.days)&&w.days.length>0&&w.days.length<=7&&w.days.every(n=>Number.isInteger(n)&&n>=0&&n<=6)) &&
@@ -91,6 +93,22 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     }
     q('DELETE FROM ops_expected WHERE host=?').run(runner.host);
     q('INSERT INTO ops_expected VALUES(?,?,?)').run(runner.host,job.id,JSON.stringify(values));
+  }
+  /** For a retry: 'same' when every ordered version is still offered, 'installed' when all of them are already
+   *  installed according to a complete inventory, otherwise 'changed'. A package without one recorded version
+   *  is left to the agent, as at the first attempt. */
+  function compare(runner,run,packages){
+    const expected=JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(runner.host,run)?.payload||'null');
+    if(!expected)return 'changed';
+    const snap=JSON.parse(q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(runner.host,runner.channel)?.payload||'{}');
+    const section=snap.installedPackages??snap.repoPackages,complete=section?.state==='ok'&&!(section.total>section.rows.length);
+    const states=packages.map(id=>{
+      const offers=(snap.updates||[]).filter(o=>(o.id||o.name)===id);
+      if(!expected[id])return 'same';
+      if(offers.length)return offers.length===1&&offers[0].candidate===expected[id]?'same':'changed';
+      return complete&&section.rows.some(row=>(row.id||row.name)===id&&row.installed===expected[id])?'installed':'changed';
+    });
+    return states.every(s=>s===states[0])?states[0]:'changed';
   }
   function observe(runner,snap,now){
     const section=snap.installedPackages??snap.repoPackages;
@@ -166,10 +184,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,expect,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,expect,compare,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();
+    s={...s,busyRetries:s.busyRetries??current.busyRetries}; // a page from before 3.4.1 does not know it
     if(s.revision!==current.revision)throw new ErrorType('Settings changed. Reload first.',409);
     q('INSERT OR REPLACE INTO ops_config VALUES(1,?,?)').run(current.revision+1,JSON.stringify(Object.fromEntries(Object.keys(defaults).map(k=>[k,s[k]]))));
   }};

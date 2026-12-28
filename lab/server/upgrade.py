@@ -5,18 +5,19 @@
   upgrade.py --image <approved>@sha256:... --next-image pph-lab-next   runs the real images (acceptance)
   upgrade.py --next-source DIR                        only writes the source of the newer lab release
 
-The newer release is this source with one extra migration to schema 2. Build it with
+The newer release is this source with one extra migration, to the next schema number. Build it with
 `docker build --build-arg PATCHPLAN_PACKAGES=build -t pph-lab-next DIR`. Never publish it.
 Checks: data kept, verified copy written before the migration, older server refuses the newer
 database without changing it, return through the copy, power loss during the migration, and an
 unsupported database refused unchanged.
 """
-import argparse, hashlib, http.client, json, os, shutil, signal, socket, sqlite3, ssl, subprocess, sys, tempfile, time, urllib.parse, uuid
+import argparse, hashlib, http.client, json, os, re, shutil, signal, socket, sqlite3, ssl, subprocess, sys, tempfile, time, urllib.parse, uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ("export const migrations = [{to:2,sql:`CREATE TABLE lab_upgrade(id INTEGER PRIMARY KEY, note TEXT NOT NULL);"
-             "INSERT INTO lab_upgrade SELECT value, hex(randomblob(64)) FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value < 400000) SELECT value FROM n);`}];")
+SCHEMA = int(re.search(r'^export const schemaVersion = (\d+);$', (ROOT / 'database.mjs').read_text(), re.M)[1]); NEXT = SCHEMA + 1
+MIGRATION = (f",{{to:{NEXT},sql:`CREATE TABLE lab_upgrade(id INTEGER PRIMARY KEY, note TEXT NOT NULL);"
+             "INSERT INTO lab_upgrade SELECT value, hex(randomblob(64)) FROM (WITH RECURSIVE n(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM n WHERE value < 400000) SELECT value FROM n);`}];\n")
 
 
 def need(ok, message):
@@ -29,9 +30,10 @@ def next_source(target):
     for n in names:
         if (ROOT / n).is_file(): (target / n).parent.mkdir(parents=True, exist_ok=True); shutil.copy2(ROOT / n, target / n)
     f = target / 'database.mjs'; s = f.read_text()
-    for a, b in (('export const schemaVersion = 1;', 'export const schemaVersion = 2;'), ('export const migrations = [];', MIGRATION)):
-        if s.count(a) != 1: raise SystemExit('database.mjs changed; update this lab release')
-        s = s.replace(a, b)
+    for pattern, new in ((rf'(?m)^export const schemaVersion = {SCHEMA};$', lambda m: f'export const schemaVersion = {NEXT};'),
+                         (r'(?m)^(export const migrations = \[.+)\];\n', lambda m: m[1] + MIGRATION)):
+        s, n = re.subn(pattern, new, s)
+        if n != 1: raise SystemExit('database.mjs changed; update this lab release')
     f.write_text(s)
 
 
@@ -105,22 +107,22 @@ def scenario(work, old, new):
     def data(server): return json.loads(server.request('GET', '/api/workspace', cookie=server.session())[1])['data']['hosts']
     old.start(); need(old.ready(), 'current release starts with an empty volume'); c = old.session()
     w = json.loads(old.request('GET', '/api/workspace', cookie=c)[1]); r, _ = old.request('PUT', '/api/workspace', dict(revision=w['revision'], data=dict(hosts=[dict(id=host, name='kept', site='Lab', env='Test', group='lab', os='Linux')], runs=[], history=[], guide=[], threshold=48)), cookie=c)
-    need(r.status == 200, 'a host was stored'); r, _ = old.request('POST', '/api/schedule/runner', dict(host=host, channel='linux'), cookie=c); need(r.status == 200, 'an enrollment code was issued'); need(old.stop() == 0 or True, 'current release stopped'); need(schema() == 1, 'schema 1')
-    copies = lambda: sorted((work / 'data/backups').glob('before-schema-2-*.sqlite'))
+    need(r.status == 200, 'a host was stored'); r, _ = old.request('POST', '/api/schedule/runner', dict(host=host, channel='linux'), cookie=c); need(r.status == 200, 'an enrollment code was issued'); need(old.stop() == 0 or True, 'current release stopped'); need(schema() == SCHEMA, f'schema {SCHEMA}')
+    copies = lambda: sorted((work / 'data/backups').glob(f'before-schema-{NEXT}-*.sqlite'))
     # Power loss while the migration runs: either everything or nothing.
     for delay in (.6, 1.2, 2.0):
         new.start(); end = time.time() + 60
         while not copies() and time.time() < end and new.p.poll() is None: time.sleep(.02)
         time.sleep(delay - .6); new.stop(hard=True)
-        if schema() == 2: print('     (the migration had finished before the power cut at', delay, 's)'); break
+        if schema() == NEXT: print('     (the migration had finished before the power cut at', delay, 's)'); break
         tables = [x[0] for x in sqlite3.connect(db).execute("SELECT name FROM sqlite_master WHERE name='lab_upgrade'")]; need(not tables, f'power cut {delay} s: the old schema is intact, no half migration')
-    new.start(); need(new.ready(), 'newer release starts and finishes the migration'); need(schema() == 2 and copies(), 'schema 2, with a verified copy from before'); need([h['id'] for h in data(new)] == [host], 'the host is kept'); new.stop()
+    new.start(); need(new.ready(), 'newer release starts and finishes the migration'); need(schema() == NEXT and copies(), f'schema {NEXT}, with a verified copy from before'); need([h['id'] for h in data(new)] == [host], 'the host is kept'); new.stop()
     sqlite3.connect(db).execute('PRAGMA wal_checkpoint(TRUNCATE)'); before = digest(); old.start(); code = old.p.wait(60)
     need(code != 0 and digest() == before and 'PPH_DATABASE_NEWER' in (work / 'current.log').read_text(), 'the older release refuses the newer database and changes nothing')
     for f in work.glob('data/patchplan-home.sqlite*'): f.unlink()
     # A power cut can leave an unfinished copy under its final name. The finished migration made and checked
     # the newest one (docs/MAINTENANCE.md).
-    newest = copies()[-1]; need(schema(newest) == 1 and sqlite3.connect(newest).execute('PRAGMA integrity_check').fetchone()[0] == 'ok', 'the copy of the finished migration is complete, with schema 1')
+    newest = copies()[-1]; need(schema(newest) == SCHEMA and sqlite3.connect(newest).execute('PRAGMA integrity_check').fetchone()[0] == 'ok', f'the copy of the finished migration is complete, with schema {SCHEMA}')
     shutil.copy2(newest, db)
     if os.geteuid() == 0 and old.image: os.chown(db, 1000, 1000)
     old.start(); need(old.ready() and [h['id'] for h in data(old)] == [host], 'return to the older release through the copy: the host is there'); old.stop()

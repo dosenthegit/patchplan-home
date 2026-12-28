@@ -142,7 +142,7 @@ test('a folder that cannot take the temporary copy is reported as such, not as a
 
 test('a later release migrates step by step after a verified copy; a failed step changes nothing',t=>{
   const dir=folder(t),file=join(dir,'patchplan-home.sqlite');
-  let db=openDatabase(file);
+  let db=openDatabase(file,{steps:[],target:1});
   db.exec("INSERT INTO rollout_workspace(id,revision,payload) VALUES(1,7,'{\"hosts\":[]}');INSERT INTO security_audit(at,actor,role,method,path,status) VALUES(1,'a','admin','POST','/x',200)");
   db.close();
   const steps=[{to:2,sql:'ALTER TABLE host_boot ADD COLUMN lab TEXT;'},{to:3,sql:"CREATE TABLE lab(id INTEGER PRIMARY KEY);INSERT INTO lab VALUES(1);"}];

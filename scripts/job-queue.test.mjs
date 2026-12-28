@@ -1,0 +1,642 @@
+// 3.4.1: one queue per host and automatic retries while the package manager is busy. The IDs in the names are
+// those of the acceptance matrix of the assignment. Everything here is simulated: a real database and the real
+// scheduler with a clock of its own, and agents that speak the protocol. No package manager runs.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync, backup } from 'node:sqlite';
+import { openDatabase, prepareDatabase } from '../database.mjs';
+import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
+import { restore } from '../backup.mjs';
+
+const sec = 1000, minute = 60 * sec;
+const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
+  retryDisposition: 'SAFE_PRE_MUTATION_BUSY', mutationStarted: false };
+const DONE = { state: 'installed', message: 'Package versions changed after the update.', installed: 'openssl 1 → 2' };
+const EXHAUSTED = 'PACKAGE_MANAGER_BUSY_TIMEOUT';
+const offer = (id, candidate = '2', current = '1') => ({ id, name: id, current, candidate });
+const scan = (updates = [offer('openssl')], installed = []) => ({ system: {}, updateState: 'ok', repoState: 'ok', repos: [], updates, total: updates.length,
+  packageComparison: true, installedPackages: { state: 'ok', total: installed.length, rows: installed } });
+
+function setup(t, { hosts = ['one'], os = 'Linux', serverPolicy, jitter = () => 0, db = new DatabaseSync(':memory:'), managed = {} } = {}) {
+  if (t) t.after(() => { try { db.close(); } catch {} });
+  prepareDatabase(db);
+  const f = { db, now: Date.parse('2026-12-01T10:00:00Z'), hosts: hosts.map(id => ({ id, name: id, os: managed[id] ?? os, site: 'QA', group: 'QA', env: 'Test' })) };
+  db.prepare('INSERT OR IGNORE INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify({ hosts: f.hosts }));
+  const start = () => { f.schedule = scheduler(db, () => f.now, { components: { linux: '3.4.1', windows: '3.4.1', guard: '3.3.0', api: 1 }, agentRelease: '3.4.1', centralTrivy: true, serverPolicy, jitter }); };
+  start();
+  f.restart = start;
+  f.advance = ms => { f.now += ms; };
+  f.api = (path, body) => f.schedule.api('/api/schedule' + path, body ? 'POST' : 'GET', body ?? {}, undefined, new URLSearchParams(), '', true, { role: 'admin' });
+  f.get = (path, params) => f.schedule.api('/api/schedule' + path, 'GET', {}, undefined, new URLSearchParams(params), '', true, { role: 'admin' });
+  f.call = (path, body, token) => f.schedule.api('/api/runner/' + path, 'POST', body, 'Bearer ' + token, new URLSearchParams(), '', true);
+  // One agent. "capable" is an agent of 3.4.1, otherwise one of 3.3.0.
+  f.agent = (host, channel = 'linux', { capable = true } = {}) => {
+    const token = f.call('enroll', { channel }, f.api('/runner', { host, channel }).token).token;
+    const a = { host, channel, token, capable, updates: undefined, installed: undefined };
+    const base = () => ({ agentVersion: a.capable ? '3.4.1' : '3.3.0', agentApi: 1, reserveJob: true, packageExceptions: true, inventoryAttemptProtocol: true,
+      ...(a.capable ? { jobAttemptsV1: true } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
+    a.raw = extra => f.call('poll', { ...base(), ...extra }, a.token);
+    // The cycle of a real agent: contact, inventory if it is due, then perhaps a job in the same cycle.
+    a.poll = () => {
+      let reply = a.raw();
+      if (reply.inventoryDue && !reply.job) {
+        assert.equal(f.call('poll', { inventoryStart: reply.inventoryAttempt }, a.token).inventoryStartAccepted, true);
+        reply = a.raw({ inventoryAttempt: reply.inventoryAttempt, ...(a.failScan ? { inventoryFailure: 'locked' } : { inventory: scan(a.updates, a.installed) }) });
+      }
+      return reply.job;
+    };
+    a.claim = job => f.call('poll', { claim: { id: job.id, reservation: job.reservation } }, a.token).accepted;
+    a.report = (job, result) => f.call('report', { id: job.id, ...(job.attempt ? { reservation: job.reservation } : {}), ...result }, a.token);
+    a.take = () => { const job = a.poll(); if (job) assert.equal(a.claim(job), true); return job; };
+    a.busy = () => { const job = a.take(); assert.ok(job, 'an attempt was offered'); a.report(job, SAFE); return job; };
+    return a;
+  };
+  f.order = (action, targets, { packages = 'openssl', window = 60, parallel = 100, ...rest } = {}) => {
+    const plan = f.api('/plans', { name: rest.name ?? action + ' ' + packages, action, targets, window, parallel, wall: wallTime(f.now + minute), repeat: 'once', scope: 'selected',
+      packages: action === 'reboot' ? '' : packages, all: true, confirmReboot: true, ...rest }).id;
+    return plan;
+  };
+  f.due = () => { f.advance(minute); f.get(''); };
+  f.run = plan => db.prepare('SELECT id FROM schedule_run WHERE plan_id=?').get(plan)?.id;
+  f.row = (plan, host = 'one') => db.prepare('SELECT * FROM schedule_result WHERE run_id=? AND host=?').get(f.run(plan), host);
+  f.view = (plan, host = 'one') => f.get('/result', { id: f.run(plan), host }).rows[0];
+  f.attempts = (plan, host = 'one') => db.prepare('SELECT * FROM schedule_attempt WHERE run_id=? AND host=? ORDER BY sequence').all(f.run(plan), host);
+  f.events = kind => db.prepare('SELECT * FROM host_agent_event WHERE kind=? ORDER BY id').all(kind);
+  f.toNext = plan => { f.now = Math.max(f.now, f.row(plan).next_eligible_at); };
+  return f;
+}
+const refused = fn => { try { fn(); return 200; } catch (e) { return e.status ?? e; } };
+const active = f => f.db.prepare("SELECT host,count(*) AS n FROM schedule_result WHERE state IN ('running','unknown') OR (state='waiting' AND reservation_expires>?) GROUP BY host").all(f.now);
+
+test('Q-01 Q-02 Q-11: many orders, one change at a time on a host, in the order of the orders; hosts are independent', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), one = f.agent('one'), two = f.agent('two');
+  for (const a of [one, two]) a.updates = ['a', 'b', 'c', 'd', 'e'].map(n => offer(n));
+  one.poll(); two.poll();
+  const plans = [];
+  for (const name of ['a', 'b', 'c', 'd', 'e']) plans.push(f.order('linux', ['one', 'two'], { packages: name })); // the same due time
+  f.due();
+  const order = { one: [], two: [] };
+  for (let i = 0; i < 5; i++) {
+    const first = one.take(), second = two.take();
+    assert.deepEqual(active(f).map(r => r.n), [1, 1], 'both hosts work, each on one job');
+    assert.equal(one.raw().job, null);
+    order.one.push(first.packages[0]); order.two.push(second.packages[0]);
+    if (i === 2) f.restart(); // Q-11: the same order after a restart of the server
+    one.report(first, DONE); two.report(second, DONE);
+    f.advance(66 * sec);
+  }
+  assert.deepEqual(order, { one: ['a', 'b', 'c', 'd', 'e'], two: ['a', 'b', 'c', 'd', 'e'] });
+  assert.ok(plans.every(p => f.row(p).state === 'installed' && f.row(p, 'two').state === 'installed'), 'no order was lost');
+});
+
+test('Q-03: recurring, planned and immediate jobs share one queue', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('daily'), offer('planned'), offer('now')]; a.poll();
+  const daily = f.order('linux', ['one'], { packages: 'daily', repeat: 'daily' }), planned = f.order('linux', ['one'], { packages: 'planned' });
+  const request = { channel: 'linux', package: 'now', when: 'now', selected: [{ host: 'one', version: '2' }], requestId: '11111111-1111-4111-8111-111111111111', parallel: 1 };
+  const now = f.api('/patches', request).id;
+  assert.equal(f.api('/patches', request).id, now, 'a repeated request is one order');
+  f.get('');
+  const order = [];
+  f.advance(minute);
+  while (order.length < 3) { const job = a.take(); if (job) { order.push(job.packages[0]); a.report(job, DONE); } f.advance(66 * sec); }
+  assert.deepEqual(order, ['now', 'daily', 'planned']);
+  assert.ok([daily, planned, now].every(p => f.row(p).state === 'installed'));
+});
+
+test('Q-04 Q-05 C-03: two polls and two Windows channels never hold two jobs of a host', t => {
+  const f = setup(t, { os: 'Windows' }), wu = f.agent('one', 'windows-update'), winget = f.agent('one', 'winget', { capable: false });
+  wu.updates = [offer('KB5000001')]; winget.updates = [offer('App.One')]; wu.poll(); winget.poll();
+  const first = f.order('windows-update', ['one'], { packages: 'KB5000001' }), second = f.order('winget', ['one'], { packages: 'App.One' });
+  f.due();
+  assert.equal(winget.poll(), null, 'the older job of the other channel comes first');
+  const job = wu.poll();
+  assert.ok(job.attempt === 1 && job.id !== f.run(first));
+  assert.equal(wu.poll(), null); assert.equal(winget.poll(), null);
+  assert.equal(wu.claim(job), true);
+  assert.equal(winget.poll(), null);
+  assert.equal(f.view(second).wait.reason, 'blocked');
+  assert.equal(f.view(second).blocking_name, 'windows-update KB5000001');
+  wu.report(job, SAFE); // C-03: an older agent on the other channel does not pass the job that waits
+  f.advance(sec);
+  assert.equal(winget.poll(), null);
+  assert.equal(f.view(second).wait.reason, 'queue');
+  f.toNext(first); f.advance(6 * sec);
+  const again = wu.take(); wu.report(again, DONE);
+  const other = winget.take();
+  assert.equal(other.id, f.run(second)); assert.equal(other.attempt, undefined);
+});
+
+test('Q-05: an agent without contact does not stop the other channel', t => {
+  const f = setup(t, { os: 'Windows' }), wu = f.agent('one', 'windows-update'), winget = f.agent('one', 'winget');
+  wu.updates = [offer('KB5000001')]; winget.updates = [offer('App.One')]; wu.poll(); winget.poll();
+  const first = f.order('windows-update', ['one'], { packages: 'KB5000001' }); f.order('winget', ['one'], { packages: 'App.One' });
+  f.due(); f.advance(5 * minute);
+  assert.equal(winget.take().packages[0], 'App.One');
+  assert.equal(f.view(first).wait.reason, 'blocked');
+});
+
+test('Q-06 Q-10: a job in backoff keeps its place on the host, but no parallel slot and no other host', t => {
+  const f = setup(t, { hosts: ['one', 'two', 'three', 'four'] }), agents = f.hosts.map(h => f.agent(h.id));
+  for (const a of agents) { a.updates = [offer('openssl'), offer('curl')]; a.poll(); }
+  const plan = f.order('linux', f.hosts.map(h => h.id), { parallel: 2 }), later = f.order('linux', ['one'], { packages: 'curl' });
+  f.due();
+  const [one, two, three, four] = agents;
+  const a = one.take(), b = two.take();
+  assert.equal(three.poll(), null, 'two of two slots are used');
+  one.report(a, SAFE);
+  assert.ok(three.take(), 'the slot of the waiting host is free');
+  assert.equal(four.poll(), null);
+  assert.equal(one.poll(), null, 'the later job does not pass');
+  assert.equal(f.row(later).state, 'waiting');
+  assert.equal(f.view(later).wait.reason, 'queue'); assert.equal(f.view(later).wait.behind, 'linux openssl'); assert.equal(f.view(later).wait.position, 2);
+  f.api('/inventory/rescan', { host: 'one', channel: 'linux' });
+  assert.equal(one.raw().inventoryDue, true, 'reading goes on');
+  two.report(b, DONE);
+  f.toNext(plan); f.advance(6 * sec);
+  const again = one.take();
+  assert.deepEqual(again.packages, ['openssl']); one.report(again, DONE);
+  f.advance(66 * sec);
+  assert.deepEqual(one.take().packages, ['curl']);
+});
+
+test('Q-07: delay between hosts and pilots count hosts, not attempts', t => {
+  const f = setup(t, { hosts: ['one', 'two', 'three'] }), [one, two, three] = f.hosts.map(h => f.agent(h.id));
+  for (const a of [one, two, three]) a.poll();
+  const delayed = f.order('linux', ['one', 'two'], { hostDelay: 5 });
+  f.due();
+  assert.equal(two.poll(), null); assert.equal(f.view(delayed, 'two').wait.reason, 'delay');
+  const first = f.now; one.busy();
+  assert.equal(f.view(delayed, 'two').wait.until, first + 5 * minute);
+  f.toNext(delayed); f.advance(sec); one.busy(); // a second claim of the first host moves nothing
+  f.now = first + 5 * minute - 1; assert.equal(two.poll(), null);
+  f.now = first + 5 * minute; assert.ok(two.take());
+  const g = setup(t, { hosts: ['one', 'two'] }), pilot = g.agent('one'), rest = g.agent('two'); pilot.poll(); rest.poll();
+  const rollout = g.order('linux', ['one', 'two'], { pilots: ['one'] });
+  g.due(); pilot.busy();
+  assert.equal(rest.poll(), null); assert.equal(g.view(rollout, 'two').wait.reason, 'pilot');
+  g.toNext(rollout); const again = pilot.take(); g.advance(sec); pilot.report(again, DONE);
+  assert.equal(rest.poll(), null, 'released only after a clean inventory of the pilot');
+  g.advance(sec); pilot.updates = []; pilot.poll();
+  assert.ok(rest.take());
+});
+
+test('Q-07: retries that end pause a rollout like any other failed pilot', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), pilot = f.agent('one'); f.agent('two').poll(); pilot.poll();
+  const plan = f.order('linux', ['one', 'two'], { pilots: ['one'] }); f.due();
+  while (f.row(plan).state === 'waiting') { f.toNext(plan); pilot.busy(); }
+  f.get('');
+  assert.equal(f.row(plan, 'two').state, 'action');
+  assert.equal(f.get('').plans.find(p => p.id === plan).cancelled, 1);
+});
+
+test('Q-08: an unknown result on one channel blocks the whole host', t => {
+  const f = setup(t, { os: 'Windows' }), wu = f.agent('one', 'windows-update'), winget = f.agent('one', 'winget');
+  wu.updates = [offer('KB5000001')]; winget.updates = [offer('App.One')]; wu.poll(); winget.poll();
+  f.order('windows-update', ['one'], { packages: 'KB5000001' }); f.order('winget', ['one'], { packages: 'App.One' });
+  f.due();
+  wu.report(wu.take(), { state: 'unknown', code: 'OUTCOME_UNKNOWN', message: 'x' });
+  f.advance(10 * minute);
+  assert.equal(winget.poll(), null); assert.equal(wu.poll(), null);
+});
+
+test('Q-09: a job that no agent took is missed; it is not offered late', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one'], { window: 5 }); f.due();
+  assert.equal(f.view(plan).wait.reason, 'ready');
+  f.advance(5 * minute);
+  assert.equal(a.poll(), null);
+  assert.equal(f.row(plan).state, 'missed'); assert.equal(f.attempts(plan).length, 0);
+});
+
+test('R-01 R-02: a safe busy result waits; the next attempt has a new ID and the same order', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one']); f.due();
+  const deadline = f.db.prepare('SELECT deadline FROM schedule_run').get().deadline;
+  const first = a.busy(), busyAt = f.now;
+  let row = f.row(plan);
+  assert.deepEqual([row.state, row.finished, row.report, row.attempt_count, row.first_busy_at], ['waiting', null, null, 1, busyAt]);
+  assert.equal(row.next_eligible_at, busyAt + 65 * sec);
+  const view = f.view(plan);
+  assert.equal(view.wait.reason, 'busy'); assert.deepEqual([view.attempts.count, view.attempts.max, view.attempts.next], [1, 6, row.next_eligible_at]);
+  assert.match(view.attempts.lastBusy.message, /not started/);
+  f.now = row.next_eligible_at - 1; assert.equal(a.poll(), null);
+  f.advance(1);
+  const second_ = a.take();
+  assert.notEqual(second_.id, first.id); assert.notEqual(second_.reservation, first.reservation); assert.equal(second_.attempt, 2);
+  assert.deepEqual([second_.action, second_.packages, second_.deadline], [first.action, first.packages, deadline]);
+  a.report(second_, DONE);
+  row = f.row(plan);
+  assert.deepEqual([row.state, row.attempt_count], ['installed', 2]);
+  // U-01: the busy attempt stays visible after the success.
+  assert.deepEqual(f.view(plan).attempts.history.map(h => h.outcome), ['busy', 'installed']);
+  assert.equal(new Set(f.attempts(plan).map(x => x.attempt_id)).size, 2);
+});
+
+test('R-03: growing pauses within their limits and never more than six claimed attempts', t => {
+  for (const jitter of [0, 0.5, 1]) {
+    const f = setup(t, { jitter: () => jitter }), a = f.agent('one'); a.poll();
+    const plan = f.order('linux', ['one']); f.due();
+    const pauses = [];
+    for (;;) {
+      a.busy();
+      if (f.row(plan).state !== 'waiting') break;
+      pauses.push((f.row(plan).next_eligible_at - f.now) / sec);
+      f.toNext(plan);
+    }
+    assert.equal(pauses.length, 5);
+    [60, 120, 240, 300, 300].forEach((s, i) => assert.ok(pauses[i] >= Math.max(s, 65) && pauses[i] <= Math.max(s * 1.1, 65) && pauses[i] <= 330, pauses.join()));
+    const row = f.row(plan);
+    assert.deepEqual([row.state, row.attempt_count, JSON.parse(row.report).code, JSON.parse(row.report).limit], ['action', 6, EXHAUSTED, 'attempts']);
+    f.advance(10 * minute); assert.equal(a.poll(), null);
+    assert.equal(f.attempts(plan).length, 6);
+  }
+  assert.throws(() => { busyPolicy.backoff[0] = 1; }, TypeError);
+});
+
+test('R-04 R-05: neither the start window nor thirty minutes are exceeded, and the deadline never moves', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const short = f.order('linux', ['one'], { window: 5 }); f.due();
+  const deadline = f.db.prepare('SELECT deadline FROM schedule_run').get().deadline;
+  while (f.row(short).state === 'waiting') { f.toNext(short); a.busy(); }
+  assert.ok(f.now < deadline);
+  assert.deepEqual([JSON.parse(f.row(short).report).code, JSON.parse(f.row(short).report).limit], [EXHAUSTED, 'start window']);
+  assert.equal(f.db.prepare('SELECT deadline FROM schedule_run').get().deadline, deadline);
+  const g = setup(t), b = g.agent('one'); b.poll();
+  const long = g.order('linux', ['one'], { window: 720 }); g.due(); b.busy();
+  const first = g.now;
+  g.advance(29 * minute); b.raw(); assert.equal(g.row(long).state, 'waiting', 'an agent that was away');
+  g.now = first + busyPolicy.budget; assert.equal(b.poll(), null);
+  assert.deepEqual([g.row(long).state, JSON.parse(g.row(long).report).limit], ['action', 'time']);
+  // An offer from just before the end cannot be claimed after it.
+  const h = setup(t), c = h.agent('one'); c.poll(); const last = h.order('linux', ['one'], { window: 720 }); h.due(); c.busy();
+  h.advance(30 * minute - sec); const job = c.poll(); assert.ok(job); h.advance(sec);
+  assert.equal(c.claim(job), false); assert.equal(h.row(last).state, 'action');
+});
+
+test('R-06 F-04 F-05 U-03: the same report again gets the same answer and changes nothing', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one']); f.due();
+  const job = a.take(), answers = [];
+  answers.push(a.report(job, SAFE));
+  const before = f.row(plan), events = f.db.prepare('SELECT count(*) AS n FROM host_agent_event').get().n;
+  for (let i = 0; i < 9; i++) { f.advance(sec); if (i === 4) f.restart(); answers.push(a.report(job, SAFE)); }
+  assert.ok(answers.every(x => JSON.stringify(x) === '{"ok":true}'));
+  assert.deepEqual(f.row(plan), before);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM host_agent_event').get().n, events);
+  assert.equal(f.events('job waits').length, 1);
+  f.toNext(plan); const next = a.take(); a.report(next, DONE);
+  const done = f.row(plan); f.advance(sec);
+  assert.deepEqual(a.report(next, DONE), { ok: true }); assert.deepEqual(f.row(plan), done);
+  assert.equal(f.events('installation').length, 1);
+});
+
+test('R-07 S-02: old, foreign and unknown attempts change nothing', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two'); a.poll(); b.poll();
+  const plan = f.order('linux', ['one']); f.due();
+  const old = a.busy(); f.toNext(plan); const now = a.take(), before = f.row(plan), attempt = f.attempts(plan)[1];
+  assert.deepEqual(a.report(old, DONE), { ok: true, stale: true });
+  assert.deepEqual(a.report(old, DONE), { ok: true, stale: true });
+  assert.equal(f.events('stale result').length, 1, 'recorded once');
+  assert.equal(refused(() => a.report({ ...now, reservation: old.reservation }, DONE)), 404, 'reservation of another attempt');
+  assert.equal(refused(() => f.call('report', { id: now.id, ...DONE }, a.token)), 404, 'no reservation');
+  assert.equal(refused(() => a.report({ ...now, id: '00000000-0000-4000-8000-000000000000' }, DONE)), 404, 'unknown attempt');
+  assert.equal(refused(() => b.report(now, DONE)), 404, 'S-01: token of another host');
+  assert.equal(b.claim(now), false); assert.equal(a.claim(old), false);
+  assert.deepEqual(a.report({ id: f.run(plan) }, DONE), { ok: true, stale: true }, 'the run is not a job ID');
+  assert.deepEqual(f.row(plan), before); assert.deepEqual({ ...f.attempts(plan)[1] }, { ...attempt });
+  assert.equal(a.claim(now), true, 'the lost answer to a claim');
+  assert.equal(f.row(plan).attempt_count, 2);
+});
+
+test('R-08 F-01: a reservation that lapses is no attempt, and the old one cannot be claimed', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one']); f.due();
+  const first = a.poll(); f.restart();
+  f.advance(2 * minute);
+  assert.equal(a.claim(first), false);
+  const again = a.poll();
+  assert.equal(again.id, first.id, 'never claimed, so the ID is kept'); assert.notEqual(again.reservation, first.reservation);
+  assert.equal(a.claim(first), false); assert.equal(f.row(plan).attempt_count, 0);
+  for (let i = 0; i < 20; i++) { f.advance(2 * minute); a.poll(); }
+  assert.equal(f.attempts(plan).length, 1, 'no growing history');
+  assert.equal(a.claim(a.poll() ?? (f.advance(2 * minute), a.poll())), true);
+  assert.deepEqual([f.row(plan).attempt_count, f.attempts(plan)[0].sequence], [1, 1]);
+});
+
+test('R-09 R-10: cancelling ends what waits and never what runs', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const waiting = f.order('linux', ['one']); f.due(); a.busy(); f.toNext(waiting);
+  const offered = a.poll();
+  f.api('/cancel', { id: waiting });
+  assert.equal(a.claim(offered), false); assert.equal(f.row(waiting).state, 'cancelled');
+  assert.equal(f.events('job cancelled').length, 1); assert.equal(f.attempts(waiting)[1].outcome, 'cancelled');
+  f.advance(66 * sec); assert.equal(a.poll(), null);
+  const running = f.order('linux', ['one']); f.due(); const job = a.take();
+  f.api('/cancel', { id: running }); assert.equal(f.row(running).state, 'running');
+  a.report(job, SAFE);
+  assert.deepEqual([f.row(running).state, JSON.parse(f.row(running).report).code], ['action', 'PACKAGE_MANAGER_BUSY']);
+  f.advance(10 * minute); assert.equal(a.poll(), null);
+});
+
+test('R-11: two jobs never meet the same Guard minute', t => {
+  for (const capable of [true, false]) {
+    const f = setup(t), a = f.agent('one', 'linux', { capable }); a.updates = [offer('a'), offer('b')]; a.poll();
+    f.order('linux', ['one'], { packages: 'a' }); const second_ = f.order('linux', ['one'], { packages: 'b' }); f.due();
+    const job = a.take(), at = f.now; a.report(job, DONE);
+    f.advance(64 * sec); assert.equal(a.poll(), null); assert.equal(f.view(second_).wait.reason, 'pause');
+    f.advance(sec); assert.ok(a.take());
+    assert.notEqual(Math.floor(at / minute), Math.floor(f.now / minute));
+  }
+});
+
+test('R-12 R-13: a retry installs what was ordered or nothing', t => {
+  const start = (extra = {}) => { const f = setup(t), a = f.agent('one'); Object.assign(a, extra); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); f.toNext(plan); return { f, a, plan }; };
+  const installed = v => [{ id: 'openssl', name: 'openssl', installed: v }];
+  let { f, a, plan } = start(); a.updates = []; a.installed = installed('2');
+  assert.equal(a.poll(), null); assert.equal(f.row(plan).state, 'noop'); assert.match(JSON.parse(f.row(plan).report).message, /started nothing/);
+  for (const change of [{ updates: [offer('openssl', '3')] }, { updates: [], installed: installed('9') }, { updates: [], installed: [] }]) {
+    ({ f, a, plan } = start()); Object.assign(a, change);
+    assert.equal(a.poll(), null, JSON.stringify(change));
+    assert.deepEqual([f.row(plan).state, JSON.parse(f.row(plan).report).code], ['action', 'CANDIDATE_CHANGED']);
+    assert.equal(f.attempts(plan).length, 1);
+  }
+});
+
+test('R-13: exceptions only narrow a waiting job', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl'), offer('curl'), offer('vim')]; a.poll();
+  const except = (pkg, remove) => f.api('/exceptions', { channel: 'linux', package: pkg, group: 'QA', reason: 'test', expires: f.now + 60 * minute, remove });
+  except('curl');
+  const plan = f.order('linux', ['one'], { packages: '' }); f.due();
+  assert.deepEqual(a.busy().excluded, ['curl']);
+  except('curl', true); except('vim');
+  f.toNext(plan);
+  const next = a.take();
+  assert.deepEqual(next.excluded, ['curl', 'vim']); assert.deepEqual(next.packages, [], 'still the same order');
+  a.report(next, SAFE); f.toNext(plan);
+  const named = setup(t), b = named.agent('one'); b.poll(); const one = named.order('linux', ['one']); named.due(); b.busy();
+  named.api('/exceptions', { channel: 'linux', package: 'openssl', group: 'QA', reason: 'test', expires: named.now + 60 * minute });
+  named.toNext(one); assert.equal(b.poll(), null); assert.equal(named.row(one).state, 'action');
+});
+
+test('R-02: a retry needs an inventory from after the busy result, and a failed one is not repeated at every contact', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one']); f.due(); a.busy();
+  f.advance(sec); assert.equal(a.raw().inventoryDue, false, 'not before the retry is due');
+  f.toNext(plan); assert.equal(f.view(plan).wait.reason, 'inventory', 'the one from before the busy result does not count');
+  assert.equal(a.raw().inventoryDue, true);
+  a.failScan = true; assert.equal(a.poll(), null); assert.equal(f.view(plan).wait.reason, 'inventory');
+  let scans = 0;
+  for (let i = 0; i < 6; i++) { f.advance(45 * sec); if (a.raw().inventoryDue) scans++; }
+  assert.equal(scans, 0);
+  f.advance(45 * sec); a.failScan = false; assert.ok(a.poll(), 'again after five minutes');
+});
+
+test('S-04 S-07 S-08: only the complete, consistent statement of a claimed attempt is retried', t => {
+  const cases = {
+    'no disposition': [{ ...SAFE, retryDisposition: undefined }, 'action'], 'other disposition': [{ ...SAFE, retryDisposition: 'safe_pre_mutation_busy' }, 'action'],
+    'array': [{ ...SAFE, retryDisposition: ['SAFE_PRE_MUTATION_BUSY'] }, 'action'], 'mutation not stated': [{ ...SAFE, mutationStarted: undefined }, 'action'],
+    'mutation stated': [{ ...SAFE, mutationStarted: true }, 'unknown'], 'mutation as text': [{ ...SAFE, mutationStarted: 'false' }, 'unknown'],
+    'partial result': [{ ...SAFE, installed: 'openssl 1 → 2' }, 'unknown'], 'output': [{ ...SAFE, packageOutput: 'Setting up' }, 'unknown'], 'restart': [{ ...SAFE, reboot: true }, 'unknown'],
+    'partial result without the claim': [{ ...SAFE, code: undefined, message: 'One of two', installed: 'openssl 1 → 2', retryDisposition: undefined, mutationStarted: undefined }, 'action'],
+    'failed': [{ ...SAFE, state: 'failed' }, 'failed'], 'unknown': [{ ...SAFE, state: 'unknown' }, 'unknown'],
+    ...Object.fromEntries(['GUARD_REPLAY_OR_RATE_LIMIT', 'GUARD_POLICY_INVALID', 'INTEGRITY_CHECK_FAILED', 'APPROVAL_REQUIRED', 'START_WINDOW_EXPIRED', 'PATCH_NOT_ALLOWED',
+      'PACKAGE_STATE_UNREADABLE', 'RESTART_PENDING', 'CLAIM_ABANDONED', 'INTERRUPTED_BEFORE_MUTATION', 'NOT_A_CODE'].map(code => [code, [{ ...SAFE, code }, 'action']]))
+  };
+  for (const [name, [result, state]] of Object.entries(cases)) {
+    const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due();
+    a.report(a.take(), result);
+    const row = f.row(plan);
+    assert.deepEqual([row.state, row.first_busy_at], [state, null], name);
+    if (name.startsWith('partial result')) assert.equal(JSON.parse(row.report).installed, 'openssl 1 → 2');
+    f.advance(10 * minute); assert.equal(a.poll(), null, name); assert.equal(f.attempts(plan).length, 1, name);
+    if (state === 'unknown') assert.equal(active(f)[0].n, 1, 'the host stays blocked');
+  }
+});
+
+test('S-05 S-10: rights, hold, maintenance hours and removal are asked again at every offer and claim', t => {
+  const rights = { account: 'root', patch: true, bulk: true, reboot: true };
+  const start = () => { const f = setup(t), a = f.agent('one'); a.permissions = rights; a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); f.toNext(plan); return { f, a, plan }; };
+  let { f, a, plan } = start(); a.permissions = { ...rights, patch: false, bulk: false };
+  assert.equal(a.poll(), null); assert.deepEqual([f.row(plan).state, JSON.parse(f.row(plan).report).code], ['action', 'PATCH_NOT_ALLOWED']);
+  ({ f, a, plan } = start()); const job = a.poll();
+  f.schedule.ops.save({ ...f.schedule.ops.settings(), windows: [{ key: 'group', value: 'QA', start: '00:00', end: '00:01', days: [0] }] });
+  assert.equal(a.claim(job), false); assert.equal(f.row(plan).state, 'waiting'); assert.equal(a.poll(), null); assert.equal(f.view(plan).wait.reason, 'window');
+  ({ f, a, plan } = start()); const held = a.poll(); a.hold = { code: 'OUTCOME_UNKNOWN', since: 1 }; a.raw();
+  assert.equal(a.claim(held), false); f.advance(2 * minute); assert.equal(a.poll(), null); assert.equal(f.view(plan).wait.reason, 'hold');
+  ({ f, a, plan } = start()); const gone = a.poll();
+  f.api('/host-removal', { host: 'one', confirmed: true });
+  assert.equal(a.claim(gone), false); assert.equal(f.row(plan).state, 'cancelled');
+});
+
+test('S-09: a revoked token claims nothing, and its running attempt becomes unknown', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); f.toNext(plan);
+  const job = a.take(); f.api('/runner', { host: 'one', channel: 'linux', revoke: true });
+  assert.equal(refused(() => a.claim(job)), 401); assert.equal(refused(() => a.report(job, DONE)), 401);
+  assert.equal(f.row(plan).state, 'unknown'); assert.deepEqual([f.attempts(plan)[1].status, f.attempts(plan)[1].outcome], ['finished', 'unknown']);
+});
+
+test('S-11: no reservation, hash or token in anything that a page or export can read', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due();
+  const job = a.take(); a.report(job, { ...SAFE, message: '<img src=x onerror=1> https://user:pw@host/ \u001b[31m' }); f.toNext(plan); const next = a.poll();
+  const pages = JSON.stringify([f.get(''), f.view(plan), f.get('/agents'), f.get('/host-activity', { host: 'one' }), f.get('/host-summary', { host: 'one' }), f.get('/rollout'), f.schedule.ops.health()]);
+  for (const secret of [job.reservation, next.reservation, a.token, 'onerror', 'user:pw']) assert.ok(!pages.includes(secret), secret);
+  assert.ok(!/reservation|token_hash|report_hash/.test(pages));
+  const stored = JSON.stringify(f.db.prepare('SELECT hex(reservation) AS r FROM schedule_attempt').all());
+  assert.ok(!stored.toLowerCase().includes(job.reservation), 'only a hash is stored');
+});
+
+test('F-02 F-03: silence after a claim never starts another attempt', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); const job = a.take();
+  f.restart();
+  for (let i = 0; i < 13; i++) { f.advance(59 * minute); assert.equal(a.poll(), null); }
+  assert.equal(f.row(plan).state, 'unknown'); assert.equal(f.attempts(plan).length, 1);
+  assert.deepEqual(a.report(job, SAFE), { ok: true, late: true }, 'a late safe result is evidence, not a release');
+  assert.equal(f.row(plan).state, 'unknown'); assert.equal(a.poll(), null);
+  f.advance(minute); f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll();
+  f.api('/release', { id: f.run(plan), host: 'one', state: 'unknown', confirmed: true, attestation: { noActiveMutation: true, packageStateChecked: true, note: 'Checked on the host.' } });
+  assert.equal(f.row(plan).state, 'action'); f.advance(10 * minute); assert.equal(a.poll(), null, 'a released job is not retried');
+  assert.deepEqual(a.report(job, DONE), { ok: true, stale: true });
+});
+
+test('F-02: an abandoned claim and a damaged journal end the job', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); let plan = f.order('linux', ['one']); f.due();
+  const lost = a.poll();
+  assert.deepEqual(a.report(lost, { state: 'action', code: 'CLAIM_ABANDONED', message: 'x' }), { ok: true, stale: true }, 'the claim never arrived');
+  assert.equal(f.row(plan).state, 'waiting');
+  f.advance(2 * minute); assert.equal(a.claim(a.poll()), true);
+  a.raw({ agentRecovery: { journalInvalid: true } });
+  assert.deepEqual([f.row(plan).state, f.attempts(plan)[0].outcome], ['unknown', 'unknown']);
+});
+
+test('W-08: a restart is one attempt and is never repeated', t => {
+  const f = setup(t, { os: 'Windows' }), wu = f.agent('one', 'windows-update'), winget = f.agent('one', 'winget');
+  winget.updates = [offer('App.One')]; wu.poll(); winget.poll();
+  const reboot = f.order('reboot', ['one']); f.order('winget', ['one'], { packages: 'App.One' }); f.due();
+  const job = wu.take(); assert.equal(winget.poll(), null, 'no package job while the restart is open');
+  assert.equal(f.view(reboot).attempts.max, 1);
+  wu.report(job, SAFE);
+  assert.deepEqual([f.row(reboot).state, JSON.parse(f.row(reboot).report).code], ['action', 'PACKAGE_MANAGER_BUSY']);
+  f.advance(10 * minute); assert.equal(wu.poll(), null);
+});
+
+test('C-01: agents of 3.3.0 get what they always got, and busy ends the job', t => {
+  const f = setup(t, { hosts: ['one', 'two'], managed: { two: 'Windows' } }), linux = f.agent('one', 'linux', { capable: false }), windows = f.agent('two', 'windows-update', { capable: false });
+  windows.updates = [offer('KB5000001')]; linux.poll(); windows.poll();
+  for (const [a, action, packages] of [[linux, 'linux', 'openssl'], [windows, 'windows-update', 'KB5000001']]) {
+    const plan = f.order(action, [a.host], { packages }); f.due();
+    const reply = a.raw(), job = reply.job;
+    assert.deepEqual(Object.keys(job).sort(), ['action', 'deadline', 'id', 'packages', 'reservation']);
+    assert.equal(job.id, f.run(plan)); assert.ok(!('jobAttemptsV1' in reply));
+    assert.equal(a.claim(job), true); a.report(job, SAFE);
+    assert.deepEqual([f.row(plan, a.host).state, f.attempts(plan, a.host).length], ['action', 0]);
+    assert.equal(f.view(plan, a.host).attempts, undefined);
+  }
+  assert.deepEqual(f.get('/agents').runners.map(r => r.busyRetry), [false, false]);
+});
+
+test('C-01: a job that an agent of 3.3.0 has claimed ends as before when the agent is upgraded meanwhile', t => {
+  const f = setup(t), a = f.agent('one', 'linux', { capable: false }); a.poll(); const plan = f.order('linux', ['one']), next = f.order('linux', ['one']); f.due();
+  const job = a.take(); a.capable = true; assert.equal(a.poll(), null);
+  a.report(job, SAFE); assert.deepEqual([f.row(plan).state, f.row(plan).retry_protocol], ['action', 0]);
+  f.advance(66 * sec); assert.equal(a.poll().attempt, 1); assert.equal(f.row(next).retry_protocol, 1);
+});
+
+test('C-04: a job with attempts never falls back to the run ID', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due();
+  const job = a.take(); a.capable = false; a.raw();
+  a.report(job, SAFE); assert.equal(f.row(plan).state, 'waiting', 'the protocol of a claimed attempt is fixed');
+  f.toNext(plan); assert.equal(a.poll(), null); assert.equal(f.view(plan).wait.reason, 'agent');
+  a.capable = true; const next = a.take(); assert.ok(next.attempt === 2 && next.id !== f.run(plan));
+});
+
+test('policy: retries can be lowered or switched off, never raised, and that applies at once', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const set = busyRetries => f.schedule.ops.save({ ...f.schedule.ops.settings(), busyRetries });
+  for (const bad of [6, -1, 1.5, '5', null]) if (bad !== null) assert.throws(() => set(bad), /Check the policy/);
+  const plan = f.order('linux', ['one']); f.due(); a.busy(); assert.equal(f.row(plan).state, 'waiting');
+  const { busyRetries, ...older } = f.schedule.ops.settings();
+  set(0); assert.equal(a.poll(), null);
+  assert.equal(f.row(plan).state, 'action', 'switched off: what waits ends');
+  f.schedule.ops.save({ ...older, revision: f.schedule.ops.settings().revision });
+  assert.equal(f.schedule.ops.settings().busyRetries, 0, 'a page that does not know the setting does not change it');
+  f.advance(66 * sec); const off = f.order('linux', ['one']); f.due(); a.busy();
+  assert.deepEqual([f.row(off).state, JSON.parse(f.row(off).report).code], ['action', 'PACKAGE_MANAGER_BUSY']);
+  f.db.prepare('UPDATE ops_config SET settings=json_set(settings,\'$.busyRetries\',99)').run();
+  f.advance(66 * sec); const forged = f.order('linux', ['one']); f.due();
+  for (let i = 0; i < 9 && f.row(forged).state === 'waiting'; i++) { f.toNext(forged); a.busy(); }
+  assert.equal(f.row(forged).attempt_count, 6);
+});
+
+test('U-01 U-02 U-03: a waiting job is no issue, and every end has its own state', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy();
+  const run = f.get('').runs[0];
+  assert.deepEqual([run.waiting, run.retrying, run.issues, run.running], [1, 1, 0, 0]);
+  const rows = state => f.get('/result', { id: f.run(plan), state }).total;
+  assert.deepEqual([rows('waiting'), rows('issues'), rows('running')], [1, 0, 0]);
+  assert.equal(f.schedule.ops.health()[0].job, 'None', 'no alert while it waits');
+  assert.equal(f.get('/host-summary', { host: 'one' }).installation, undefined);
+  assert.equal(f.api('/clear-completed', {}).removed, 0);
+  while (f.row(plan).state === 'waiting') { f.toNext(plan); a.busy(); }
+  assert.deepEqual([rows('waiting'), rows('issues')], [0, 1]);
+  assert.match(f.view(plan).report.message, /Check the package manager on the host\. Create a new job after it is idle\./);
+  assert.equal(f.events('retries ended').length, 1); assert.equal(f.events('job waits').length, 5); assert.equal(f.events('job attempt').length, 6);
+});
+
+test('a host takes no more than a hundred waiting jobs, and nothing is stored half', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }); f.agent('one'); f.agent('two');
+  for (let i = 0; i < 100; i++) f.order('linux', ['one'], { packages: 'p' + i });
+  f.due();
+  const plans = () => f.db.prepare('SELECT count(*) AS n FROM schedule_plan').get().n, before = plans();
+  assert.equal(refused(() => f.order('linux', ['two', 'one'])), 409); assert.equal(plans(), before);
+  f.order('linux', ['two']); f.order('trivy', ['one'], { packages: '' });
+});
+
+test('D-01 D-02: a database of 3.4.0 keeps its history and its blocks, and old busy results stay closed', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pph-queue-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'patchplan-home.sqlite'), old = openDatabase(file, { steps: [], target: 1 });
+  const states = { waiting: null, running: null, unknown: 5, action: 5, installed: 5 }, now = Date.parse('2026-12-01T10:00:00Z');
+  old.prepare('INSERT INTO rollout_workspace VALUES(1,1,?)').run(JSON.stringify({ hosts: Object.keys(states).map(id => ({ id, name: id, os: 'Linux', group: 'QA' })) }));
+  old.exec("INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel) VALUES('p','p','linux','[]','[]','2026-12-01T10:00','once',60,9)");
+  old.prepare("INSERT INTO schedule_run(id,plan_id,due,deadline,action,packages,parallel) VALUES('r','p',?,?,'linux','[]',9)").run(now, now + 60 * minute);
+  for (const [host, finished] of Object.entries(states)) old.prepare("INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished,report) VALUES('r',?,?,'linux',?,?,?,?)")
+    .run(host, host, host, host === 'waiting' ? null : now, finished, host === 'action' ? '{"code":"PACKAGE_MANAGER_BUSY","message":"busy"}' : null);
+  old.close();
+  t.mock.method(console, 'log', () => {});
+  let db = openDatabase(file); db.close(); db = openDatabase(file); // the second start changes nothing
+  t.after(() => db.close());
+  scheduler(db, () => now + 1).tick();
+  const rows = db.prepare('SELECT state,retry_protocol,attempt_count,active_attempt_id FROM schedule_result ORDER BY rowid').all();
+  assert.deepEqual(rows.map(r => r.state), Object.keys(states));
+  assert.ok(rows.every(r => r.retry_protocol === 0 && r.attempt_count === 0 && r.active_attempt_id === null));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM schedule_attempt').get().n, 0);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok'); assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
+});
+
+test('D-03: a restored backup starts nothing, and results of its attempts release nothing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pph-queue-')); t.after(() => rmSync(dir, { recursive: true, force: true })); mkdirSync(join(dir, 'backups'));
+  const live = openDatabase(join(dir, 'patchplan-home.sqlite')), f = setup(null, { db: live, hosts: ['retry', 'offered', 'running'] });
+  const agents = f.hosts.map(h => f.agent(h.id)); agents.forEach(a => a.poll());
+  const plan = f.order('linux', f.hosts.map(h => h.id)); f.due();
+  agents[0].busy(); const offered = agents[1].poll(), running = agents[2].take();
+  const name = 'patchplan-1700000000000-12345678-1234-1234-1234-123456789012.sqlite'; await backup(live, join(dir, 'backups', name));
+  const restored = new DatabaseSync(await restore(dir, name, { tokens: 'keep' })); live.close();
+  t.after(() => restored.close());
+  const g = setup(null, { db: restored, hosts: ['retry', 'offered', 'running'] }); g.now = f.now + minute;
+  assert.deepEqual(f.hosts.map(h => g.row(plan, h.id).state), ['cancelled', 'cancelled', 'unknown']);
+  assert.equal(restored.prepare("SELECT count(*) AS n FROM schedule_attempt WHERE status<>'finished'").get().n, 0);
+  const call = (path, body, a) => g.call(path, body, a.token);
+  assert.equal(call('poll', { claim: { id: offered.id, reservation: offered.reservation } }, agents[1]).accepted, false);
+  assert.deepEqual(call('report', { id: running.id, reservation: running.reservation, ...SAFE }, agents[2]), { ok: true, late: true });
+  assert.equal(g.row(plan, 'running').state, 'unknown');
+});
+
+test('simulation: eight hosts, both generations, random busy periods, lost answers and restarts', t => {
+  // A small deterministic generator, so that a failure can be repeated.
+  let seed = 341; const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647, chance = p => random() < p;
+  const hosts = Array.from({ length: 8 }, (_, i) => 'h' + i), managed = Object.fromEntries(hosts.slice(4).map(h => [h, 'Windows']));
+  const f = setup(t, { hosts, managed, jitter: random }), agents = [], packages = Array.from({ length: 10 }, (_, i) => i);
+  for (const h of hosts) for (const channel of managed[h] ? ['windows-update', 'winget'] : ['linux']) {
+    const a = f.agent(h, channel, { capable: chance(0.7) });
+    a.updates = packages.map(i => offer(channel === 'windows-update' ? 'KB500000' + i : 'pkg.' + i)); a.poll(); agents.push(a);
+  }
+  const guard = { ids: new Set(), slots: new Set() }, started = new Map(), busyUntil = new Map(), working = new Map();
+  const plans = [];
+  for (const i of packages) for (const action of ['linux', 'windows-update', 'winget'])
+    plans.push(f.order(action, hosts.filter(h => (managed[h] === 'Windows') === (action !== 'linux')), { packages: action === 'windows-update' ? 'KB500000' + i : 'pkg.' + i, window: 240 }));
+  f.due();
+  for (let step = 0; step < 1200; step++) {
+    f.advance(15 * sec);
+    if (chance(0.01)) f.restart();
+    for (const h of hosts) if (!(busyUntil.get(h) > f.now) && chance(0.01)) busyUntil.set(h, f.now + random() * 12 * minute);
+    for (const a of agents) {
+      const current = working.get(a);
+      if (current) { // running or a result whose answer was lost
+        if (current.until > f.now) continue;
+        a.report(current.job, current.result); if (chance(0.2)) a.report(current.job, current.result);
+        if (chance(0.8)) working.delete(a);
+        continue;
+      }
+      if (chance(0.6)) continue;
+      const job = a.poll(); if (!job) continue;
+      if (chance(0.1)) continue; // never claimed
+      if (!a.claim(job)) continue;
+      assert.ok(f.now < job.deadline);
+      const slot = a.host + a.channel + Math.floor(f.now / minute), key = a.host + a.channel + job.packages[0];
+      if (busyUntil.get(a.host) > f.now) { working.set(a, { job, until: f.now, result: SAFE }); continue; }
+      assert.ok(![...working].some(([other, w]) => other !== a && other.host === a.host && w.until > f.now), 'no second change on ' + a.host);
+      assert.ok(!guard.ids.has(a.host + job.id), 'Guard never sees an ID twice'); guard.ids.add(a.host + job.id);
+      assert.ok(!guard.slots.has(slot), 'one admission in a minute'); guard.slots.add(slot);
+      started.set(key, (started.get(key) ?? 0) + 1);
+      working.set(a, { job, until: f.now + random() * 3 * minute, result: DONE });
+    }
+    for (const r of active(f)) assert.equal(r.n, 1);
+  }
+  const rows = f.db.prepare('SELECT * FROM schedule_result').all();
+  assert.ok([...started.values()].every(n => n === 1), 'nothing was installed twice');
+  assert.equal(rows.length, 120); assert.ok(rows.every(r => !['waiting', 'running', 'unknown'].includes(r.state)), 'every order has an end');
+  assert.equal(rows.filter(r => r.state === 'installed').length, started.size);
+  assert.ok(rows.some(r => r.attempt_count > 1 && r.state === 'installed') && rows.every(r => r.attempt_count <= 6));
+  assert.ok(rows.filter(r => r.state === 'action').every(r => /PACKAGE_MANAGER_BUSY/.test(r.report)));
+});
