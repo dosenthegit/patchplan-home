@@ -457,7 +457,7 @@ function agentRow(host) {
     const labels={current:'Component matches target',available:'Component update available',required:'Component update required',newer:'Newer component than target',unknown:'Version unknown'};
     const updateStatus=runner && runner.agent_version ? (labels[runner.versionStatus]||'Version unknown')+
       (runner.versionStatus==='available'?' ('+runner.target+')':'')+' · Guard '+(runner.guard_version?runner.guard_version+' · '+labels[runner.guardStatus]:'unreported')+
-      ' · API '+(runner.agent_api||'unreported')+(runner.update_available?' · Upgrade locally':'') : '';
+      ' · API '+(runner.agent_api||'unreported')+(runner.busyRetry?' · Waits while the package manager is busy':' · No automatic retry while the package manager is busy')+(runner.update_available?' · Upgrade locally':'') : '';
     return '<div class="agent-channel"><b>'+esc(channelName[channel])+'</b>'+
       '<div class="agent-channel-status">'+tag(status.status)+'<div class="agent-channel-details">'+
       (runner?.uninstalled_at ? '<small>Removal reported '+fmt(runner.uninstalled_at)+'</small>' : runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+

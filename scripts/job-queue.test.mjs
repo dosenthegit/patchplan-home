@@ -3,13 +3,14 @@
 // scheduler with a clock of its own, and agents that speak the protocol. No package manager runs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { openDatabase, prepareDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
+import { jobAttempts, jobWait, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
 const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -542,6 +543,27 @@ test('U-01 U-02 U-03: a waiting job is no issue, and every end has its own state
   assert.deepEqual([rows('waiting'), rows('issues')], [0, 1]);
   assert.match(f.view(plan).report.message, /Check the package manager on the host\. Create a new job after it is idle\./);
   assert.equal(f.events('retries ended').length, 1); assert.equal(f.events('job waits').length, 5); assert.equal(f.events('job attempt').length, 6);
+});
+
+test('U-01 U-02: the page names the reason and the attempts, and calls nothing an installation that is none', t => {
+  const time = at => new Date(at).toISOString().slice(11, 16);
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']), later = f.order('linux', ['one'], { packages: 'curl' }); f.due();
+  const deadline = f.get('/result', { id: f.run(plan) }).deadline;
+  assert.equal(jobWait(f.view(plan), time).label, 'Waiting for agent'); assert.equal(jobAttempts(f.view(plan), deadline, time), null);
+  a.poll(); assert.equal(jobWait(f.view(plan), time).label, 'Waiting for agent', 'a reservation is no installation');
+  f.advance(2 * minute); a.busy();
+  assert.equal(jobWait(f.view(plan), time).label, 'Waiting for package manager');
+  assert.equal(jobAttempts(f.view(plan), deadline, time).summary, 'Attempt 1/6 · next eligible 10:04 · retries end 10:33 · start window ends 11:01');
+  assert.match(jobWait(f.view(later), time).text, /Next on this host: linux openssl\. Position 2 on this host\./);
+  f.toNext(plan); const job = a.take(); assert.equal(jobWait(f.view(plan), time), null);
+  assert.equal(jobWait(f.view(later), time).label, 'Queued'); a.report(job, DONE);
+  const done = jobAttempts(f.view(plan), deadline, time);
+  assert.equal(done.summary, 'Attempt 2/6'); assert.deepEqual(done.lines.map(l => l.split(' · ').slice(2).join(' · ')), ['Package manager busy · nothing was started', 'Installed']);
+  assert.equal(jobWait({ state: 'waiting', wait: { reason: 'constructor' } }, time).label, 'Waiting', 'an unknown reason is said to be unknown');
+  // Every reason that the server can give has a text.
+  const source = readFileSync(new URL('../schedule.mjs', import.meta.url), 'utf8');
+  const given = new Set([...source.slice(source.indexOf('function held('), source.indexOf('// --- Attempts')).matchAll(/(?:return|\?|:) '([a-z]+)'/g)].map(m => m[1]));
+  assert.ok(given.size >= 14); for (const reason of given) assert.ok(waitReasons.includes(reason), reason);
 });
 
 test('a host takes no more than a hundred waiting jobs, and nothing is stored half', t => {

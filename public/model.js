@@ -172,10 +172,50 @@ export function example() {
 }
 
 export const jobStates = {
-  scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Started','blue'], installed:['Installed','green'], verified:['Verified','green'],
+  scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Running','blue'], installed:['Installed','green'], verified:['Verified','green'],
   failed:['Failed','red'], action:['Action required','amber'], unknown:['Verification required','amber'],
   missed:['Start window missed','amber'], cancelled:['Cancelled','neutral'], noop:['No changes needed','neutral']
 };
 export function jobStatus(state) {
   return Object.hasOwn(jobStates,state) ? jobStates[state] : [state==='None'?'No job':state||'—','neutral'];
+}
+// Why a job waits, in the words of the server's own dispatch rules. A reason that this page does not know is
+// shown as such, never as an installation that runs.
+const waitTexts = {
+  busy:['Waiting for package manager','Another package operation was active on the host. Nothing was started. The job is tried again by itself.'],
+  offered:['Waiting for agent','The job is offered to the agent. It starts when the agent confirms it.'],
+  ready:['Waiting for agent','The job starts when the agent makes contact and its local policy allows it.'],
+  contact:['Waiting for agent','The agent has not made contact in the last five minutes. Later jobs of another channel can pass this one.'],
+  agent:['Waiting for agent','The agent no longer reports that it can retry a job safely. Upgrade it on the host.'],
+  hold:['Waiting for agent','The agent reports a local hold. A local administrator releases it on the host.'],
+  blocked:['Queued','Another job of this host is offered, running or needs verification.'],
+  queue:['Queued','Jobs of a host run one at a time, the oldest first.'],
+  pause:['Queued','The local Guard admits one job per minute and channel.'],
+  parallel:['Queued','The concurrency limit of this run is reached.'],
+  delay:['Queued','The previous host of this run has to start first, then the delay between hosts passes.'],
+  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet.'],
+  window:['Waiting for maintenance window','No maintenance window is open for this host.'],
+  inventory:['Waiting for inventory','A complete and current inventory of the host is needed first.'],
+  permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Action required at the next contact.']
+};
+export const waitReasons = Object.keys(waitTexts);
+/** {label, text} for a waiting result, or null. "time" formats an instant. Texts are plain; the page escapes them. */
+export function jobWait(row, time) {
+  if (row.state !== 'waiting' || !row.wait) return null;
+  const {reason, position, behind, until} = row.wait;
+  const [label,text] = Object.hasOwn(waitTexts,reason) ? waitTexts[reason] : ['Waiting','The reason is not known to this page.'];
+  return {label, text:[text, behind ? 'Next on this host: '+behind+'.' : '', position ? 'Position '+position+' on this host.' : '',
+    until ? 'Not before '+time(until)+'.' : ''].filter(Boolean).join(' ')};
+}
+const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};
+/** One line about the attempts of a result, and one for each of them. */
+export function jobAttempts(row, deadline, time) {
+  const a = row.attempts;
+  if (!a || !a.count) return null;
+  const waiting = row.state === 'waiting';
+  return {summary:['Attempt '+a.count+'/'+a.max, waiting && a.next ? 'next eligible '+time(a.next) : '',
+      waiting && a.retryEnds && a.retryEnds < deadline ? 'retries end '+time(a.retryEnds) : '', waiting ? 'start window ends '+time(deadline) : ''].filter(Boolean).join(' · '),
+    lines:a.history.map(h=>['#'+h.n, time(h.claimed)+(h.finished ? ' – '+time(h.finished) : ''),
+      !h.finished ? 'Running' : Object.hasOwn(attemptOutcomes,h.outcome) ? attemptOutcomes[h.outcome] : jobStatus(h.outcome)[0]+(h.message ? ' · '+h.message : ''),
+      h.late ? 'a later result was kept as evidence only' : ''].filter(Boolean).join(' · '))};
 }

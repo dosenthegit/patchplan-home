@@ -451,3 +451,4 @@ body[data-page="signing"] #signing[hidden] { display:none }
 .agent-operation h3 { margin:0 0 .4rem; display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
 .agent-operation pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 #warnings:not(:empty){margin-bottom:.75rem}
+.job-attempts{margin:.4rem 0 0;padding-left:1.1rem}

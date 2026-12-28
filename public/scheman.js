@@ -1,16 +1,17 @@
 import {refreshed} from './workspace.js?v=3.4.0';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { isDemoMode, jobStates as states } from './model.js?v=3.4.0';
+import { isDemoMode, jobAttempts, jobStates as states, jobWait } from './model.js?v=3.4.0';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const actions = {linux:'Linux · package updates','windows-update':'Windows Update',winget:'WinGet',reboot:'Restart',trivy:'Trivy vulnerability scan'};
 const recurrence = {once:'One time',daily:'Daily',weekly:'Weekly'};
 const planStates = {
-  paused:['Pilot rollout paused','amber'], pilot:['Awaiting pilot verification','amber'], active:['Active','green'], waiting:['Waiting for an agent','amber'], running:['Running','blue'],
+  paused:['Pilot rollout paused','amber'], pilot:['Awaiting pilot verification','amber'], active:['Active','green'], waiting:['Waiting','amber'], running:['Running','blue'],
   issues:['Completed with issues','amber'], finished:['Completed','neutral'], cancelled:['Cancelled','neutral']
 };
+const runStates = {...planStates, retrying:['Waiting for package manager','amber']};
 const channel = h => h.os === 'Linux' ? ['linux'] : ['windows-update','winget'];
 const dialog = $('#schedule-dialog');
 let hostsById, registeredChannels, info, submit, focused, currentRun = '', resultPage = 0, messageTimer;
@@ -158,10 +159,10 @@ function render() {
       '</td><td><div class="actions">'+controls+'</div></td></tr>';
   }).join('');
   const runs = selection.runs.map(r=>{
-    const state = r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
+    const state = r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.retrying?'retrying':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
     return '<tr><td><b>'+e(r.name)+'</b><small>'+e(actions[r.action])+(r.pilotCount?' · Pilot verification required':'')+(r.hostDelayMinutes?' · '+r.hostDelayMinutes+' min between host starts':'')+'</small></td><td>'+time(r.due)+'</td><td>'+time(r.deadline)+
     '</td><td>'+r.done+' / '+r.total+'</td><td>'+r.waiting+'</td><td>'+r.running+'</td><td>'+r.issues+
-    '</td><td>'+tag(...planStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';
+    '</td><td>'+tag(...runStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';
   }).join('');
   out.innerHTML = panel('Schedules','Start times use '+timeZone+'. Fixed lists are saved at creation. Dynamic groups resolve at each run.',
     plans?table(['Job','Package / KB','Hosts','Recurrence','Next start','Start window / limit','Status',''],plans):empty(selection.filtered?'No schedules match the filters.':'Create a schedule for patching or restarting hosts.'),false)+
@@ -176,13 +177,16 @@ async function results(run, requestedPage, background = false) {
   const sequence=++resultRequest;
   const params=new URLSearchParams({id:run,page:requestedPage,state:resultGroup,q:resultSearch});
   if(scopedHost)params.set("host",scopedHost);
-  const {rows,total,name,page} = await api('/result?'+params);
+  const {rows,total,name,page,deadline} = await api('/result?'+params);
   if (sequence!==resultRequest || background && !canRefreshInBackground()) return;
   resultPage=page;
   const filters='<form id="result-filter" class="filter-bar schedule-filters"><input type="search" name="query" maxlength="200" aria-label="Search host results" placeholder="Search hostname" value="'+e(resultSearch)+'">'+
     '<select name="state" aria-label="Result status">'+options(resultFilters,resultGroup)+'</select><button class="button" type="submit">Apply filters</button></form>';
   const lines = rows.map(r=>{
     const [label,tone] = states[r.state] || [r.state,'neutral'];
+    const wait = jobWait(r,time), attempts = jobAttempts(r,deadline,time);
+    const waiting = (wait?'<p class="inventory-notes">'+e(wait.text)+'</p>':'')+
+      (attempts?'<p class="inventory-notes">'+e(attempts.summary)+'</p><details><summary>View attempts</summary><ul class="job-attempts">'+attempts.lines.map(line=>'<li>'+e(line)+'</li>').join('')+'</ul></details>':'');
     const verification = ['unknown','running'].includes(r.state) ? '<p class="inventory-notes">'+e(r.verification==='fresh'?
       'Fresh complete inventory received · '+time(r.inventory_received)+' · '+r.inventory_total+' updates reported. Review this evidence before releasing the host.':
       r.verification==='failed'?'The latest inventory scan failed · '+time(r.inventory_scan_error_at)+' · '+(r.inventory_scan_error || 'No scan details reported')+'. Queue another inventory scan.':
@@ -196,8 +200,8 @@ async function results(run, requestedPage, background = false) {
       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
         '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
-          '<p>No package manager output was reported for this run.</p>'):'')+'</details>' : '—')+verification;
-    return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
+          '<p>No package manager output was reported for this run.</p>'):'')+'</details>' : wait || attempts ? '' : '—')+waiting+verification;
+    return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(wait?.label ?? label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
       '</td><td>'+time(r.started)+'</td><td>'+time(r.finished)+'</td><td class="schedule-results">'+detail+
       (r.blocking_id?'<div class="schedule-action"><small>Blocked by '+e(r.blocking_name)+' · '+e(states[r.blocking_state][0])+'</small>'+
       button('View blocking run','run',r.blocking_id)+'</div>':'')+

@@ -117,6 +117,8 @@ function policy(){
   const save=form.querySelector('button.primary');
   form.append(save);
   form.insertAdjacentHTML('afterbegin','<section data-section="agents"><h2>Agent settings</h2>'+field('Inventory interval (hours)','interval',s.interval,'number','min="1" max="12" required')+
+    field('Automatic retries while the package manager of a host is busy (0 disables)','busyRetries',s.busyRetries,'number','min="0" max="5" required')+
+    '<p>Only when the agent (3.4.1 or later) reports that nothing was started. At most 30 minutes, never after the start window, and never for restarts.</p>'+
     '<p>Failed or partial update scans retry after one hour. Deploy verified agent releases through your external management system.</p>'+(s.locked?'<p>Contact threshold · '+esc(data.serverLock.contactThreshold)+' hours</p>':'<a class="button" href="/?threshold=1#agents">Change contact threshold</a>')+'</section>');
   const smtp=data.smtpInfo;
   const section=form.querySelector('[data-section=notifications]');
@@ -159,7 +161,7 @@ $('policy').onsubmit=e=>{
   e.preventDefault();
   if(data.policy.locked)return;
   const f=new FormData(e.target),s={revision:data.policy.revision,alerts:f.get('alerts')};
-  for(const k of ['interval','days','securityDays','keep','backupHours'])s[k]=Number(f.get(k));
+  for(const k of ['interval','days','securityDays','keep','backupHours','busyRetries'])s[k]=Number(f.get(k));
   for(const k of ['windows'])s[k]=Array.from($(k).children,line=>{
     const r=Object.fromEntries(Array.from(line.querySelectorAll('[name]'),el=>[el.name,el.value.trim()]));
     if(r.days)r.days=r.days.split(',').map(Number);
