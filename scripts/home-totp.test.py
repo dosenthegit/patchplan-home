@@ -304,6 +304,7 @@ def main():
         case('is not for the key alone', alias(lambda w, p: (link(w, p), w.workspace['volumes'].insert(0, bind(p)))))
         case('not an ordinary file of its own', alias(link))
         case('is not for the key alone', alias(lambda w, p: (w.workspace['volumes'][-1].update(source=str(p)), w.state['config'].update(secrets={'pw': {'file': str(p)}}), w.workspace.update(secrets=[{'source': 'pw'}]))))
+        case('is not for the key alone', alias(lambda w, p: (w.workspace['volumes'][-1].update(source=str(p)), w.state['config'].update(secrets={'defined only': {'file': str(p)}}))))
         case('is not for the key alone', alias(lambda w, p: (w.workspace['volumes'][-1].update(source=str(p)), w.state['config']['services'].update(smtp={'volumes': [bind(p)]}))))
         case('is not for the key alone', alias(lambda w, p: (w.workspace['volumes'][-1].update(source=str(p)), w.state['container']['Mounts'].append(dict(Type='bind', Source=str(p), Destination='/x', RW=False)))))
         case('is not for the key alone', workspace(lambda s: s['volumes'].insert(0, bind(Path(s['volumes'][-1]['source']).parent, '/run/secrets'))))
@@ -335,6 +336,14 @@ def main():
         case('not an ordinary file of its own', file(lambda w: put(w.key, 'A' * 5000)))
         case('must belong to user 1000', file(lambda w: put(w.key, mode=0o444)))
         case('must belong to user 1000', file(lambda w: put(w.key, owner=0)))
+        # Also between the last check and the writing: a file that appears stays, and one that changed is not replaced.
+        w = world(); put(w.key)
+        for replace, needle in ((None, 'already exists'), ((0, 0, 0, 0, 0), 'was changed meanwhile')):
+            try:
+                T['publish'](w.key, 1000, 'NEW', replace)
+                raise AssertionError('it was overwritten')
+            except T['Stop'] as e:
+                assert needle in str(e) and w.key.read_text() == good and len(list(w.key.parent.iterdir())) == 1 and not T['SAVED']
         # A dedicated file without a valid key: setup leaves it, rotate replaces it.
         for text in ('', 'A' * 32):
             w = world(); put(w.key, text)
