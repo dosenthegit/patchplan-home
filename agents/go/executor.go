@@ -137,17 +137,25 @@ func executeJob(dir, id string) result {
 	}
 	// The authorization was consumed before the journal said executing. This is the last look at the
 	// local policy and at the integrity of the installed files, by the same Guard.
-	local, code := localGuardStatus(cfg.Profile)
-	if code == "" {
-		code = local.missingRight(*entry.Job)
-	}
-	if code != "" {
+	if code := guardRefusal(cfg, *entry.Job); code != "" {
 		return result{State: "action", Code: code, Message: "Guard check failed before execution."}
 	}
-	if busy, why := pmBusy(); busy {
-		return result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "Another package operation is active: " + why}
+	// The journal says "mutation started" since before this process existed. That is true only for the
+	// package manager, which applyUpdates starts after its own last look.
+	if r := refusal(); r != nil {
+		return *r
 	}
 	return applyUpdates(entry.Job.Packages, entry.Job.Excluded)
+}
+
+// startTransaction takes the last look and starts the package manager. Until here only indexes were read.
+// Once runPackageManager has been called nothing is ever "safely busy", whatever it returns.
+func startTransaction(args []string, extra map[string]string) (string, *exec.ExitError, bool, error, *result) {
+	if r := refusal(); r != nil {
+		return "", nil, false, nil, r
+	}
+	text, exit, started, err := runPackageManager(args, extra)
+	return text, exit, started, err, nil
 }
 
 // runPackageManager runs a package transaction without any kill deadline. Output is bounded;

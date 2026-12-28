@@ -72,6 +72,7 @@ type result struct {
 	Installed string `json:"installed,omitempty"`
 	PackageOutput string `json:"packageOutput,omitempty"`
 	Reboot    bool   `json:"reboot,omitempty"`
+	RetryDisposition string `json:"retryDisposition,omitempty"`
 }
 
 type job struct {
@@ -81,6 +82,8 @@ type job struct {
 	Excluded    []string `json:"excluded"`
 	Deadline    int64    `json:"deadline"`
 	Reservation string   `json:"reservation"`
+	// Set by a server that gives every attempt its own ID (jobAttemptsV1). Fixed for the life of the job.
+	Attempt     int      `json:"attempt,omitempty"`
 }
 
 type journal struct {
@@ -325,6 +328,14 @@ func localGuardStatus(profile string)(guardStatus,string){
  raw,code:=guardCall("status",nil);if code!=""{return guardStatus{},code}
  return parseGuardStatus(raw,profile)
 }
+// guardRefusal asks Guard for the policy, the integrity of the installed files and the right for this job. It
+// consumes nothing. The admission is another call.
+var guardRefusal = func(c config,o job) string {
+ local,code:=localGuardStatus(c.Profile)
+ if code=="" {code=local.missingRight(o)}
+ return code
+}
+var guardAdmit = func(o *job,profile string) string { return guardCode("admit",o,profile) }
 func (s guardStatus) missingRight(j job) string {
  switch {
  case j.Action=="reboot"&&!s.Restart:return "REBOOT_NOT_ALLOWED"
@@ -438,6 +449,9 @@ func (a *agent) work() error {
 	if err!=nil { return err }
 	var reply map[string]json.RawMessage
 	payload:=map[string]any{"agentVersion":version,"trivyEvidence":true,"packageExceptions":true,"inventoryAttemptProtocol":true,"wantInstalledPackages":true,"wantRepoPackages":detectManager()=="apt-get","reserveJob":true}
+	// With the restricted profile a local signature is bound to one job ID that is known beforehand. Such a
+	// host keeps one ID for the job and gets no automatic retry.
+	if a.cfg.Profile!="restricted" { payload["jobAttemptsV1"]=true }
 	// Home releases are chosen and installed exclusively by a local administrator.
 	if state.journalInvalid { payload["agentRecovery"]=map[string]bool{"journalInvalid":true} }
 	payload["localHold"]=state.holdStatus()
@@ -490,7 +504,7 @@ func (a *agent) work() error {
 		return nil
 	}
  if !validOffer(*offered){return errors.New("invalid or unbounded maintenance offer")}
-	if !uuidPattern.MatchString(offered.ID) || offered.Action!="linux" && offered.Action!="reboot" || offered.Deadline<=0 { return errors.New("server returned an invalid job identifier, action or deadline") }
+	if !uuidPattern.MatchString(offered.ID) || offered.Action!="linux" && offered.Action!="reboot" || offered.Deadline<=0 || offered.Attempt<0 || offered.Attempt>6 { return errors.New("server returned an invalid job identifier, action or deadline") }
 	if offered.Reservation=="" { return errors.New("server offered work without the requested reservation") }
 	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(offered.Reservation) { return errors.New("server returned an invalid job reservation") }
 	if err:=saveJournal(journalPath,journal{Schema:journalSchema,ID:offered.ID,Phase:"claiming",Job:offered}); err!=nil { return err }
@@ -511,10 +525,17 @@ func (a *agent) execute(journalPath string,offered *job) error {
 	if err:=writeActive(dir,offered.ID); err!=nil { return err }
 	// Deadline applies only before start (validation failures before mutation are "action").
 	denial:=a.cfg.localDenial(*offered,time.Now().UnixMilli())
-	if denial==""{denial=guardCode("admit",offered,a.cfg.Profile)}
+	var refused *result
+	if denial==""&&offered.Action=="linux" {
+		// Local policy and integrity first. Then a busy package manager costs no admission.
+		if denial=guardRefusal(a.cfg,*offered); denial=="" { refused=refusal() }
+	}
+	if denial==""&&refused==nil{denial=guardAdmit(offered,a.cfg.Profile)}
 	switch {
 	case denial!="":
 		entry.Result=result{State:"action",Code:denial,Message:"Remote maintenance denied: "+denial}
+	case refused!=nil:
+		entry.Result=*refused
 	case time.Now().UnixMilli()>=offered.Deadline:
 		entry.Result=result{State:"action",Code:"START_WINDOW_EXPIRED",Message:"The start window expired before the agent could start the job."}
 	case offered.Action=="reboot" && boot=="":
@@ -531,10 +552,7 @@ func (a *agent) execute(journalPath string,offered *job) error {
 			entry.Result=result{State:"failed",Code:"RESTART_FAILED",Message:"Could not schedule restart: "+safeError(err)}
 		} else { return nil }
 	default:
-		if busy,why:=pmBusy(); busy {
-			entry.Result=result{State:"action",Code:"PACKAGE_MANAGER_BUSY",Message:"Another package operation is active: "+why}
-			break
-		}
+		if refused=refusal(); refused!=nil { entry.Result=*refused; break }
 		entry.MutationStarted=true; entry.ExecutorLaunched=time.Now().UnixMilli()
 		if systemdAvailable() { entry.Executor=executorUnit(offered.ID) }
 		if err:=saveJournal(journalPath,entry); err!=nil { return err }
@@ -904,6 +922,10 @@ var deliveryBackoff = []time.Duration{time.Second,2*time.Second,4*time.Second,8*
 func (a *agent) deliver(path string,e journal) (delivery,error) {
 	dir:=filepath.Dir(path)
 	p:=map[string]any{"id":e.ID,"state":e.Result.State,"code":e.Result.Code,"message":"Local result: "+e.Result.State+" (see protected host logs for details)","installed":e.Result.Installed,"packageOutput":"","reboot":e.Result.Reboot}
+	if e.Job!=nil && e.Job.Attempt>0 {
+		p["reservation"]=e.Job.Reservation
+		if e.Result.RetryDisposition!="" { p["retryDisposition"]=e.Result.RetryDisposition; p["mutationStarted"]=false }
+	}
 	var lastErr error
 	for attempt:=0;;attempt++ {
 		var ack map[string]bool
@@ -1128,7 +1150,7 @@ func applyUpdates(names,excluded []string) result {
 	for _,n:=range append(append([]string{},names...),excluded...) { if !safePatchPackage(n) { return result{State:"failed",Message:"The server sent an invalid or ambiguous package name."} } }
 	if len(names)>0{
   snap,scanErr:=collectInventoryAsScanUser()
-  if scanErr!=nil||snap.UpdateState!="ok"{return result{State:"action",Message:"Local update inventory unavailable."}}
+  if scanErr!=nil||snap.UpdateState!="ok"{return orBusy(result{State:"action",Message:"Local update inventory unavailable."})}
   for _,n:=range names{
    found:=false
    for _,u:=range snap.Updates{if (u.ID==n||u.Name==n)&&u.Candidate!=""&&u.Candidate!=u.Current{found=true;break}}
@@ -1141,11 +1163,11 @@ func applyUpdates(names,excluded []string) result {
 	var missing []string; for _,n:=range names { if !known[n] { missing=append(missing,n) } }; if len(missing)>0 { return result{State:"action",Message:"Packages are not installed or could not be identified: "+strings.Join(missing,", ")} }
 	switch manager {
 	case "apt-get":
-		if refreshOutput, refreshErr := runCommand([]string{"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"},90*time.Second); refreshErr!=nil { return result{State:"failed",Message:"APT could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)} }
+		if refreshOutput, refreshErr := runCommand([]string{"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"},90*time.Second); refreshErr!=nil { return orBusy(result{State:"failed",Message:"APT could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)}) }
 	case "apk":
-		if refreshOutput, refreshErr := runCommand([]string{"apk","update"},90*time.Second); refreshErr!=nil { return result{State:"failed",Message:"APK could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)} }
+		if refreshOutput, refreshErr := runCommand([]string{"apk","update"},90*time.Second); refreshErr!=nil { return orBusy(result{State:"failed",Message:"APK could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)}) }
 	case "zypper":
-		if refreshOutput, refreshErr := runCommand([]string{"zypper","--non-interactive","refresh"},90*time.Second); refreshErr!=nil { return result{State:"failed",Message:"Zypper could not refresh repositories: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)} }
+		if refreshOutput, refreshErr := runCommand([]string{"zypper","--non-interactive","refresh"},90*time.Second); refreshErr!=nil { return orBusy(result{State:"failed",Message:"Zypper could not refresh repositories: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)}) }
 	}
 	args:=[]string{}
 	env:=map[string]string{}
@@ -1187,7 +1209,8 @@ func applyUpdates(names,excluded []string) result {
 	// the package manager started is "failed"; a non-zero exit is "failed" only when installed
 	// versions are unchanged, the exit was not a signal, no package operation is still active and
 	// the read-only database check passes; anything else after start is "unknown".
-	commandOutput,exit,started,runErr:=runPackageManager(args,env)
+	commandOutput,exit,started,runErr,refused:=startTransaction(args,env)
+	if refused!=nil { return *refused }
 	packageOutput:=packageLog(commandOutput)
 	fmt.Fprintln(os.Stderr,"Patchplan package manager output:\n"+packageOutput)
 	if !started { return result{State:"failed",Code:"PACKAGE_MANAGER_FAILED",Message:"The package manager could not be started: "+safeError(runErr)} }

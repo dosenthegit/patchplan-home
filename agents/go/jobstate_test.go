@@ -72,14 +72,19 @@ func testAgent(t *testing.T, f *fakeServer) *agent {
 
 // quiet stubs: no executor, no package manager activity, fast backoff.
 func stubActivity(t *testing.T, lockHeld, unit, busy bool) {
-	oldLock, oldUnit, oldBusy, oldBackoff, oldWait := executorLockHeld, unitActive, pmBusy, deliveryBackoff, executorStartWait
+	oldLock, oldUnit, oldBusy, oldBackoff, oldWait := executorLockHeld, unitActive, pmProbe, deliveryBackoff, executorStartWait
 	executorLockHeld = func(string) bool { return lockHeld }
 	unitActive = func(string) bool { return unit }
-	pmBusy = func() (bool, string) { return busy, "stub" }
+	pmProbe = func() (activity, string) {
+		if busy {
+			return pmConfirmed, "stub"
+		}
+		return pmIdle, ""
+	}
 	deliveryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	executorStartWait = 0
 	t.Cleanup(func() {
-		executorLockHeld, unitActive, pmBusy, deliveryBackoff, executorStartWait = oldLock, oldUnit, oldBusy, oldBackoff, oldWait
+		executorLockHeld, unitActive, pmProbe, deliveryBackoff, executorStartWait = oldLock, oldUnit, oldBusy, oldBackoff, oldWait
 	})
 }
 
@@ -459,11 +464,11 @@ func TestPackageProcessDetection(t *testing.T) {
 	t.Cleanup(func() { procRoot = old })
 	_ = os.MkdirAll(filepath.Join(root, "4242"), 0700)
 	_ = os.WriteFile(filepath.Join(root, "4242", "comm"), []byte("bash\n"), 0600)
-	if busy, why := packageManagerBusy(); busy && strings.Contains(why, "process") {
+	if state, why := packageManagerState(); state != pmIdle && strings.Contains(why, "process") {
 		t.Fatal("bash counted as package manager")
 	}
 	_ = os.WriteFile(filepath.Join(root, "4242", "comm"), []byte("dpkg\n"), 0600)
-	if busy, _ := packageManagerBusy(); !busy {
+	if state, _ := packageManagerState(); state != pmConfirmed {
 		t.Fatal("dpkg not detected")
 	}
 }

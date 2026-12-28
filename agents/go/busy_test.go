@@ -1,0 +1,342 @@
+package main
+
+// 3.4.1: when a busy package manager may be waited for, and when never. Everything outside the agent is
+// simulated here (Guard, executor, process table); scripts/agent-container.test.py uses the real ones.
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// table points the probe to a process table and lock files of its own.
+func table(t *testing.T) (root string, process func(pid, name, stat string)) {
+	root = t.TempDir()
+	oldRoot, oldPid, oldLocks, oldFiles := procRoot, zyppPid, lockTable, packageLockFiles
+	procRoot, zyppPid, packageLockFiles = filepath.Join(root, "proc"), filepath.Join(root, "zypp.pid"), []string{filepath.Join(root, "lock")}
+	t.Cleanup(func() { procRoot, zyppPid, lockTable, packageLockFiles = oldRoot, oldPid, oldLocks, oldFiles })
+	_ = os.Mkdir(procRoot, 0700)
+	return root, func(pid, name, stat string) {
+		_ = os.Mkdir(filepath.Join(procRoot, pid), 0700)
+		_ = os.WriteFile(filepath.Join(procRoot, pid, "comm"), []byte(name+"\n"), 0600)
+		_ = os.WriteFile(filepath.Join(procRoot, pid, "stat"), []byte(pid+" ("+name+") "+stat+" 1 1"), 0600)
+	}
+}
+
+func expect(t *testing.T, want activity, what string) {
+	t.Helper()
+	if state, why := packageManagerState(); state != want {
+		t.Fatalf("%s: got %d (%s), want %d", what, state, why, want)
+	}
+}
+
+func TestOnlyRealActivityIsConfirmed(t *testing.T) {
+	root, process := table(t)
+	expect(t, pmIdle, "nothing runs")
+	lock := filepath.Join(root, "lock")
+	_ = os.WriteFile(lock, nil, 0600)
+	expect(t, pmIdle, "L-07: a lock file without a lock")
+	f, _ := os.Open(lock)
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, pmConfirmed, "a held lock")
+	_ = f.Close()
+	expect(t, pmIdle, "the lock was released")
+	process("10", "bash", "S")
+	process("11", "apt-get", "Z")
+	expect(t, pmIdle, "an ended process that nobody collected")
+	process("12", "odd) Z (name", "R")
+	process("13", "unattended-upgr", "S")
+	cmdline := func(args ...string) {
+		_ = os.WriteFile(filepath.Join(procRoot, "13", "cmdline"), []byte(strings.Join(args, "\x00")+"\x00"), 0600)
+	}
+	expect(t, pmConfirmed, "unattended-upgrades with an unreadable command line")
+	cmdline("/usr/bin/python3", "/usr/bin/unattended-upgrade", "-v")
+	expect(t, pmConfirmed, "unattended-upgrades at work")
+	cmdline("/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown")
+	expect(t, pmConfirmed, "unattended-upgrades at work during a shutdown")
+	cmdline("/usr/bin/python3", "/usr/bin/unattended-upgrade", "--wait-for-signal")
+	expect(t, pmConfirmed, "another program with the same option")
+	cmdline("/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal")
+	expect(t, pmIdle, "its service, which waits for a shutdown all the time")
+	_ = os.RemoveAll(filepath.Join(procRoot, "13"))
+	_ = os.WriteFile(zyppPid, []byte("99\n"), 0600)
+	expect(t, pmIdle, "L-07: the process in zypp.pid is gone")
+	_ = os.WriteFile(zyppPid, []byte("10\n"), 0600)
+	expect(t, pmConfirmed, "the process in zypp.pid runs")
+}
+
+func TestWhatCannotBeReadIsNotBusy(t *testing.T) {
+	root, process := table(t)
+	lockTable = filepath.Join(root, "missing")
+	_ = os.WriteFile(filepath.Join(root, "lock"), nil, 0600)
+	expect(t, pmUnreadable, "L-06: lock table")
+	_ = os.Remove(filepath.Join(root, "lock"))
+	expect(t, pmIdle, "no lock file, nothing to look up")
+	_ = os.WriteFile(zyppPid, []byte("not a number"), 0600)
+	expect(t, pmUnreadable, "zypp.pid with other content")
+	_ = os.Remove(zyppPid)
+	_ = os.MkdirAll(filepath.Join(procRoot, "20", "comm"), 0700) // reading a directory fails for root too
+	expect(t, pmUnreadable, "L-06: one process that cannot be read")
+	process("21", "dpkg", "D")
+	expect(t, pmConfirmed, "a confirmed operation decides")
+	procRoot = filepath.Join(root, "none")
+	expect(t, pmUnreadable, "L-06: process table")
+	if busy, _ := pmBusy(); !busy {
+		t.Fatal("observing: any doubt is activity")
+	}
+	if r := refusal(); r == nil || r.Code != "PACKAGE_STATE_UNREADABLE" || r.RetryDisposition != "" || r.State != "action" {
+		t.Fatalf("%+v", r)
+	}
+	if r := orBusy(result{State: "failed", Message: "x"}); r.State != "failed" {
+		t.Fatal("an unreadable host does not explain a failure")
+	}
+}
+
+const reservation = "0123456789abcdef0123456789abcdef"
+
+// cycle runs a claimed job with a simulated Guard and executor and returns the report of the agent.
+type cycle struct {
+	probe    []activity // answers of the process table, the last one is repeated
+	refuse   string     // Guard status
+	admit    string     // Guard admission
+	launch   func(dir, id string)
+	attempt  int
+	report   map[string]any
+	admitted int
+	launched int
+	dir      string
+}
+
+func (c *cycle) run(t *testing.T) *cycle {
+	t.Helper()
+	stubActivity(t, false, false, false)
+	oldRefusal, oldAdmit, oldLaunch, oldInterval, oldWindow := guardRefusal, guardAdmit, launchExecutor, observeInterval, observeWindow
+	t.Cleanup(func() {
+		guardRefusal, guardAdmit, launchExecutor, observeInterval, observeWindow = oldRefusal, oldAdmit, oldLaunch, oldInterval, oldWindow
+	})
+	observeInterval, observeWindow = time.Millisecond, 20*time.Millisecond
+	pmProbe = func() (activity, string) {
+		s := c.probe[0]
+		if len(c.probe) > 1 {
+			c.probe = c.probe[1:]
+		}
+		return s, "stub"
+	}
+	guardRefusal = func(config, job) string { return c.refuse }
+	guardAdmit = func(*job, string) string { c.admitted++; return c.admit }
+	c.dir = t.TempDir()
+	launchExecutor = func(id string) (string, error) {
+		c.launched++
+		if c.launch != nil {
+			c.launch(c.dir, id)
+		}
+		return "", nil
+	}
+	f := &fakeServer{}
+	a, yes := testAgent(t, f), true
+	a.cfg.Profile, a.cfg.AllowPatch, a.cfg.AllowPatchAll = "managed", &yes, &yes
+	o := &job{ID: testID, Action: "linux", Packages: []string{"curl"}, Deadline: time.Now().Add(time.Hour).UnixMilli(), Reservation: reservation, Attempt: c.attempt}
+	if err := a.execute(filepath.Join(c.dir, "pending.json"), o); err != nil && !errors.Is(err, errUndelivered) {
+		t.Fatal(err)
+	}
+	if len(f.reports) != 1 {
+		t.Fatalf("reports %v", f.reports)
+	}
+	c.report = f.reports[0]
+	return c
+}
+
+func writeResult(r result) func(dir, id string) {
+	return func(dir, id string) {
+		b, _ := json.Marshal(executorResult{ID: id, Result: r})
+		_ = writeAtomic(filepath.Join(dir, "executor-result.json"), b)
+	}
+}
+
+func (c *cycle) safe() bool {
+	r := c.report
+	return r["state"] == "action" && r["code"] == "PACKAGE_MANAGER_BUSY" && r["retryDisposition"] == safeBusy &&
+		r["mutationStarted"] == false && r["reservation"] == reservation && r["installed"] == "" && r["reboot"] == false
+}
+
+func TestBusyBeforeAdmissionCostsNoAuthorization(t *testing.T) {
+	c := (&cycle{probe: []activity{pmConfirmed}, attempt: 2}).run(t)
+	if !c.safe() || c.admitted != 0 || c.launched != 0 {
+		t.Fatalf("%+v", c)
+	}
+	if h, _ := readHold(c.dir); h != nil {
+		t.Fatal("a busy host does not hold itself")
+	}
+	c = (&cycle{probe: []activity{pmConfirmed}, attempt: 0}).run(t)
+	if c.report["code"] != "PACKAGE_MANAGER_BUSY" || c.report["retryDisposition"] != nil || c.report["reservation"] != nil || c.report["mutationStarted"] != nil {
+		t.Fatalf("C-02: a server without attempts gets the report it knows: %v", c.report)
+	}
+}
+
+func TestBusyBetweenTheChecks(t *testing.T) {
+	c := (&cycle{probe: []activity{pmIdle, pmConfirmed}, attempt: 1}).run(t)
+	if !c.safe() || c.admitted != 1 || c.launched != 0 {
+		t.Fatalf("L-05 after the admission: %+v", c)
+	}
+	c = (&cycle{probe: []activity{pmIdle}, attempt: 1, launch: writeResult(result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "busy", RetryDisposition: safeBusy})}).run(t)
+	if !c.safe() || c.launched != 1 {
+		t.Fatalf("L-05 in the executor: %+v", c)
+	}
+	if h, _ := readHold(c.dir); h != nil {
+		t.Fatal("the durable result of this attempt proves that nothing was started")
+	}
+	for _, name := range []string{"pending.json", "active-job.json", "executor-result.json"} {
+		if _, err := os.Stat(filepath.Join(c.dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s is left over: the next attempt must find a clean host", name)
+		}
+	}
+}
+
+func TestDenialsAndUnreadableHostsAreFinal(t *testing.T) {
+	for _, code := range []string{"INTEGRITY_CHECK_FAILED", "GUARD_POLICY_INVALID", "PATCH_NOT_ALLOWED", "GUARD_NOT_INSTALLED"} {
+		c := (&cycle{probe: []activity{pmConfirmed}, attempt: 1, refuse: code}).run(t)
+		if c.report["code"] != code || c.report["retryDisposition"] != nil || c.admitted != 0 {
+			t.Fatalf("S-04 S-05 policy before busy: %v", c.report)
+		}
+	}
+	for _, code := range []string{"GUARD_REPLAY_OR_RATE_LIMIT", "APPROVAL_REQUIRED", "OUTSIDE_MAINTENANCE_WINDOW"} {
+		c := (&cycle{probe: []activity{pmIdle}, attempt: 1, admit: code}).run(t)
+		if c.report["code"] != code || c.report["retryDisposition"] != nil || c.launched != 0 {
+			t.Fatalf("S-04 S-06: %v", c.report)
+		}
+	}
+	c := (&cycle{probe: []activity{pmUnreadable}, attempt: 1}).run(t)
+	if c.report["code"] != "PACKAGE_STATE_UNREADABLE" || c.report["retryDisposition"] != nil || c.admitted != 0 || c.launched != 0 {
+		t.Fatalf("L-06: %+v", c)
+	}
+}
+
+func TestLastLookIsRightBeforeThePackageManager(t *testing.T) {
+	stubActivity(t, false, false, true)
+	if _, _, started, _, r := startTransaction([]string{"apt-get", "--version"}, nil); started || r == nil || r.RetryDisposition != safeBusy {
+		t.Fatal("L-05: started beside another operation")
+	}
+	stubActivity(t, false, false, false)
+	// Not on the allowlist, so nothing runs here. The point is that the package manager was asked for.
+	if _, _, started, err, r := startTransaction([]string{"apt-get", "--version"}, nil); started || err == nil || r != nil {
+		t.Fatal("an idle host was refused")
+	}
+}
+
+func TestJournalWithAContradictionIsNotTrusted(t *testing.T) {
+	e := journal{Schema: journalSchema, ID: testID, Phase: "result", Job: &job{ID: testID, Action: "linux", Packages: []string{"curl"}},
+		Result: result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "busy", RetryDisposition: safeBusy}}
+	path := journalAt(t, t.TempDir(), e)
+	if _, err := loadJournal(path); err != nil {
+		t.Fatal(err)
+	}
+	e.Result.Installed = "curl 1 → 2"
+	if _, err := loadJournal(journalAt(t, t.TempDir(), e)); err == nil {
+		t.Fatal("F-06")
+	}
+}
+
+func TestAfterTheStartNothingIsSafe(t *testing.T) {
+	bad := []result{
+		{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "x", RetryDisposition: safeBusy, Installed: "curl 1 → 2"},
+		{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "x", RetryDisposition: safeBusy, PackageOutput: "Setting up curl"},
+		{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "x", RetryDisposition: safeBusy, Reboot: true},
+		{State: "failed", Code: "PACKAGE_MANAGER_FAILED", Message: "x", RetryDisposition: safeBusy},
+		{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "x", RetryDisposition: "OTHER"},
+	}
+	for _, r := range bad {
+		c := (&cycle{probe: []activity{pmIdle}, attempt: 1, launch: writeResult(r)}).run(t)
+		if c.report["state"] != "unknown" || c.report["retryDisposition"] != nil {
+			t.Fatalf("S-07 S-08 contradiction %+v gave %v", r, c.report)
+		}
+		if h, _ := readHold(c.dir); h == nil {
+			t.Fatal("a contradictory result holds the host")
+		}
+	}
+	// F-02 F-03: an executor that left nothing behind.
+	c := (&cycle{probe: []activity{pmIdle}, attempt: 1}).run(t)
+	if c.report["state"] != "unknown" || c.report["reservation"] != reservation {
+		t.Fatalf("%v", c.report)
+	}
+	if h, _ := readHold(c.dir); h == nil || h.Code != holdOutcomeUnknown {
+		t.Fatal("no hold")
+	}
+	if s := failureState(false, false, false, true, true); s != "unknown" {
+		t.Fatal("L-08: busy after the start is no proof")
+	}
+}
+
+func TestBusyResultSurvivesACrashBeforeTheReport(t *testing.T) {
+	stubActivity(t, false, false, true) // the other operation still runs
+	dir := t.TempDir()
+	e := journal{Schema: journalSchema, ID: testID, Phase: "executing", MutationStarted: true, ExecutorLaunched: time.Now().UnixMilli(),
+		Job: &job{ID: testID, Action: "linux", Packages: []string{"curl"}, Reservation: reservation, Attempt: 3}}
+	path := journalAt(t, dir, e)
+	writeResult(result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "busy", RetryDisposition: safeBusy})(dir, testID)
+	f := &fakeServer{statuses: []int{503, 503, 503}}
+	a := testAgent(t, f)
+	if err := a.resume(path, e); !errors.Is(err, errUndelivered) {
+		t.Fatal(err)
+	}
+	saved, err := loadJournal(path)
+	if err != nil || saved.Phase != "result" || saved.Result.RetryDisposition != safeBusy || saved.Job.Attempt != 3 {
+		t.Fatalf("F-04: %+v %v", saved, err)
+	}
+	if err := a.resume(path, *saved); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := json.Marshal(f.reports[0])
+	for _, r := range f.reports {
+		if b, _ := json.Marshal(r); string(b) != string(first) {
+			t.Fatal("F-05: a repeated report must be identical")
+		}
+	}
+	if len(f.reports) != 4 || f.reports[3]["id"] != testID || f.reports[3]["retryDisposition"] != safeBusy {
+		t.Fatalf("%v", f.reports)
+	}
+}
+
+func TestCapabilityIsOfferedOnlyWithoutLocalSignatures(t *testing.T) {
+	stubActivity(t, false, false, false)
+	old := stateDir
+	stateDir = t.TempDir()
+	t.Cleanup(func() { stateDir = old })
+	for profile, want := range map[string]any{"managed": true, "inventory": true, "restricted": nil} {
+		f := &fakeServer{}
+		a := testAgent(t, f)
+		a.cfg.Profile = profile
+		if err := a.work(); err != nil {
+			t.Fatal(err)
+		}
+		if f.polls[0]["jobAttemptsV1"] != want {
+			t.Fatalf("%s: %v", profile, f.polls[0]["jobAttemptsV1"])
+		}
+	}
+	for _, attempt := range []int{-1, 7} {
+		f := &fakeServer{job: map[string]any{"id": testID, "action": "linux", "packages": []string{"curl"}, "deadline": time.Now().Add(time.Hour).UnixMilli(), "reservation": reservation, "attempt": attempt}}
+		if err := testAgent(t, f).work(); err == nil || len(f.polls) != 1 {
+			t.Fatal("an attempt outside 1-6 must not be claimed")
+		}
+	}
+}
+
+func TestReservationIsNotLogged(t *testing.T) {
+	r, w, _ := os.Pipe()
+	old := os.Stderr
+	os.Stderr = w
+	(&cycle{probe: []activity{pmIdle}, attempt: 1}).run(t)
+	os.Stderr = old
+	_ = w.Close()
+	b := make([]byte, 1<<16)
+	n, _ := r.Read(b)
+	if n == 0 || strings.Contains(string(b[:n]), reservation) {
+		t.Fatalf("S-11: %q", b[:n])
+	}
+}
