@@ -24,7 +24,7 @@
 # other Dockerfile syntax; the build-args stage fails the build for any other package mode.
 ARG PATCHPLAN_PACKAGES=build
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS build-args
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build-args
 ARG PATCHPLAN_PACKAGES
 RUN case "$PATCHPLAN_PACKAGES" in build|prebuilt) mkdir -p /ok && echo "$PATCHPLAN_PACKAGES" > /ok/packages-mode ;; \
       *) echo "PATCHPLAN_PACKAGES must be build or prebuilt" >&2; exit 1 ;; esac
@@ -97,7 +97,7 @@ RUN set -e; mkdir -p /tests; \
     python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1 >> /tests/python.log; \
     cp /tests/python.log /tests/python.passed
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS packages-build
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS packages-build
 WORKDIR /work
 COPY --from=go-agent /out/ /bin-home/
 COPY package.json .
@@ -111,7 +111,7 @@ RUN python3 packaging/build.py /work /bin-home /packages
 FROM scratch AS release-input
 COPY release-packages/ /
 
-FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS packages-prebuilt
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS packages-prebuilt
 ARG PATCHPLAN_RELEASE_PUBKEY
 ARG PATCHPLAN_RELEASE_INDEX_SHA256
 WORKDIR /work
