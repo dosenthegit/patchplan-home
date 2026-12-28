@@ -66,6 +66,8 @@ jobs:
           for t in release-gate ci-evidence upgrade-recovery risk-release integration-scan security-hardening release-verify production-pipeline ci-workflow acceptance-catalogue lab-observations home-build home-online home-enrollment uninstall-receipt local-guard-policy windows-task-policy agent-menu image-packages; do
             echo "$t"
           done | xargs -P 4 -I{} bash -c 'out="$CI_EVIDENCE/$1.out"; if python3 -I scripts/ci-evidence.py run "python.$1" -- python3 -I "scripts/$1.test.py" > "$out" 2>&1; then echo "PASS $1"; else cat "$out"; echo "FAIL $1"; exit 1; fi' _ {}
+      - name: The host tool for the second factor (as root, with the Python of the system)
+        run: sudo /usr/bin/python3 -I scripts/home-totp.test.py
       - name: Summary
         if: always()
         run: |

@@ -1,14 +1,11 @@
-# Patchplan Home CI. Every push runs every test of release/ci-contract.json on GitHub's own runners.
+# The complete CI of Patchplan Home: every test of release/ci-contract.json on GitHub's own runners. Started by
+# hand, once for the commit on main that is to be released. Every change has the quick check of rapid-ci.yml.
 # Nothing is published and no secret is used; the signed runtime regression has a disposable test key.
 # scripts/ci-evidence.py keeps a record and the log of every test. No step masks a failure, and
 # release-readiness runs only when every other job passed. Its attested result is what a release needs.
 name: ci
 on:
-  push:
-  pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: '23 3 * * 1'  # new vulnerabilities and changed runners are found between releases too
 permissions:
   contents: read
 jobs:
@@ -316,8 +313,6 @@ jobs:
       - name: Every mandatory test of this run and attempt, equal builds and both scans
         run: python3 -I scripts/ci-evidence.py assemble "$RUNNER_TEMP/evidence" ci-results.json
       - name: Attest the results
-        # A pull request from a fork has no identity token; its results are never used for a release.
-        if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with: {subject-path: ci-results.json}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

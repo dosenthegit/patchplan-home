@@ -176,7 +176,7 @@ def ci_results(contract, contract_raw, commit, repository, at, run='1001', attem
     hex64 = lambda text: hashlib.sha256(('SYNTHETIC ' + text).encode()).hexdigest()
     scan = lambda name: {'imageId': 'sha256:' + hex64(name), 'scannedAt': at, 'accepted': True, 'files': {n: hex64(name + n) for n in ('summary.json', 'identity.json', 'packages.json', 'files.json', 'apk.txt', 'apk-hashes.txt')},
                          'severities': dict.fromkeys(('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN'), 0)}
-    return {'schema': contract['resultSchema'], 'repository': repository, 'commit': commit, 'run': run, 'attempt': attempt, 'event': 'push', 'ref': 'refs/heads/main',
+    return {'schema': contract['resultSchema'], 'repository': repository, 'commit': commit, 'run': run, 'attempt': attempt, 'event': 'workflow_dispatch', 'ref': 'refs/heads/main',
             'contractSha256': hashlib.sha256(contract_raw).hexdigest(),
             'jobs': {n: {'system': j['system'], 'environment': 'github-hosted', 'image': 'SYNTHETIC', 'kernel': 'SYNTHETIC'} for n, j in contract['jobs'].items()},
             'tests': {t: {'job': n, 'result': 'PASS', 'startedAt': at, 'finishedAt': at, 'seconds': 0, 'passed': w.get('minimum'), 'logSha256': hex64(t)} for n, j in contract['jobs'].items() for t, w in j['tests'].items()},

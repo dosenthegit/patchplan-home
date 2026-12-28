@@ -33,7 +33,7 @@ MAX_IMAGE = 768 * 1024 * 1024
 FRESH = dt.timedelta(hours=2)  # the age of both image scans when anything is published
 WORKFLOW = '.github/workflows/production-release.yml'
 CI_WORKFLOW = '.github/workflows/ci.yml'
-CI_EVENTS = ('push', 'workflow_dispatch', 'schedule')
+CI_EVENT = 'workflow_dispatch'  # the complete CI is started by hand; no other run is evidence
 ENVIRONMENTS = ('production-signing', 'production-publish')
 
 
@@ -61,7 +61,7 @@ def keys():
     roles = ('production', 'acceptance', 'lab')
     vals = [os.environ.get(name, '') for name in
             ('PRODUCTION_PUBKEY', 'ACCEPTANCE_PUBKEY', 'LAB_PUBKEY')]
-    if not any(vals) and os.environ.get('GITHUB_JOB') in ('plan', 'accept'):
+    if not any(vals) and os.environ.get('GITHUB_JOB') in ('plan', 'accept', 'security-scan'):
         # These jobs have no environment and thus not always its variables. They sign and publish
         # nothing; candidate and publish compare the variables with the same committed roots.
         vals = [r['publicKey'] for r in map(G['strict_json']((ROOT / 'release/trust-roots.json').read_bytes())['roots'].get, roles)]
@@ -153,13 +153,18 @@ def start(version):
     print('PASS: release', version, 'of commit', commit)
 
 
-def attested(subject, workflow, commit, run, attempt, repo):
-    """Verify a GitHub attestation live. gh checks signature, repository, workflow, commit, branch and
-    runner; the certificate of that verified result must also name exactly this run and attempt."""
+def attestations(subject, workflow, commit, repo):
+    """Live from GitHub. gh checks signature, repository, workflow, commit, branch and runner."""
     raw = output('gh', 'attestation', 'verify', subject, '--repo', repo, '--signer-workflow', repo + '/' + workflow, '--signer-digest', commit,
                  '--source-digest', commit, '--source-ref', 'refs/heads/main', '--deny-self-hosted-runners', '--format', 'json')
     results = G['strict_json'](raw)
     require(isinstance(results, list) and results, 'No verified attestation')
+    return results
+
+
+def attested(subject, workflow, commit, run, attempt, repo):
+    """The certificate of the verified attestation must also name exactly this run and attempt."""
+    results = attestations(subject, workflow, commit, repo)
     wanted = f'https://github.com/{repo}/actions/runs/{run}/attempts/{attempt}'
     for x in results:
         c = ((x.get('verificationResult') or {}).get('signature') or {}).get('certificate') or {}
@@ -188,7 +193,7 @@ def artifact(repo, commit, run, name, destination, allowed, limit=MAX_EVIDENCE):
 
 def trusted_run(run, repo, commit):
     require(run.get('head_sha') == commit and run.get('head_branch') == 'main' and
-            str(run.get('path', '')).split('@')[0] == CI_WORKFLOW and run.get('event') in CI_EVENTS and
+            str(run.get('path', '')).split('@')[0] == CI_WORKFLOW and run.get('event') == CI_EVENT and
             run.get('status') == 'completed' and run.get('conclusion') == 'success' and
             (run.get('head_repository') or {}).get('full_name', '').lower() == repo.lower() and
             NUMBER.fullmatch(str(run.get('id'))) and type(run.get('run_attempt')) is int, 'No successful trusted CI for the exact release commit')
@@ -196,13 +201,13 @@ def trusted_run(run, repo, commit):
 
 def find_ci(repo, commit):
     """The newest complete CI of exactly this commit on main decides, whatever its result is. An older
-    green run never hides a newer red, cancelled, waiting or running one. Runs of a pull request, a fork,
-    another branch or another workflow neither help nor block. Nothing is started or waited for here."""
+    green run never hides a newer red, cancelled, waiting or running one. Runs that were not started by hand,
+    of a fork, another branch or another workflow neither help nor block. Nothing is started or waited for here."""
     listing = api(f'repos/{repo}/actions/workflows/ci.yml/runs?head_sha={commit}&branch=main&per_page=100')
     runs = listing.get('workflow_runs') or []
     require(listing.get('total_count') == len(runs), 'The CI runs of this commit cannot be listed completely')
     own = [r for r in runs if r.get('head_sha') == commit and r.get('head_branch') == 'main' and str(r.get('path', '')).split('@')[0] == CI_WORKFLOW
-           and r.get('event') in CI_EVENTS and (r.get('head_repository') or {}).get('full_name', '').lower() == repo.lower()]
+           and r.get('event') == CI_EVENT and (r.get('head_repository') or {}).get('full_name', '').lower() == repo.lower()]
     require(own, 'There is no CI for this commit on main. Run the workflow "ci" on main, then start the release again')
     require(all(G['STAMP'].fullmatch(str(r.get('run_started_at'))) for r in own), 'A CI run of this commit has no start time')
     for r in own:
@@ -991,6 +996,34 @@ def published_releases(repo):
     return found
 
 
+def published_image():
+    """For the weekly scan: the newest release that is really public, as one immutable reference. The ledger on
+    main, the registry, the GitHub release, its files and the attestation must agree. A newer version that the
+    ledger does not know stops the scan: an older image is never taken for the current one."""
+    repo, commit = checkout()
+    number = lambda v: tuple(map(int, v.split('.')))
+    ledger = G['published_packages'](commit, require)
+    known = {r['product'] for r in ledger}
+    pages = json.loads(output('gh', 'api', '--paginate', '--slurp', f'repos/{repo}/releases?per_page=100'))
+    public = {m[1] for page in pages for r in page if (m := re.fullmatch(r'v(\d{1,5}\.\d{1,5}\.\d{1,5})', str(r.get('tag_name')))) and number(m[1]) >= (3, 3, 0)}
+    reserved = {e['product'] for entries in reservations().values() for e in entries if e not in ledger}
+    missing = ', '.join(sorted((public | registry_versions(repo)) - known | reserved, key=number))
+    require(not missing, f'The ledger on main does not know {missing}. Merge the pull request from ledger/v{missing} first')
+    require(ledger, 'Nothing is published')
+    entry = max(ledger, key=lambda r: number(r['product']))
+    version, production = entry['product'], 'ghcr.io/' + repo.lower()
+    releases, index = releases_of(repo, version), registry_index(repo, version)
+    require(len(releases) == 1 and releases[0].get('draft') is False and git_tag(version) == entry['commit'] and index, f'Release {version} is not complete')
+    require(assets(releases[0]).get('RELEASE-INDEX.json') == 'sha256:' + entry['releaseIndexSha256'], f'Release {version} has other packages than the ledger')
+    manifest = select_manifest(raw_manifest(production + '@' + index, index))
+    require(manifest, 'Expected OCI index with BuildKit provenance')
+    raw_manifest(production + '@' + manifest, manifest)
+    notes = f"Release commit: {entry['commit']}\nApproved image: {production}@{manifest}\nApproved index: {production}@{index}\n"
+    require(assets(releases[0]).get('APPROVED-IMAGE.txt') == 'sha256:' + sha(notes.encode()), f'The registry has another image than release {version} approved')
+    attestations('oci://' + production + '@' + index, WORKFLOW, entry['commit'], repo)
+    print(production + '@' + manifest)
+
+
 def package_history(packages):
     """Before signing work is used and again before publishing: one package version is one set of bytes.
 
@@ -1021,7 +1054,7 @@ def main():
         'collect': (collect, (('candidate', F), ('packages', F), ('ci', F), ('agent', F), ('evidence', F), ('run', T), ('attempt', T))),
         'fetch-evidence': (fetch_evidence, (('directory', F), ('run', T), ('attempt', T))),
         'approve': (approve, (('evidence', F), ('packages', F), ('scan', F), ('integration', F), ('revision', T), ('run', T))),
-        'package-history': (package_history, (('packages', F),)),
+        'published-image': (published_image, ()), 'package-history': (package_history, (('packages', F),)),
         'publication-state': (lambda *a: print(publication_state(*a)), (('packages', F), ('notes', F), ('index', T))),
         'check-published': (check_published, (('index', T),)), 'check-draft': (check_draft, (('packages', F), ('notes', F))),
         'receipt': (receipt, (('evidence', F), ('packages', F), ('notes', F), ('destination', F), ('run', T))),

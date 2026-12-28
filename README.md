@@ -2,9 +2,7 @@
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.4.0 is prepared in this source and not published.** It changes only the server; agents, Guard and packages stay 3.3.0 ([changelog](CHANGELOG.md), [upgrade](docs/MAINTENANCE.md#from-330-to-340)).
-
-**The latest official production release is 3.3.0, published on 26 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Verified release record](docs/release-3.3.0/RELEASE-READINESS.md). The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+**The latest official production release is 3.4.0, published on 28 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.0) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-330-to-340). It changes only the server; agents, Guard and packages stay 3.3.0 ([record of that release](docs/release-3.3.0/RELEASE-READINESS.md)). The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
 
 3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 
@@ -50,7 +48,10 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
    PATCHPLAN_TRUSTED_PROXIES=
    PATCHPLAN_HOME_USERNAME=admin
    PATCHPLAN_HOME_PASSWORD=
+   COMPOSE_FILE=compose.yaml:compose.secrets.yaml
    ```
+
+   `COMPOSE_FILE` is the permanent selection of Compose files: every later command, restart and upgrade in this directory uses it. For direct TLS or a TLS backend use `compose.yaml:compose.secrets.yaml:compose.home-https.yaml`. An `export` in a shell or `-f` options are gone at the next start.
 
    Replace the example origin with your own DNS name and arrange a trusted TLS certificate. Set a unique administrator password (at least 16 characters recommended; the application requires at least 12 characters and at most 512 bytes). A second factor is optional and recommended: [Two-factor sign-in](docs/MAINTENANCE.md#two-factor-sign-in). Leave the password variable empty when using the recommended [password file](#passwords-in-files). Never commit deployment configuration or credentials.
 
@@ -58,8 +59,7 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
 6. Pull and start the approved image. The following example uses the password-file overlay and a proxy on the same Docker host:
 
    ```bash
-   # Create the secret first as described below, then:
-   export COMPOSE_FILE=compose.yaml:compose.secrets.yaml
+   # Create the password file first as described below, then:
    docker compose config --quiet
    docker compose pull workspace
    docker compose up -d --no-build
@@ -67,7 +67,7 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
    docker compose logs --tail 60 workspace
    ```
 
-   For direct TLS or a TLS backend use `COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.home-https.yaml` instead (export it in the same shell). Repeat the same Compose file selection in subsequent commands (or use the equivalent explicit `-f` options). Never use a build or rebuild operation for the production project.
+   Never use a build or rebuild operation for the production project.
 7. Verify the network boundary before signing in. Check container health, the HTTPS login, and that unauthorized direct backend access is blocked. Then [install agents](#install-an-agent-normal-workflow) with a new one-time enrollment code and independently verified release trust information.
 
 ### Optional server policy and email notifications
@@ -186,7 +186,7 @@ Home has one administrator account with a password and, if you switch it on, an 
 - Do not expose the login to the internet. Use a VPN, or an access rule or authentication in the proxy. Agents only need `/api/runner/` and `/install/`.
 - Configure the forwarded address and check that `PPH_AUTH` lines in the log show the real client address.
 - Use a unique password of at least 16 characters in a secret file.
-- Switch on the [second factor](docs/MAINTENANCE.md#two-factor-sign-in). It does not protect against a phishing page that passes the code on at once, or against a stolen session.
+- Switch on the [second factor](docs/MAINTENANCE.md#two-factor-sign-in): save the setting once, then `sudo python3 scripts/home-totp.py setup` on the Docker host and scan the QR code. It does not protect against a phishing page that passes the code on at once, or against a stolen session.
 
 ### Older installations
 
@@ -349,12 +349,13 @@ The web UI uses a CSP without inline scripts (`default-src 'self'`, `object-src 
 npm ci --ignore-scripts
 PATCHPLAN_TIMEZONE=Europe/Stockholm node --test scripts/*.test.mjs
 for m in agents/go agents/windows/go guard tools/release-sign; do (cd "$m" && go vet ./... && go test ./...); done
-for t in scripts/*.test.py; do case $t in *home-setup-isolated*) ;; *) python3 -I "$t" || break ;; esac; done
+for t in scripts/*.test.py; do case $t in *home-setup-isolated*|*home-totp*) ;; *) python3 -I "$t" || break ;; esac; done
 sudo python3 -I scripts/home-setup-isolated.test.py          # installation flows in a chroot
+sudo python3 -I scripts/home-totp.test.py                    # host tool for the second factor
 python3 -I scripts/check-shared-sources.py && python3 -I scripts/check-git-files.py
 ```
 
-Windows (PowerShell 5.1 and 7): `scripts/*.test.ps1`. CI (`.github/workflows/ci.yml`) runs everything, builds the image and starts it. These are developer regression tests; end-to-end release acceptance also runs automatically. The 272-result native machine catalogue in [lab/](lab/README.md) is optional extended validation, not a mandatory release step.
+Windows (PowerShell 5.1 and 7): `scripts/*.test.ps1`. Every pull request and `main` get the quick check `rapid-ci.yml`. The complete CI, `ci.yml`, is started by hand before a release: it runs everything, builds the images, starts and scans them. How a release is made: [PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md). These are developer regression tests; end-to-end release acceptance also runs automatically. The 272-result native machine catalogue in [lab/](lab/README.md) is optional extended validation, not a mandatory release step.
 
 ## License
 

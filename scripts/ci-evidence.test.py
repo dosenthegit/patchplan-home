@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = [sys.executable, '-I', str(ROOT / 'scripts/ci-evidence.py')]
 CONTRACT = json.loads((ROOT / 'release/ci-contract.json').read_text())
-ENV = dict(os.environ, GITHUB_REPOSITORY='example/patchplan-home', GITHUB_SHA='a' * 40, GITHUB_RUN_ID='77', GITHUB_RUN_ATTEMPT='2', GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main',
+ENV = dict(os.environ, GITHUB_REPOSITORY='example/patchplan-home', GITHUB_SHA='a' * 40, GITHUB_RUN_ID='77', GITHUB_RUN_ATTEMPT='2', GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
            RUNNER_ENVIRONMENT='github-hosted', ImageOS='fixture', ImageVersion='1')
 
 

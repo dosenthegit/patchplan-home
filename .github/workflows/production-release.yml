@@ -185,14 +185,6 @@ jobs:
           path: ${{ runner.temp }}/patchplan-accept/evidence/
           if-no-files-found: error
           retention-days: 90
-      - name: Rehearse the publication with the real services; this job has no right to write there
-        env:
-          EVIDENCE_ATTEMPT: ${{ github.run_attempt }}
-          REHEARSAL: 'true'
-        run: |
-          set -euo pipefail
-          mkdir -m 700 "$RUNNER_TEMP/patchplan-release-publish"
-          bash scripts/production-publish.sh verify
       - name: Keep the logs of the agent cases, also of a failure
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

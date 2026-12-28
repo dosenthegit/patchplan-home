@@ -1,0 +1,65 @@
+# New vulnerabilities between releases, once a week: the image that is really published, the integration image of
+# main and the server dependencies. It only reads. Any finding, an incomplete scan or an old database fails the run.
+# It is no evidence for a release: that scans its own image again.
+name: security scan
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+  attestations: read
+jobs:
+  security-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: '26.15.1'}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.12'}
+      - name: The newest published image, proven by ledger, registry, release and attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$RUNNER_TEMP/security-docker" "$RUNNER_TEMP/security"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/security-docker" >> "$GITHUB_ENV"
+          export DOCKER_CONFIG="$RUNNER_TEMP/security-docker"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image=$(python3 -I scripts/production-pipeline.py published-image)
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          printf 'Checked with commit %s\nPublished image: %s\n' "$GITHUB_SHA" "$image" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scan the published image
+        run: bash scripts/scan-image.sh remote "$IMAGE" "$RUNNER_TEMP/security/server"
+      # A finding above must not hide one below; the run fails all the same.
+      - name: Build and scan the integration image of this commit (the unchanged baseline is only recorded)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          bash scripts/integration-image.sh build "$RUNNER_TEMP/security/integration"
+          bash scripts/integration-image.sh scan "$RUNNER_TEMP/security/integration"
+      - name: Server dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm audit --omit=dev
+      - name: What was scanned, with which scanner and database
+        if: always()
+        run: |
+          shopt -s nullglob
+          cd "$RUNNER_TEMP/security"
+          for f in server/{version.txt,database.json,summary.json} integration/scanner.json integration/corrected/{identity.json,archive.sha256,summary.json}; do
+            if [[ -f $f ]]; then printf '\n%s\n```\n%s\n```\n' "$f" "$(head -c 6000 "$f")"; else printf '\n%s: MISSING\n' "$f"; fi
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "security-scan-${{ github.run_attempt }}", path: "${{ runner.temp }}/security", if-no-files-found: error, retention-days: 30}
+      - name: Remove registry credentials
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/security-docker"

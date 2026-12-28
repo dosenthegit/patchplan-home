@@ -1,4 +1,4 @@
-# Proposals only: every one is a pull request with the complete CI. Exact versions stay pinned.
+# Proposals only: every one is a pull request with the quick check; the complete CI runs before a release. Exact versions stay pinned.
 version: 2
 updates:
   - {package-ecosystem: github-actions, directory: /, schedule: {interval: weekly}, groups: {actions: {patterns: ['*']}}}

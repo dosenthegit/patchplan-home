@@ -1,5 +1,5 @@
-# Optional two-factor sign-in (3.4.0). Create the secret, add it to an authenticator application and only then
-# add this file to the Compose selection: docs/MAINTENANCE.md, "Two-factor sign-in".
+# Optional two-factor sign-in (3.4.0). Add this file to COMPOSE_FILE in .env, then run scripts/home-totp.py setup:
+# docs/MAINTENANCE.md, "Two-factor sign-in".
 # A missing, unreadable or weak secret stops the server; it never switches the second factor off.
 services:
   workspace:

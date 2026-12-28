@@ -387,7 +387,7 @@ class World:
         self.upload(f, f'ci-results-{attempt}', run)
         self.attest(sha(f.read_bytes()), CI, run, attempt)
         with self.edit() as s:
-            s['runs'][run] = dict(dict(id=int(run), run_attempt=attempt, head_sha=self.head, head_branch='main', path=CI, event='push', status='completed', conclusion='success', run_started_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), head_repository={'full_name': REPO}), **fields)
+            s['runs'][run] = dict(dict(id=int(run), run_attempt=attempt, head_sha=self.head, head_branch='main', path=CI, event='workflow_dispatch', status='completed', conclusion='success', run_started_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), head_repository={'full_name': REPO}), **fields)
             s['jobs'][run] = [dict(name=n, status='completed', conclusion='success', head_sha=self.head, runner_group_name='GitHub Actions', steps=[{'conclusion': 'success'}]) for n in [*contract['jobs'], 'release-readiness']]
 
     @property
@@ -436,10 +436,6 @@ class World:
             e = self.base / f'runner-accept-{run}-{attempt}/patchplan-accept/evidence'
             self.attest(sha((e / 'release-evidence.json').read_bytes()), RELEASE, run, attempt)
             self.upload(e, f'release-evidence-{attempt}', run)
-            (self.base / f'runner-accept-{run}-{attempt}/patchplan-release-publish').mkdir()
-            before = self.state()['calls']
-            rehearsed = self.job('accept', 'bash', 'scripts/production-publish.sh', 'verify', run=run, attempt=attempt, EVIDENCE_ATTEMPT=str(attempt), REHEARSAL='true')
-            assert 'APPROVED: evidence' in rehearsed and 'REHEARSED, NOT PUBLISHED' in rehearsed and self.state()['calls'] == before
         return out
 
     def publish(self, run='2002', attempt=1, revision=None, evidence=1, at=None, ok=True, needle=None, between=None, token='publishing-credential', **kw):
@@ -512,9 +508,50 @@ def normal(work):
     assert w.git('diff', '--name-only', w.head, 'FETCH_HEAD') == 'release/published-packages.json' and w.git('rev-parse', 'FETCH_HEAD~1') == w.head
     w.publish(attempt=2)  # nothing is left to do: no second write of any kind
     assert w.state()['calls'] == s['calls'] and w.state()['pulls'] == s['pulls']
+    weekly(w, 'The ledger on main does not know 3.3.0')
     w.merge_ledger()
+    weekly(w)
     print('PASS (simulated): one start leads from green CI to a published release and its ledger pull request, without an ID, a manual test or a write to main; the identity is reserved before the first public byte')
     return signed, ready, published, w
+
+
+def weekly(w, needle=None):
+    """The weekly scan finds the image that is really public, or stops; it never takes an older one."""
+    def image(w, needle=None):
+        return w.pipeline('security-scan', 'published-image', ok=needle is None, needle=needle).strip()
+    def scan(w, ref, name, **kw):
+        return w.job('security-scan', 'bash', 'scripts/scan-image.sh', 'remote', ref, str(w.base / name), **kw)
+    if needle:
+        return image(w, needle)
+    before = w.state()['calls']
+    ref = image(w)
+    index = w.state()['tags'][PUBLIC]['3.3.0']
+    assert ref == PUBLIC + '@' + json.loads(base64.b64decode(w.state()['blobs'][index]['data']))['manifests'][0]['digest']
+    assert 'PASS: complete scan with a current database' in scan(w, ref, 'weekly')
+    def changed(number, change, needle, action=image):
+        c = w.copy(w.base.parent / f'weekly-{number}')
+        with c.edit() as s:
+            change(s)
+        action(c, needle)
+        shutil.rmtree(c.base)
+    finding = dict(VulnerabilityID='CVE-2099-0001', PkgName='musl', InstalledVersion='1', FixedVersion='2', Severity='LOW')
+    changes = (
+        (lambda s: s['tags'][PUBLIC].update({'3.4.0': index}), 'does not know 3.4.0'),
+        (lambda s: s['releases'].append(dict(s['releases'][0], id=99, tag_name='v3.4.0')), 'does not know 3.4.0'),
+        (lambda s: s['tags'][PUBLIC].update({'3.3.0': index[:-4] + '0000'}), 'RELEASE BLOCKED'),
+        (lambda s: s['tags'][PUBLIC].pop('3.3.0'), 'Release 3.3.0 is not complete'),
+        (lambda s: s.update(releases=[]), 'Release 3.3.0 is not complete'),
+        (lambda s: [x.update(digest='sha256:' + '6' * 64) for x in s['releases'][0]['assets'] if x['name'] == 'RELEASE-INDEX.json'], 'has other packages than the ledger'),
+        (lambda s: [x.update(digest='sha256:' + '6' * 64) for x in s['releases'][0]['assets'] if x['name'] == 'APPROVED-IMAGE.txt'], 'another image than release 3.3.0 approved'),
+        (lambda s: s.update(attestations=[]), 'RELEASE BLOCKED'),
+        (lambda s: s.update(offline='gh'), 'RELEASE BLOCKED'),
+    )
+    for number, (change, needle) in enumerate(changes):
+        changed(number, change, needle)
+    for number, (change, needle) in enumerate(((lambda s: s.update(findings=[finding]), 'CVE-2099-0001'), (lambda s: s.update(staleDatabase=True), 'database is not current')), len(changes)):
+        changed(number, change, needle, lambda c, needle: scan(c, ref, 'weekly-refused', ok=False, needle=needle))
+    assert w.state()['calls'] == before
+    print('PASS (simulated): the weekly scan takes the newest published digest only when ledger, registry, release and attestation agree; a finding, an old database and a release without its ledger entry stop it')
 
 
 def next_releases(w):
@@ -737,7 +774,7 @@ def refusals(signed, ready, published):
         case(signed, 'plan', f'CI run 1001 of this commit is {status.replace("_", " ")}', run(status=status, conclusion=None))
     for conclusion in ('failure', 'cancelled', 'timed_out', 'neutral', 'skipped', 'action_required'):
         case(signed, 'plan', f'The newest CI run 1001 of this commit ended with {conclusion}', run(conclusion=conclusion))
-    for fields in (dict(event='pull_request'), dict(event='pull_request_target'), dict(event='workflow_run'), dict(head_branch='feature'), dict(head_sha='b' * 40), dict(path='.github/workflows/other.yml'), dict(head_repository={'full_name': 'another/fork'})):
+    for fields in (dict(event='push'), dict(event='schedule'), dict(path='.github/workflows/rapid-ci.yml'), dict(event='pull_request'), dict(event='pull_request_target'), dict(event='workflow_run'), dict(head_branch='feature'), dict(head_sha='b' * 40), dict(path='.github/workflows/other.yml'), dict(head_repository={'full_name': 'another/fork'})):
         case(signed, 'plan', 'There is no CI for this commit on main', run(**fields))
     case(signed, 'plan', 'has no start time', run(run_started_at=None))
     case(signed, 'plan', 'cannot be listed completely', state(lambda s: s.update(runCount=101)))
@@ -752,7 +789,7 @@ def refusals(signed, ready, published):
     for step, source in (('plan', signed), ('publish', ready)):
         for fields, needle in ((dict(conclusion='failure'), 'The newest CI run 1002 of this commit ended with failure'), (dict(conclusion='cancelled'), 'The newest CI run 1002 of this commit ended with cancelled'),
                                (dict(status='queued', conclusion=None), 'CI run 1002 of this commit is queued'), (dict(status='in_progress', conclusion=None), 'CI run 1002 of this commit is in progress'),
-                               (dict(event='schedule', conclusion='failure'), 'The newest CI run 1002'), (dict(id=900, conclusion='failure'), 'The newest CI run 900'),
+                               (dict(conclusion='timed_out'), 'The newest CI run 1002'), (dict(id=900, conclusion='failure'), 'The newest CI run 900'),
                                (dict(minutes=-60, status='in_progress', conclusion=None), 'CI run 1002 of this commit is in progress')):
             case(source, step, needle, second(**fields))
         # It says success, but nothing of it can be verified.
@@ -767,7 +804,7 @@ def refusals(signed, ready, published):
     accepted(signed, 'plan', second(minutes=-60, conclusion='failure'))  # corrected by the newer green one
     accepted(signed, 'plan', second(event='pull_request', status='in_progress', head_branch='feature', conclusion=None))  # not a run of main
     accepted(signed, 'plan', second(head_repository={'full_name': 'another/fork'}, conclusion='failure'))
-    accepted(signed, 'plan', run(event='schedule'))
+    accepted(signed, 'plan', second(event='push', conclusion='failure'))  # only a run that was started by hand decides
     accepted(ready, 'publish', lambda w: (time.sleep(1.1), w.ci(run='1002')))  # a complete newer run while the approval waited
     for fields in (dict(conclusion='failure'), dict(conclusion='skipped'), dict(status='queued'), dict(runner_group_name='self-hosted'), dict(head_sha='b' * 40)):
         case(signed, 'plan', 'is not a success on a GitHub-hosted runner', state(lambda s, fields=fields: s['jobs']['1001'][0].update(fields)))

@@ -34,7 +34,7 @@ PATCHPLAN_SERVER_POLICY=./server-policy.json
 Append `compose.policy.yaml` to the **existing** Compose file selection, retaining all TLS, secret, integration and other deployment overlays. For example, for a loopback-proxy deployment using the password-file overlay:
 
 ```bash
-export COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.policy.yaml
+# In .env, once, so that every later start uses it: COMPOSE_FILE=compose.yaml:compose.secrets.yaml:compose.policy.yaml
 docker compose config --quiet
 docker compose up -d --no-build --force-recreate workspace
 ```
