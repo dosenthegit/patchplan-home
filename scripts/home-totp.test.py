@@ -347,6 +347,7 @@ def main():
         case('is not for the key alone', named(lambda w, p: w.workspace.update(env_file=[{'path': str(p)}])))
         case('is not for the key alone', named(lambda w, p: w.state.update(whole=dict(w.state['config'], services=dict(w.state['config']['services'], smtp={'env_file': [{'path': str(p)}]})))))
         case('is not for the key alone', named(lambda w, p: w.state.update(whole=dict(w.state['config'], services=dict(w.state['config']['services'], smtp={'secrets': [{'source': 'x'}]}), secrets={'x': {'file': str(p)}}))))
+        case('is not for the key alone', named(lambda w, p: w.state.update(whole=dict(w.state['config'], services=dict(w.state['config']['services'], smtp={'volumes': [bind(p)]})))))
         case('is not for the key alone', named(lambda w, p: w.state.update(names='COMPOSE_FILE=compose.yaml:secrets/settings\n')))
         case('is not for the key alone', named(lambda w, p: w.state['container']['Config']['Labels'].update({LABEL + 'config_files': f'{w.dir}/compose.yaml,{p}'})))
         for content in ('PATCHPLAN_A=1\n', 'services:\n', '-----BEGIN PRIVATE KEY-----\n'):
