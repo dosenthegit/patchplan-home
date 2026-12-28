@@ -29,6 +29,12 @@ flowchart LR
 | READY | The evidence is complete and attested. **Still not published.** | `release-evidence-<n>` |
 | PUBLISHED | Image tag, GitHub release and assets are public and were read back. | `release-receipt-<n>`, attested |
 
+### With fewer pull requests
+
+The entry of a published release has to be on `main` before the *next* release starts, not at once. You can therefore bring it in with the version pull request of the next release: merge the branch `ledger/vX.Y.Z` into it (a merge commit, not a retyped entry). One review and one CI run cover both. Nothing is skipped: the release still compares every reservation, image and GitHub release with the ledger on `main`, the ledger with its own history, and the packages with every earlier entry. Until then no other release can start, also no urgent one. For the ledger of a release that was interrupted, use the procedure below.
+
+`PATCHPLAN_POLICY_REVISION` is needed once for a release, after its last pull request, and only if the protected chain has changed: not once for each changed test.
+
 ## What is decided where
 
 | Job | Rights | Does |
@@ -102,7 +108,7 @@ What remains: the entry point is the workflow file of the release commit, becaus
 ## Versions
 
 - Every release needs a new `version` in `package.json`, in a reviewed commit. Nothing raises it by itself.
-- When any byte of an agent package changes, raise `agentVersion` (also when a toolchain or packaging input changes its bytes). Raise only the affected program version(s) in `components` when their program changes, and change the API version only for an incompatible protocol change. A server-only release with identical packages raises only `version`. The package identity is checked by the gate; see [COMPATIBILITY.md](COMPATIBILITY.md).
+- When any byte of an agent package changes, raise `agentVersion` (also when a toolchain or packaging input changes its bytes). Raise only the affected program version(s) in `components` when their program changes, and change the API version only for an incompatible protocol change. A server-only release with identical packages raises only `version`. The packages are then built and signed again from the unchanged sources and must be, byte for byte, those of the earlier release: signatures with Ed25519 are deterministic, and the gate refuses other bytes under the same package version. A new Go toolchain changes them. The package identity is checked by the gate; see [COMPATIBILITY.md](COMPATIBILITY.md).
 - If you forget, the candidate stops before anything is pushed: *package version … was published with other content; raise agentVersion*.
 
 ## When something stops

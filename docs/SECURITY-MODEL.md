@@ -13,7 +13,7 @@ What Home protects against, what the local Guard guarantees, and which commands 
 
 ## Deployment-managed server policy
 
-The deployment administrator controls the read-only server policy file, including automatic email alert recipients, patch deadlines, maintenance windows, team restrictions, inventory/contact thresholds and backup settings. The web administrator cannot persist changes to these policy fields. The SMTP test is a separate operation and does not change alert recipients. Keeping the policy outside the writable database limits persistent policy changes through the application; it does not prevent a compromised process from using its available SMTP or job-submission capabilities. The deployment administrator remains trusted, and startup checks are diagnostics rather than attestation.
+The deployment administrator controls the read-only server policy file, including automatic email alert recipients, patch deadlines, maintenance windows, inventory/contact thresholds and backup settings. The web administrator cannot persist changes to these policy fields. The SMTP test is a separate operation and does not change alert recipients. Keeping the policy outside the writable database limits persistent policy changes through the application; it does not prevent a compromised process from using its available SMTP or job-submission capabilities. The deployment administrator remains trusted, and startup checks are diagnostics rather than attestation.
 
 Server policy does not grant local agent permissions or change release trust, Guard, replay protection or rollback protection. See [Server policy](SERVER-POLICY.md) for configuration and [SMTP](SMTP.md) for transport and secret handling.
 
@@ -71,12 +71,35 @@ A Windows channel scheduled task has no execution limit: `ExecutionTimeLimit` PT
 
 ## Exposure and deployment conditions
 
-- The administrator login is a password with limits per source and in total, without a second factor. It must not be reachable from the internet (README, *What the login protects*).
+- The administrator login is a password with limits per source and in total, and an optional second factor (below). It must not be reachable from the internet (README, *What the login protects*).
+- An administrator session can send reports with host names and patch status to any address. See [Recipients and data](SERVER-POLICY.md#recipients-and-data).
 - Whoever controls the server or an administrator session can order everything that hosts have allowed locally: with Full, all updates and restarts. Choose Managed or Inventory only where that is too much.
 - In `loopback-proxy` and `isolated-http` mode the path between proxy and container is not encrypted. Use end-to-end TLS when the proxy is on another machine.
-- A client address in the log is only as good as the proxy configuration.
+- A client address in the log, and with it the sign-in limit for each address, is only as good as the proxy configuration. The proxy must append the address it sees to `X-Forwarded-For` (or replace the header) and delete `Forwarded`. The server refuses a request in which the two headers name different clients. It cannot recognize a proxy that passes one header of the client on unchanged and writes none itself.
+- An IPv6 client can use many addresses. The limit for each address slows it less than an IPv4 client.
 - Only one local maintenance operation runs at a time (Linux: agent and deployment locks; Windows: the `PatchplanHomeDeployment` mutex and the channel locks). Installation, restart, upgrade and removal therefore cannot overlap.
 - Restart detection sees new kernels and the hints of the distribution. A host without such hints does not report that, for example, an updated C library wants a restart.
+
+## Sign-in with a second factor
+
+Optional, TOTP (RFC 6238): HMAC-SHA-1, 30 seconds, six digits, one step of tolerance in each direction, a secret of at least 160 bits in a read-only file.
+
+| Property | How |
+|---|---|
+| No session before both factors are right | The session is made after both checks. Every refusal has the same text and status. |
+| A code works once | The step that matched becomes the floor; only later steps are accepted. Check and use happen without a pause in one process, so of two simultaneous attempts one succeeds. |
+| Not again after a restart, a changed clock or a restored database | The last used time step of each secret is written to `/data/sign-in/totp-<SHA-256 of the secret>.json` before the session is made: new file, fsync, rename, fsync of the folder. The step never goes down for a secret. The file holds no secret and no code, and it is outside the database, so a database restore or another server version does not change it. |
+| Before the first use, and as a second line | A start closes every step up to one step after its own clock, and one step after the last sign-in with this secret in the security audit log. Sign-in therefore opens 30 to 60 seconds after a start. |
+| Storage that cannot be trusted | No session. If the step cannot be written, the attempt gets the usual refusal and the code is used up. If the file is damaged, has an unsafe type, owner or mode, or is missing although the audit log knows the secret, sign-in is closed for everybody, before anything is judged. The server never replaces such a file. Agents and jobs go on. |
+| Clock set back | A running server keeps the latest step it has met; earlier ones stay closed. After a restart the stored step does the same for used codes. Sign-in then waits until the clock has caught up and says so. |
+| Guessing codes with a known password | At most ten wrong codes in 15 minutes from all addresses together, then every code is refused for the rest of that time. Each one is in the log and the audit log: somebody knows the password. |
+| Configured but unusable secret | The server does not start. |
+
+What it does not do: it does not protect against a phishing page that passes the code on at once, a stolen session, or anybody who can read the secret file or change the clock of the host. If the clock is set back and the server restarted, a code that had been shown but never used could be accepted.
+
+The stored step protects as long as it exists. If the whole data volume goes back to an earlier state, from a copy or a snapshot of the storage, the file goes back too: make a new secret before sign-in is opened again. An administrator of the host can always change or remove the file; that is outside the protection boundary. One server process uses a data volume; two at the same time are not supported.
+
+**Locking the administrator out on purpose.** Without the password nobody can do it from another address: failures for the account slow only addresses that have failed themselves. Exceptions: all clients share one address when the proxy does not pass addresses on; a flood of sign-ins can fill the eight parallel password checks; and somebody who *has* the password can keep the code limit full. In the last case the log names it: change the password and restart, which also ends the limit.
 
 ## Release trust
 

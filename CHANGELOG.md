@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.4.0 — not published
+
+Server release. Agents, Guard and packages stay 3.3.0, byte for byte; agent protocol 1; database schema 1. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-330-to-340).
+
+### Changed defaults
+
+- Automatic backups are on: every 24 hours, seven copies. An explicit `backupHours: 0` stays off.
+
+### Security
+
+- Optional second factor for sign-in: TOTP with a secret in a read-only file, switched on with `compose.totp.yaml`. A code works once, also across simultaneous attempts, a restart, a clock that is set back and a restored database: the last used time step is stored in its own file before a session is made. If it cannot be stored or trusted, there is no session. A configured but unusable secret stops the server.
+- A client behind a proxy that passes `Forwarded` on could choose its own address, and so avoid the sign-in limit for each address. Two headers that name different clients are now refused.
+- An IPv6 address with a port in `Forwarded` is read correctly.
+- A job, an inventory or a scan is offered and started only for a host that is in the inventory. Before, this was checked for jobs only when the policy had a maintenance window or `restrict`, and for inventories not at all. Reports of such a host are still kept.
+- Right passwords with a wrong code are in the audit log.
+
+### Reliability
+
+- The last successful and the last failed backup are kept apart, and the next planned one is shown. Before, a failure hid the last success.
+- A failed automatic backup is an alert, once for each series of failures. A database that cannot be read or written, for example on a full disk, neither stops the server nor holds back or repeats the alert.
+- A clock that is changed does not stop the backups or make a series of attempts. A backup with a time in the future is shown apart.
+- A backup is not started without room for it; earlier copies stay. Unfinished copies of a killed process are removed. An old copy that cannot be removed no longer turns a good backup into a failed one.
+- The GUI and the log say when alerts cannot be sent because SMTP or recipients are missing.
+
+### Simpler
+
+- Operator accounts never existed in Home. Their permissions, the settings `restrict` and `teams` and the page *Access control* are gone. A policy file with these keys still starts, with a warning. The team of a host and the table `ops_owner` stay.
+
 ## 3.3.0 — 2026-12-26
 
 Official production release from commit `1a8e62b61bc3090d09374f764a7dd805be6d5cdb`. [Release assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Release record](docs/release-3.3.0/RELEASE-READINESS.md).

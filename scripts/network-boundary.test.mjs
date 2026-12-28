@@ -65,6 +65,22 @@ test('isolated-http: only the configured proxy may connect, with HTTPS and unamb
  assert.equal(net.check(req('127.0.0.1'),'/').status,403);
 });
 
+// S4 (3.4.0): "Forwarded" was read after X-Forwarded-For, so a client behind a proxy that passes it on could choose
+// its own address, and with it a new sign-in limit for every attempt.
+test('a client cannot choose its address with a second forwarded header',()=>{
+ const proxy='192.168.10.5',net=networkBoundary({PATCHPLAN_BACKEND_TRANSPORT:'isolated-http',PATCHPLAN_TRUSTED_PROXIES:proxy});
+ const ask=h=>net.check(req(proxy,{'x-forwarded-proto':'https',...h}),'/login');
+ for(let i=1;i<20;i++)assert.equal(ask({'x-forwarded-for':'203.0.113.9',forwarded:'for=10.0.0.'+i}).status,400);
+ for(const f of ['for=unknown','for=_hidden','for=""','proto=https;for=198.51.100.1'])assert.equal(ask({'x-forwarded-for':'203.0.113.9',forwarded:f}).status,400,f);
+ assert.equal(ask({'x-forwarded-for':'',forwarded:'for=198.51.100.1'}).status,400);
+ // The same client in both, one header alone, and a client's own list that the proxy has continued: as before.
+ assert.equal(ask({'x-forwarded-for':'1.1.1.1, 203.0.113.9',forwarded:'for=203.0.113.9'}).client,'203.0.113.9');
+ assert.equal(ask({'x-forwarded-for':'2001:db8::1',forwarded:'for="[2001:db8:0::1]:443"'}).client,'2001:db8:0::1');
+ assert.equal(ask({forwarded:'for=203.0.113.9;proto=https'}).client,'203.0.113.9');
+ assert.equal(ask({'x-forwarded-for':'10.0.0.1, 10.0.0.2, 203.0.113.9'}).client,'203.0.113.9');
+ assert.equal(ask({'x-forwarded-for':'203.0.113.9',forwarded:'proto=https'}).client,'203.0.113.9');
+});
+
 test('tls: forwarded headers only from configured proxies and never contradicting TLS',()=>{
  const net=networkBoundary({},{tls:true});
  const direct=net.check(req('192.168.1.20'),'/');

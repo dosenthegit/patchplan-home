@@ -4,7 +4,7 @@ import {applicationKey} from './windows-central.mjs';
 
 const day=86400000;
 const civil=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-export const defaults={interval:6,windows:[],teams:[],restrict:false,days:30,securityDays:7,alerts:'',backupHours:0,keep:7};
+export const defaults={interval:6,windows:[],days:30,securityDays:7,alerts:'',backupHours:24,keep:7};
 export function windowOpen(host,rules,now) {
   const relevant=rules.filter(r=>host[r.key]===r.value);
   if (!relevant.length) return true;
@@ -32,10 +32,16 @@ export function alertRecipients(list) {
   return {valid,invalid};
 }
 const time=v=>typeof v==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+// "restrict" and "teams" limited operator accounts. Home has only an administrator, so they never had an effect.
+// Policy files that contain them still start; the shape is checked as before and the values are not used.
+export const retiredSettings=['restrict','teams'];
+export function validRetired(s) {
+  const {restrict=false,teams=[]}=s;
+  return typeof restrict==='boolean' && Array.isArray(teams) && teams.length<=2000 && teams.every(t=>valid(t?.user)&&valid(t.team));
+}
 export function validateSettings(s) {
-  return Number.isInteger(s?.interval??6)&&(s.interval??6)>=1&&(s.interval??6)<=12&&typeof s?.restrict==='boolean' && Array.isArray(s.teams)&&s.teams.length<=2000 &&
-    s.teams.every(t=>valid(t?.user)&&valid(t.team)) &&
-    Array.isArray(s.windows)&&s.windows.length<=500 && s.windows.every(w=>
+  return Number.isInteger(s?.interval??6)&&(s.interval??6)>=1&&(s.interval??6)<=12&&
+    Array.isArray(s?.windows)&&s.windows.length<=500 && s.windows.every(w=>
       ['team','system','group'].includes(w?.key)&&valid(w.value)&&time(w.start)&&time(w.end)&&w.start!==w.end&&
       Array.isArray(w.days)&&w.days.length>0&&w.days.length<=7&&w.days.every(n=>Number.isInteger(n)&&n>=0&&n<=6)) &&
     ['days','securityDays','keep','backupHours'].every(k=>Number.isInteger(s[k])&&s[k]>=(k==='backupHours'?0:1)&&s[k]<=(k==='keep'?90:k==='backupHours'?168:365)) &&
@@ -44,31 +50,13 @@ export function validateSettings(s) {
 
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {
   const q=sql=>db.prepare(sql);
-  const settings=()=>{if(lockedPolicy)return {...structuredClone(lockedPolicy),revision:0,locked:true};const r=q('SELECT * FROM ops_config WHERE id=1').get();return r?{...defaults,...JSON.parse(r.settings),revision:r.revision}:{...defaults,revision:0};};
-  const teams=(s,user)=>new Set(s.teams.filter(x=>x.user===user).map(x=>x.team));
-  const allow=(s,user,h)=>!s.restrict || !user || teams(s,user).has(h.team);
-  function permitted(id,plan,now,scan=false){
-    const s=settings();
-    if(!s.restrict&&!s.windows.length)return true;
+  const settings=()=>{if(lockedPolicy)return {...structuredClone(lockedPolicy),revision:0,locked:true};const r=q('SELECT * FROM ops_config WHERE id=1').get();const saved=r&&JSON.parse(r.settings);
+    return {...defaults,...Object.fromEntries(Object.keys(defaults).filter(k=>saved&&Object.hasOwn(saved,k)).map(k=>[k,saved[k]])),revision:r?.revision??0};};
+  // A job goes only to a host that is still in the inventory, whatever the policy says. Then the maintenance
+  // windows decide. Asked when a job is offered and again when the agent confirms it.
+  function permitted(id,now,scan=false){
     const h=workspace().hosts.find(h=>h.id===id);
-    return h && allow(s,q('SELECT actor FROM ops_owner WHERE plan=?').get(plan)?.actor,h) && (scan || windowOpen(h,s.windows,now));
-  }
-  function authorize(principal,path,body){
-    const s=settings();
-    if (!s.restrict || principal.role==='admin') return;
-    const owned=teams(s,principal.id);
-    const available=new Set(workspace().hosts.filter(h=>owned.has(h.team)).map(h=>h.id));
-    const action=path.slice('/api/schedule/'.length);
-    let ids=[];
-    if (['inventory/rescan','install-all','vulnerabilities','release'].includes(action)) ids=[body.host];
-    if (action==='patches'&&Array.isArray(body.selected)) ids=body.selected.map(x=>x?.host);
-    if (action==='plans'&&body.scope==='selected'&&!body.dynamic&&Array.isArray(body.targets)) ids=body.targets;
-    if (['cancel','delete','edit'].includes(action)){
-      const plan=q('SELECT targets FROM schedule_plan JOIN ops_owner ON plan=id WHERE id=? AND actor=?').get(body.id??'',principal.id);
-      if(plan && (action!=='edit'||body.scope==='selected'&&!body.dynamic&&Array.isArray(body.targets)))
-        ids=[...JSON.parse(plan.targets).map(t=>t.id),...(action==='edit'?body.targets:[])];
-    }
-    if(!ids.length||!ids.every(id=>available.has(id))) throw new ErrorType('Team access requires explicit hosts from your assigned teams. Shared operations require an administrator.',403);
+    return !!h && (scan || windowOpen(h,settings().windows,now));
   }
   const insert=q('INSERT INTO ops_change(host,channel,at,package,before,after) VALUES(?,?,?,?,?,?)');
   function track(host,channel,section,at){
@@ -178,7 +166,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,expect,settings,authorize,permitted,track,observe,health,history,save(s){
+  return {overdue,expect,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();

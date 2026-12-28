@@ -35,16 +35,23 @@ function fixture(t,policy={}){
   return {db,schedules,advance:ms=>now+=ms,serverPolicy};
 }
 test('deployment settings ignore modified database and reject policy writes',t=>{
-  const f=fixture(t,{restrict:true,teams:[{user:'sam',team:'Ops'}],contactThreshold:72});
-  assert.equal(f.schedules.ops.settings().restrict,true);
+  const f=fixture(t,{interval:3,contactThreshold:72});
   assert.equal(f.schedules.ops.settings().locked,true);
-  f.db.prepare('INSERT INTO ops_config VALUES(1,5,?)').run(JSON.stringify({restrict:false,interval:1}));
-  assert.equal(f.schedules.ops.settings().interval,6);
-  assert.equal(f.schedules.ops.settings().restrict,true);
-  assert.throws(()=>f.schedules.ops.save({...f.schedules.ops.settings(),restrict:false}),/deployment-managed/);
-  assert.equal(loadServerPolicy('').settings.restrict,false);
-  for(const p of [{dnsEnrollment:'true'},{contactThreshold:0},{restrict:'false'},{command:'x'}])
+  f.db.prepare('INSERT INTO ops_config VALUES(1,5,?)').run(JSON.stringify({restrict:false,interval:1,alerts:'other@example.org'}));
+  assert.equal(f.schedules.ops.settings().interval,3);
+  assert.equal(f.schedules.ops.settings().alerts,'');
+  assert.throws(()=>f.schedules.ops.save({...f.schedules.ops.settings(),alerts:'other@example.org'}),/deployment-managed/);
+  assert.deepEqual(loadServerPolicy('').retired,[]);
+  for(const p of [{dnsEnrollment:'true'},{contactThreshold:0},{restrict:'false'},{command:'x'},{teams:[{user:'sam'}]},{teams:'Ops'},{restrict:null}])
     assert.throws(()=>policyDocument(JSON.stringify(p)));
+});
+test('a policy file with the retired operator settings still starts; they are named, not used',()=>{
+  const old={interval:4,restrict:true,teams:[{user:'sam',team:'Ops'}],windows:[{key:'team',value:'Ops',days:[6],start:'22:00',end:'04:00'}]};
+  const p=policyDocument(JSON.stringify(old));
+  assert.deepEqual([p.retired,p.restrict],[['restrict','teams'],true]);
+  assert.deepEqual([p.settings.interval,p.settings.windows,'restrict' in p.settings,'teams' in p.settings],[4,old.windows,false,false]);
+  assert.deepEqual(policyDocument('{"restrict":false}').retired,['restrict']);
+  assert.equal(policyDocument('{"restrict":false}').restrict,false);
 });
 
 test('Home has no certificate or DNS enrollment (N-12)',t=>{

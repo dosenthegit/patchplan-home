@@ -43,7 +43,8 @@ export function vulnerabilities(db, central) {
     nextInput(now, platform=null) {
       return query(`SELECT i.host,i.lease AS id,i.payload,s.expires-86400000 AS evidenceReceived FROM trivy_input i JOIN trivy_scan s ON s.host=i.host
         JOIN schedule_runner r ON r.host=i.host AND r.channel=CASE json_extract(i.payload,'$.platform') WHEN 'windows' THEN 'windows-update' ELSE 'linux' END
-        WHERE s.lease=i.lease AND s.expires>? AND (? IS NULL OR
+        WHERE s.lease=i.lease AND s.expires>? AND EXISTS(SELECT 1 FROM rollout_workspace w,json_each(w.payload,'$.hosts') h
+          WHERE w.id=1 AND h.value->>'id'=i.host) AND (? IS NULL OR
         (CASE WHEN json_extract(i.payload,'$.platform')='windows' THEN 'windows' ELSE 'linux' END)=?) ORDER BY i.rowid LIMIT 1`).get(now,platform,platform);
     },
     save(host, body, now) {

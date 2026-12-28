@@ -267,6 +267,9 @@ class World:
         (self.src / 'release/trust-roots.json').write_text(json.dumps({'schemaVersion': 1, 'roots': roots}))
         # Nothing is published here. The real ledger names this version as soon as it is released.
         (self.src / 'release/published-packages.json').write_text('{"schema": "patchplan-home-published-packages-v1", "releases": []}\n')
+        # The story below starts with the first release of the generation, whatever this source is numbered now.
+        package = json.loads((self.src / 'package.json').read_text())
+        (self.src / 'package.json').write_text(json.dumps({**package, 'version': '3.3.0'}, indent=2) + '\n')
         first = self.commit('first')
         policy = json.loads((self.src / 'release/risk-policy.json').read_text())
         policy['initialBaseline'] = first
@@ -658,6 +661,43 @@ def orphan(w, reserved, fault):
     shutil.rmtree(changed.base)
 
 
+def one_pull_request(published):
+    """The ledger entry of the release before comes to main in the version pull request of the next one."""
+    def merged(name, change=None):
+        n = published.copy(published.base.parent / name)
+        n.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
+        n.git('switch', '-q', '-c', 'version')
+        f = n.src / 'package.json'
+        f.write_text(f.read_text().replace('"version": "3.3.0"', '"version": "3.3.1"'))
+        n.git('commit', '-qam', 'version')
+        n.git('merge', '-q', '-m', 'ledger of 3.3.0', 'FETCH_HEAD')
+        if change:
+            f = n.src / 'release/published-packages.json'
+            f.write_text(change(f.read_text()))
+            n.git('commit', '-qam', 'changed ledger')
+        n.git('switch', '-q', 'main')
+        n.git('merge', '-q', '--no-ff', '-m', 'one pull request', 'version')
+        n.git('push', '-q', 'origin', 'main')
+        n.ci(run='1002')
+        return n
+    n = merged('one-pull-request')
+    before = n.state()['tags'][PUBLIC]['3.3.0']
+    n.release('2005')
+    n.assert_published('3.3.1')
+    assert n.state()['tags'][PUBLIC]['3.3.0'] == before
+    entries = json.loads((n.src / 'release/published-packages.json').read_text())['releases']
+    assert [e['product'] for e in entries] == ['3.3.0', '3.3.1'] and len({e['releaseIndexSha256'] for e in entries}) == 1
+    shutil.rmtree(n.base)
+    empty = '{"schema": "patchplan-home-published-packages-v1", "releases": []}\n'
+    digest, commit = entries[0]['releaseIndexSha256'], entries[0]['commit']
+    for name, change in (('entry-removed', lambda text: empty), ('entry-changed', lambda text: text.replace(digest, '6' * 64)), ('entry-of-other-commit', lambda text: text.replace(commit, '7' * 40))):
+        n = merged(name, change)
+        n.plan(run='2005', ok=False, needle='an entry of an earlier commit was changed or removed')
+        assert '3.3.1' not in n.state()['tags'][PUBLIC]
+        shutil.rmtree(n.base)
+    print('PASS (simulated): the ledger entry in the version pull request of the next release is enough; an entry that is removed or changed on the way is refused')
+
+
 def refusals(signed, ready, published):
     count = 0
 
@@ -947,6 +987,7 @@ if __name__ == '__main__':
         signed, ready, published, w = normal(work)
         next_releases(w)
         interrupted(ready)
+        one_pull_request(published)
         refusals(signed, ready, published)
     finally:
         shutil.rmtree(work, ignore_errors=True)

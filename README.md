@@ -1,10 +1,12 @@
-# Patchplan Home Edition 3.3.0
+# Patchplan Home Edition 3.4.0
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**3.3.0 is an official production release, published on 26 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Verified release record](docs/release-3.3.0/RELEASE-READINESS.md). The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+**3.4.0 is prepared in this source and not published.** It changes only the server; agents, Guard and packages stay 3.3.0 ([changelog](CHANGELOG.md), [upgrade](docs/MAINTENANCE.md#from-330-to-340)).
 
-3.3.0 starts a new generation. All components have version 3.3.0 ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
+**The latest official production release is 3.3.0, published on 26 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0) · [Verified release record](docs/release-3.3.0/RELEASE-READINESS.md). The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+
+3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 
 | Document | For |
 |---|---|
@@ -22,7 +24,7 @@ Home is a standalone, self-hosted project for Linux and Windows patch management
 The published server image is Linux AMD64 (x86-64). The Linux agents support AMD64 and ARM64, and the Windows agents support x64. No local build, compiler, signing key or Docker socket is required for the server.
 
 1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.3.0). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
-2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image for 3.3.0 is:
+2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image of the latest published release, 3.3.0, is:
 
    ```text
    ghcr.io/dosenthegit/patchplan-home@sha256:7a3e49c4a137612492a9e11e6a82ced91f551a512b49764d71efa11dbcb90500
@@ -50,7 +52,7 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
    PATCHPLAN_HOME_PASSWORD=
    ```
 
-   Replace the example origin with your own DNS name and arrange a trusted TLS certificate. Set a unique administrator password (at least 16 characters recommended; the application requires at least 12 characters and at most 512 bytes). Leave the password variable empty when using the recommended [password file](#passwords-in-files). Never commit deployment configuration or credentials.
+   Replace the example origin with your own DNS name and arrange a trusted TLS certificate. Set a unique administrator password (at least 16 characters recommended; the application requires at least 12 characters and at most 512 bytes). A second factor is optional and recommended: [Two-factor sign-in](docs/MAINTENANCE.md#two-factor-sign-in). Leave the password variable empty when using the recommended [password file](#passwords-in-files). Never commit deployment configuration or credentials.
 
 5. Configure the reverse proxy and firewall according to [Network boundary and transport](#network-boundary-and-transport-330). A remote proxy on a shared LAN must use a TLS-protected backend. Do not publish the administrator login directly to the internet.
 6. Pull and start the approved image. The following example uses the password-file overlay and a proxy on the same Docker host:
@@ -69,6 +71,8 @@ The published server image is Linux AMD64 (x86-64). The Linux agents support AMD
 7. Verify the network boundary before signing in. Check container health, the HTTPS login, and that unauthorized direct backend access is blocked. Then [install agents](#install-an-agent-normal-workflow) with a new one-time enrollment code and independently verified release trust information.
 
 ### Optional server policy and email notifications
+
+Automatic database backups run every 24 hours by default and seven copies are kept on the data volume. They do not replace an external backup. Email alerts are off until SMTP and recipients are configured; the GUI and the log say so.
 
 Settings policy fields are read-only by design, including Email alerts. Configure permanent recipients and other policy values in a private, read-only `server-policy.json` using the supplied `compose.policy.yaml` overlay or an equivalent bind mount. See [Server policy](docs/SERVER-POLICY.md) for installation, defaults and all supported keys. Configure SMTP separately using [SMTP setup](docs/SMTP.md), which supports compatible providers and includes Gmail only as an example. A test email does not save automatic alert recipients. Preserve the existing Compose selection and recreate the workspace without building.
 
@@ -124,7 +128,7 @@ An HTTPS URL in `PATCHPLAN_ORIGIN` does not prove that traffic to the server is 
 
 `PATCHPLAN_HOME_ALLOW_HTTP=true` is a test mode only and must not be used in production.
 
-For either proxy mode, preserve Host, set exactly one `X-Forwarded-Proto: https` and pass Authorization unchanged. Do not set an `X-Forwarded-Host` different from Host. The proxy must control the forwarded client address; do not allow clients to supply trusted forwarded headers. Restrict the backend port to the expected source with a firewall that applies to Docker.
+For either proxy mode, preserve Host, set exactly one `X-Forwarded-Proto: https` and pass Authorization unchanged. Do not set an `X-Forwarded-Host` different from Host. The proxy must control the forwarded client address; do not allow clients to supply trusted forwarded headers. Set one kind of header and remove the other: a proxy that writes `X-Forwarded-For` must delete `Forwarded` from the request. If both name a client and the addresses differ, the server answers 400. Restrict the backend port to the expected source with a firewall that applies to Docker.
 
 After deployment, check from another LAN host. Substitute your own backend address, port and origin. These examples apply to proxy deployments (for a TLS backend, also check that the direct HTTPS port cannot be reached from an unauthorized LAN host):
 
@@ -177,11 +181,12 @@ TLS does not replace access restrictions. In `loopback-proxy` and `isolated-http
 
 ### What the login protects, and what it does not
 
-Home has one administrator account with a password; there is no second factor. Failed logins are limited per source address and in total. Behind a proxy the server sees the real address only if `PATCHPLAN_TRUSTED_PROXIES` covers the proxy **and** the proxy adds the client address to `X-Forwarded-For`. If either is missing, all clients share one source: someone who guesses passwords can then lock out the administrator for a while. Therefore:
+Home has one administrator account with a password and, if you switch it on, an authentication code (TOTP). Without the second factor a known password is enough. Failed logins are limited per source address and in total. Behind a proxy the server sees the real address only if `PATCHPLAN_TRUSTED_PROXIES` covers the proxy **and** the proxy adds the client address to `X-Forwarded-For`. If either is missing, all clients share one source: someone who guesses passwords can then lock out the administrator for a while. Therefore:
 
 - Do not expose the login to the internet. Use a VPN, or an access rule or authentication in the proxy. Agents only need `/api/runner/` and `/install/`.
 - Configure the forwarded address and check that `PPH_AUTH` lines in the log show the real client address.
 - Use a unique password of at least 16 characters in a secret file.
+- Switch on the [second factor](docs/MAINTENANCE.md#two-factor-sign-in). It does not protect against a phishing page that passes the code on at once, or against a stolen session.
 
 ### Older installations
 
@@ -189,7 +194,7 @@ A database from before 3.3.0 is refused with `PPH_DATABASE_UNSUPPORTED` and not 
 
 ### Restore a backup
 
-For routine backups, create a snapshot in the GUI and export it to storage outside the Docker volume. Keep the deployment configuration and secret files in protected backup storage. See [server upgrades](docs/MAINTENANCE.md#upgrade-the-server) before updating. Use the same Compose project and selected overlays for these commands.
+The server makes a verified backup every 24 hours and keeps seven (`backupHours` and `keep` in the [server policy](docs/SERVER-POLICY.md)); you can also make one in Settings, Backup. These copies are on the same volume as the database: export them to storage outside the Docker volume. Keep the deployment configuration and secret files in protected backup storage. See [server upgrades](docs/MAINTENANCE.md#upgrade-the-server) before updating. Use the same Compose project and selected overlays for these commands.
 
 Snapshots are stored in `/data/backups` (`patchplan-<timestamp>-<uuid>.sqlite`). Restore always writes to a new file, `/data/restored.sqlite`, and requires an explicit agent-token choice:
 
@@ -202,7 +207,7 @@ docker compose run --rm --no-deps --entrypoint sh workspace -c \
 docker compose start workspace
 ```
 
-`keep` compares against the current database (`/data/patchplan-home.sqlite`) to ensure that a token revoked after the snapshot never becomes valid again. If there is no readable current database, for example after disk failure, `keep` is rejected and only `revoke` is available. Plans and report delivery are paused in the restored database, queued jobs are cancelled and active jobs are marked unknown. The previous database remains in `pre-restore-<timestamp>/`. Sessions end when the server restarts. The restore is recorded in the restored database's security audit log.
+`keep` compares against the current database (`/data/patchplan-home.sqlite`) to ensure that a token revoked after the snapshot never becomes valid again. If there is no readable current database, for example after disk failure, `keep` is rejected and only `revoke` is available. Plans and report delivery are paused in the restored database, queued jobs are cancelled and active jobs are marked unknown. The previous database remains in `pre-restore-<timestamp>/`. The state of the second factor in `/data/sign-in/` is not touched; if you restore the whole volume instead, [make a new key](docs/MAINTENANCE.md#two-factor-sign-in). Sessions end when the server restarts. The restore is recorded in the restored database's security audit log.
 
 ## Signed agent packages
 

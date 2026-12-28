@@ -1,4 +1,4 @@
-# Deployment-managed server policy (Home 3.3.0)
+# Deployment-managed server policy (Home 3.4.0)
 
 The Home server loads its policy at startup from `PATCHPLAN_SERVER_POLICY_FILE`. Without a file it uses the built-in defaults. Policy fields in Settings are intentionally read-only, even for an administrator. The SMTP test is separate and does not save alert recipients.
 
@@ -71,10 +71,8 @@ Copy this JSON into a private `server-policy.json` if you want an explicit start
   "interval": 6,
   "days": 30,
   "securityDays": 7,
-  "backupHours": 0,
+  "backupHours": 24,
   "keep": 7,
-  "restrict": false,
-  "teams": [],
   "windows": []
 }
 ```
@@ -86,24 +84,15 @@ Copy this JSON into a private `server-policy.json` if you want an explicit start
 | `interval` | 6 | Integer 1–12 hours; inventory interval. Failed/partial update scans retry after one hour. |
 | `days` | 30 | Integer 1–365 days; other patch deadline from first offer. |
 | `securityDays` | 7 | Integer 1–365 days; security patch deadline from first offer. |
-| `backupHours` | 0 | Integer 0–168 hours; automatic SQLite backup interval, 0 disables automatic backups. |
-| `keep` | 7 | Integer 1–90; backup copies to retain. |
-| `restrict` | false | Boolean; restrict operator actions to assigned teams, not read access. |
-| `teams` | `[]` | Array, up to 2000 mappings of exact `user` account ID and `team` name. |
+| `backupHours` | 24 | Integer 0–168 hours; automatic SQLite backup interval. An explicit 0 disables automatic backups. The default was 0 in 3.3.0. |
+| `keep` | 7 | Integer 1–90; backup copies to retain. An old copy is removed only after a new one has been verified, so there is room for one more while a backup runs. |
 | `windows` | `[]` | Array, up to 500 maintenance rules. |
 
-Unknown top-level keys, invalid JSON or invalid values fail policy loading at startup. Numbers and booleans must not be quoted. Team/user names and window values must be nonempty trimmed strings, at most 256 characters, without ASCII control characters U+0000–U+001F.
+Unknown top-level keys, invalid JSON or invalid values fail policy loading at startup. Numbers and booleans must not be quoted. Window values must be nonempty trimmed strings, at most 256 characters, without ASCII control characters U+0000–U+001F.
 
-### Team access
+### Retired: `restrict` and `teams`
 
-```json
-{
-  "restrict": true,
-  "teams": [{"user": "operator-account-id", "team": "Operations"}]
-}
-```
-
-Use actual account IDs and exact team names. Unassigned operators cannot schedule jobs under this restriction; shared operations require an administrator. This is a server-side operational restriction, not a local agent permission grant.
+These keys limited operator accounts. Home has only an administrator, whom they never limited, so 3.4.0 has removed them. A policy file that contains them still starts; the log names them with `PPH_POLICY` and, for `"restrict": true`, says that it had no effect. Remove them when you next edit the file (3.3.0 does not need them either). The team of a host is still a label, a filter and a key for maintenance windows. To limit what a host accepts, use its local profile.
 
 ### Maintenance windows
 
@@ -119,7 +108,21 @@ Keys are `team`, `system` or `group`; matching is exact. `days` contains 1–7 i
 
 ## Email alerts and SMTP
 
-Automatic alerts cover offline agents, failed/unknown/action-required jobs or installations and pending restarts. A successful SMTP test verifies submission, not automatic recipient configuration or inbox delivery. See [SMTP setup](SMTP.md) for provider-neutral transport configuration and a Gmail example. After setting `alerts`, verify the recipients in Settings > Notifications and observe a real alert when a relevant condition occurs; do not deliberately disrupt production hosts to generate a test. Alert delivery status is shown in that tab.
+Automatic alerts cover offline agents, failed/unknown/action-required jobs or installations, pending restarts and failed automatic backups. An unbroken series of failed backups is one alert; after a backup has succeeded, a new failure is a new alert. Who has accepted an alert gets it once; the others are tried again. While the database cannot be read or written, this is kept in memory, the GUI and the log (`PPH_STATE`) say so, and it is joined with the earlier record and saved as soon as possible. A failed backup is mailed even when the state of the hosts or the earlier alerts cannot be read. Alerts about hosts then wait: none is sent, resolved or forgotten, and the GUI and the log (`PPH_ALERTS`) say that the alerts are incomplete. If the server stops before the status is saved, or before the answer of the mail server has arrived, an alert can come twice: mail and database cannot be made to agree in every crash. Without recipients or SMTP nothing is sent: Operations and Settings show a warning and the log has `PPH_ALERTS`. A successful SMTP test verifies submission, not automatic recipient configuration or inbox delivery. See [SMTP setup](SMTP.md) for provider-neutral transport configuration and a Gmail example. After setting `alerts`, verify the recipients in Settings > Notifications and observe a real alert when a relevant condition occurs; do not deliberately disrupt production hosts to generate a test. Alert delivery status is shown in that tab.
+
+### Recipients and data
+
+Alert recipients can be changed only in this file, so that a stolen administrator session cannot silence or redirect alerts. Scheduled reports are different: an administrator chooses their recipients in the GUI, and a report contains host names and patch status. A stolen session can therefore send reports to any address.
+
+*Not implemented, for a later release:* an optional key in this file with the allowed recipient addresses or domains for reports, test messages and alerts. An entry outside the list would be refused when it is saved and again when it is sent, and a file without the key would behave as today.
+
+## Backup
+
+The server makes a backup when none exists and then every `backupHours`. It checks the free space (the size of the database and at least 16 MiB more), writes a copy under a temporary name, verifies it and only then gives it its final name and removes the oldest one. The check comes before the copy. It is no guarantee: the live database and its log can grow meanwhile. Settings, Backup shows the last success, the last failure and the next planned time. After a failure the server tries again every five minutes and keeps every earlier backup.
+
+The five minutes are measured, so a changed clock does not stop or hurry the attempts. A backup whose time is in the future was made while the clock was wrong (or the clock is wrong now). It is shown apart, does not count for the plan, and is the first to go when old copies are removed. Unfinished copies of a killed process are removed at the next start or backup.
+
+The copies are on the data volume. They help after a mistake, not after the loss of the disk or the host. Copy them, this file, `.env` and the secret files to other protected storage, and [test a restore](../README.md#restore-a-backup).
 
 ## Security boundary
 

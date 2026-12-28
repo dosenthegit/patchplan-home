@@ -1,8 +1,8 @@
-import {refreshed} from './workspace.js?v=3.3.0';
+import {refreshed} from './workspace.js?v=3.4.0';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh } from './auto-refresh.js';
 import { isDemoMode } from './model.js';
-import { showPatchManagement, refreshPatchRows } from './patchhantering.js?v=3.3.0';
+import { showPatchManagement, refreshPatchRows } from './patchhantering.js?v=3.4.0';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
