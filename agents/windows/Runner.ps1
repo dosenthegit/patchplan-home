@@ -46,6 +46,13 @@ function Write-RunnerFailure([System.Management.Automation.ErrorRecord]$Failure)
 function New-Result([string]$State, [string]$Message, [string]$Installed='', [bool]$Reboot=$false, [string]$PackageOutput='', [string]$Code='') {
     return @{state=$State; message=$Message; installed=$Installed; reboot=$Reboot; packageOutput=$PackageOutput; code=$Code}
 }
+# The only result that the server may retry: another installation is confirmed and this attempt has started
+# nothing. Never returned after a license, a download or an installer, and never derived from an error or a text.
+function New-BusyResult([string]$Message) {
+    $result = New-Result 'action' $Message -Code 'PACKAGE_MANAGER_BUSY'
+    $result.retryDisposition = 'SAFE_PRE_MUTATION_BUSY'
+    return $result
+}
 
 function Invoke-JobApi([string]$Operation, [hashtable]$Payload) {
     if ($Operation -eq 'report') {
@@ -334,10 +341,53 @@ function Get-DeliveryDiagnostic {
 }
 # The execute step holds executor.lock exclusively for its whole life, so the Go engine and the
 # local maintenance tool can see that an installation may be running (and never kill it).
+# It takes the lock of both channels, always in the same order and without waiting: Windows Update and WinGet
+# never change the host together, also when the other channel still runs 3.3.0, which looks only at its own
+# lock. Windows releases both when this process ends, in whatever way. $null: one of them is held.
 function Lock-Executor {
-    $path = Join-Path $directory 'executor.lock'
-    try { return [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
-    catch [IO.IOException] { throw 'Another Patchplan installation step is still running.' }
+    $folders = @(foreach ($name in 'PatchplanHomeAgent - Windows Update','PatchplanHomeAgent - WinGet System') {
+        $folder = Join-Path (Split-Path -Parent $directory) $name
+        if ($folder -ieq $directory) { $folder }
+        elseif ([IO.Directory]::Exists($folder)) { Assert-HomePrivatePath $folder; $folder }
+    })
+    if ($folders -inotcontains $directory) { $folders = @($directory) + $folders }
+    $locks = @()
+    try {
+        foreach ($folder in $folders) {
+            $locks += [IO.File]::Open((Join-Path $folder 'executor.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        }
+        return ,$locks
+    } catch {
+        foreach ($lock in $locks) { $lock.Dispose() }
+        if (Test-LockConflict $_.Exception) { return $null }
+        throw
+    }
+}
+function Test-LockConflict($Exception) {
+    while ($Exception.InnerException) { $Exception = $Exception.InnerException }
+    return ($Exception -is [IO.IOException] -and ($Exception.HResult -band 0xffff) -in 32,33)
+}
+# The documented mutex of a Windows Installer transaction. Only its existence is asked: nothing waits for it
+# or takes it. Access denied is an error, not an answer.
+function Test-InstallerTransaction {
+    $mutex = $null
+    $active = [Threading.Mutex]::TryOpenExisting('Global\_MSIExecute', [ref]$mutex)
+    if ($mutex) { $mutex.Dispose() }
+    return $active
+}
+# The last look before the first change of a job. $null: it may start. IsBusy is the documented answer of the
+# Windows Update Agent for the whole computer. Other installers (EXE, MSIX) have no such signal: when one of
+# them is in the way the installation itself fails, and that is never retried.
+function Get-InstallRefusal($UpdateInstaller) {
+    try {
+        # PowerShell can turn an error of a property into $null, so only a real answer counts.
+        $answers = @(Test-InstallerTransaction)
+        if ($UpdateInstaller) { $answers += $UpdateInstaller.IsBusy }
+        if (@($answers | Where-Object { $_ -isnot [bool] }).Count -or -not $answers.Count) { throw 'No answer.' }
+        $busy = $answers -contains $true
+    } catch { return New-Result 'action' 'Could not determine whether another installation is running. Nothing was started.' -Code 'PACKAGE_STATE_UNREADABLE' }
+    if ($busy) { return New-BusyResult 'Another installation is running on this computer. Nothing was started.' }
+    return $null
 }
 function Get-HttpStatus($Exception) {
     while ($Exception) {
@@ -387,6 +437,7 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
     $systemInfo = New-Object -ComObject Microsoft.Update.SystemInfo
     $requiresReboot = [bool]$systemInfo.RebootRequired
     $errors = 0
+    $started = $false # a license, a download or an installation: from then on nothing is "safely busy"
     foreach ($row in $selected) {
         if ($requiresReboot) { $notes.Add('A restart is required before installing more updates.'); break }
         $update = $row.update
@@ -394,6 +445,11 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
             if ($update.InstallationBehavior.CanRequestUserInput) {
                 $notes.Add('Skipped interactive update: ' + $row.label)
                 continue
+            }
+            if (-not $started) {
+                $refusal = Get-InstallRefusal $session.CreateUpdateInstaller()
+                if ($refusal) { return $refusal }
+                $started = $true
             }
             if (-not $update.EulaAccepted) {
                 if ($settings.PSObject.Properties['acceptEulas'] -and $settings.acceptEulas -eq $true) { $update.AcceptEula() }
@@ -580,7 +636,8 @@ function Invoke-GoOperation([string]$Operation, $request) {
             # A failure before the request is an explicit refusal: only a request that may have
             # reached Windows is left open for the engine to observe.
             try { $executorLock = Lock-Executor }
-            catch { return New-Result 'action' 'Another installation step is still running. No restart was requested.' -Code 'PACKAGE_MANAGER_BUSY' }
+            catch { return New-Result 'action' 'The local installation lock is not usable. No restart was requested.' -Code 'PACKAGE_STATE_UNREADABLE' }
+            if (-not $executorLock) { return New-Result 'action' 'Another installation step is still running. No restart was requested.' -Code 'PACKAGE_MANAGER_BUSY' }
             try {
                 if ($request.action -ne 'reboot' -or -not (Test-JobPackages $request)) {
                     return New-Result 'action' 'Invalid restart job.' -Code 'GUARD_JOB_INVALID'
@@ -590,13 +647,15 @@ function Invoke-GoOperation([string]$Operation, $request) {
                 $code = Request-WindowsRestart
                 if ($code -ne 0) { return New-Result 'failed' ('shutdown.exe returned code ' + $code) -Code 'RESTART_FAILED' }
                 return $null
-            } finally { $executorLock.Dispose() }
+            } finally { foreach ($lock in $executorLock) { $lock.Dispose() } }
         }
         'execute' {
             # Held for the whole step; never released early, never killed (H-10). Validation
             # failures before any change return an explicit action result. Any exception makes
             # the worker fail, and the Go engine then reports unknown and sets a hold (N-13).
-            $executorLock = Lock-Executor
+            try { $executorLock = Lock-Executor }
+            catch { return New-Result 'action' 'The local installation lock is not usable. Nothing was started.' -Code 'PACKAGE_STATE_UNREADABLE' }
+            if (-not $executorLock) { return New-BusyResult 'Another Patchplan installation step is running on this computer. Nothing was started.' }
             try {
                 if ($request.action -ne $settings.channel -or -not (Test-JobPackages $request)) {
                     return New-Result 'action' 'Invalid job action or package list.' -Code 'GUARD_JOB_INVALID'
@@ -611,7 +670,7 @@ function Invoke-GoOperation([string]$Operation, $request) {
                 } else {
                     Update-SystemWinGetPackages -Packages $packages -Excluded $excluded
                 }
-            } finally { $executorLock.Dispose() }
+            } finally { foreach ($lock in $executorLock) { $lock.Dispose() } }
         }
     }
 }
@@ -643,6 +702,10 @@ function Update-SystemWinGetPackages([string[]]$Packages, [string[]]$Excluded = 
     }
     $needsReboot = $false
     $failures = 0
+    if ($candidates.Count) {
+        $refusal = Get-InstallRefusal
+        if ($refusal) { return $refusal }
+    }
     foreach ($pkg in $candidates) {
         try {
             $update = Update-WinGetPackage -PSCatalogPackage $pkg -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
@@ -756,7 +819,10 @@ try {
 
     if (-not (Initialize-GoRuntime $PSCommandPath)) { return }
     $windowsEvidence = $settings.channel -eq 'windows-update' -and $script:goReady
-    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true}
+    # With the restricted profile a local signature is bound to one job ID that is known beforehand. Such a
+    # host keeps one ID for the job and gets no automatic retry.
+    $attempts = -not ($settings.PSObject.Properties['profile'] -and $settings.profile -ceq 'restricted')
+    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts}
     if ($null -eq $reply.job -and -not $reply.PSObject.Properties['removal'] -and $reply.PSObject.Properties['inventoryDue'] -and $reply.inventoryDue) {
         $attempt = if ($reply.PSObject.Properties['inventoryAttempt']) { $reply.inventoryAttempt } else { $null }
         if ($attempt) {
@@ -779,7 +845,7 @@ try {
             if ($scanFailure.Length -gt 900) { $scanFailure = $scanFailure.Substring(0,900) }
             Write-RunnerLog 'inventory-failed' @{message=$scanFailure}
         }
-        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;trivyEvidence=$windowsEvidence}
+        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;trivyEvidence=$windowsEvidence}
         if ($attempt) { $inventoryPayload.inventoryAttempt = $attempt }
         if ($scanFailure) { $inventoryPayload.inventoryFailure = $scanFailure }
         else { $inventoryPayload.inventory = $snapshot }

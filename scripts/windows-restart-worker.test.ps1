@@ -7,7 +7,7 @@ $source = Join-Path (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'ag
 $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'New-Result','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor','Invoke-GoOperation') {
+foreach ($name in 'New-Result','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor','Test-LockConflict','Invoke-GoOperation') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     . ([scriptblock]::Create($fn.Extent.Text))

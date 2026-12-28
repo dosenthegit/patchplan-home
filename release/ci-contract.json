@@ -68,6 +68,8 @@
     "ps7.home-tls": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 2},
     "ps51.home-windows-lifecycle": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
     "ps7.home-windows-lifecycle": {"kind": "component", "groups": ["R-WINDOWS"], "count": "marks", "minimum": 1},
+    "ps51.windows-busy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
+    "ps7.windows-busy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
     "ps51.windows-command-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
     "ps7.windows-command-policy": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},
     "ps51.windows-defined-commands": {"kind": "component", "groups": ["R-WINDOWS", "R-SECURITY"], "count": "marks", "minimum": 1},

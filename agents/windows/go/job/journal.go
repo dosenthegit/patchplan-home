@@ -31,7 +31,7 @@ func validEntry(e entry) bool {
 	case "claiming", "executing", "reboot":
 		return e.Result.State == ""
 	case "result":
-		return validState(e.Result.State) && e.Result.ID == e.Offer.ID && e.Result.Message != ""
+		return validState(e.Result.State) && e.Result.ID == e.Offer.ID && e.Result.Message != "" && e.Result.consistent()
 	}
 	return false
 }

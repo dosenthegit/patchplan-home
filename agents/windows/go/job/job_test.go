@@ -20,6 +20,7 @@ type fake struct {
 	reports                   []Result
 	boot                      string
 	active                    bool
+	ready                     Activity
 	executeResult             *Result
 	executeError              error
 	restartRefused            *Result
@@ -66,6 +67,12 @@ func (f *fake) RequestRestart(_ context.Context, o Offer) (*Result, error) {
 	return f.restartRefused, f.restartError
 }
 func (f *fake) ExecutorActive() (bool, string) { return f.active, "stub" }
+func (f *fake) Ready() (Activity, string) {
+	if f.active {
+		return Busy, "stub"
+	}
+	return f.ready, "stub"
+}
 
 const testID = "12345678-1234-1234-1234-123456789012"
 

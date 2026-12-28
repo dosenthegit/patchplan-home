@@ -33,6 +33,8 @@ type Offer struct {
 	Packages    []string `json:"packages"`
 	Excluded    []string `json:"excluded"`
 	Deadline    int64    `json:"deadline"`
+	// Set by a server that gives every attempt its own ID (jobAttemptsV1). Fixed for the life of the job.
+	Attempt int `json:"attempt,omitempty"`
 }
 
 type Result struct {
@@ -43,7 +45,32 @@ type Result struct {
 	Installed     string `json:"installed,omitempty"`
 	PackageOutput string `json:"packageOutput,omitempty"`
 	Reboot        bool   `json:"reboot,omitempty"`
+	// Nothing was started and another installation is confirmed: the only result that the server may retry.
+	RetryDisposition string `json:"retryDisposition,omitempty"`
+	// Only in the report, for a job with an attempt.
+	Reservation     string `json:"reservation,omitempty"`
+	MutationStarted *bool  `json:"mutationStarted,omitempty"`
 }
+
+// SafeBusy may be said only by code that has not yet reached an installer, never as a conclusion from an
+// error, an HRESULT or a text.
+const SafeBusy = "SAFE_PRE_MUTATION_BUSY"
+
+// consistent: a result that claims that nothing was started contains nothing that was.
+func (r Result) consistent() bool {
+	return r.RetryDisposition == "" || r.RetryDisposition == SafeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
+		r.Installed == "" && r.PackageOutput == "" && !r.Reboot
+}
+
+// Activity is what the host says about other installations before a job starts.
+type Activity int
+
+const (
+	Idle        Activity = iota
+	Busy                 // another installation is confirmed
+	RestartOpen          // a requested restart of the host may still happen
+	Unreadable           // cannot be determined: nothing is started, and nobody is told that the host is merely busy
+)
 
 type entry struct {
 	Schema           int    `json:"schema,omitempty"`
@@ -81,7 +108,10 @@ type Host interface {
 	// that the outcome is not known.
 	RequestRestart(context.Context, Offer) (*Result, error)
 	// ExecutorActive reports a running execute worker or Windows Installer transaction.
+	// Any doubt counts as active: this is asked to observe a job, never to start or to retry one.
 	ExecutorActive() (bool, string)
+	// Ready reports what stands against starting a change on this host now, in either channel.
+	Ready() (Activity, string)
 }
 
 type Engine struct {
@@ -165,7 +195,7 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 
 func (e Engine) validOffer(o Offer) bool {
 	if !idPattern.MatchString(o.ID) || !reservationPattern.MatchString(o.Reservation) || o.Deadline <= 0 ||
-		len(o.Packages) > 50 || len(o.Excluded) > 2500 {
+		len(o.Packages) > 50 || len(o.Excluded) > 2500 || o.Attempt < 0 || o.Attempt > 6 {
 		return false
 	}
 	if o.Action == "reboot" {
@@ -206,9 +236,19 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 	if e.Now().UnixMilli() >= current.Offer.Deadline {
 		return e.finish(ctx, current, Result{State: "action", Code: "START_WINDOW_EXPIRED", Message: "The maintenance start window expired."})
 	}
-	if active, why := e.active(nil); active {
-		return e.finish(ctx, current, Result{State: "action", Code: "PACKAGE_MANAGER_BUSY",
-			Message: "Another installation is running (" + why + "). Nothing was started."})
+	switch activity, why := e.Host.Ready(); activity {
+	case Idle:
+	case Busy:
+		busy := Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "Another installation is running (" + why + "). Nothing was started."}
+		if current.Offer.Action != "reboot" {
+			busy.RetryDisposition = SafeBusy
+		}
+		return e.finish(ctx, current, busy)
+	case RestartOpen:
+		return e.finish(ctx, current, Result{State: "action", Code: "RESTART_PENDING", Message: "A restart of the host is open (" + why + "). Nothing was started."})
+	default:
+		return e.finish(ctx, current, Result{State: "action", Code: "PACKAGE_STATE_UNREADABLE",
+			Message: "Could not determine whether another installation is running (" + why + "). Nothing was started."})
 	}
 	if current.Offer.Action == "reboot" {
 		return e.restart(ctx, current)
@@ -219,7 +259,7 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 		return err
 	}
 	result, err := e.Host.Execute(ctx, current.Offer)
-	if err != nil || !validState(result.State) || result.Message == "" {
+	if err != nil || !validState(result.State) || result.Message == "" || !result.consistent() {
 		result = Result{State: "unknown", Code: "OUTCOME_UNKNOWN",
 			Message: "The installation outcome could not be determined. Verify the host locally and request a fresh inventory."}
 	}
@@ -344,8 +384,24 @@ func classify(err error) (string, int) {
 	return "retry", 0
 }
 
-func (e Engine) publish(ctx context.Context, current *entry) error {
+var notStarted = false
+
+// report is what the server gets: the same bytes every time that a result is sent again.
+func report(current *entry) Result {
 	result := current.Result
+	if current.Offer.Attempt == 0 {
+		result.RetryDisposition = "" // the server does not know attempts
+		return result
+	}
+	result.Reservation = current.Offer.Reservation
+	if result.RetryDisposition != "" {
+		result.MutationStarted = &notStarted
+	}
+	return result
+}
+
+func (e Engine) publish(ctx context.Context, current *entry) error {
+	result := report(current)
 	backoff := e.Backoff
 	if backoff == nil {
 		backoff = defaultBackoff

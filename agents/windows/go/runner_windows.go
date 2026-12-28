@@ -95,22 +95,53 @@ func (w worker) ExecutorActive() (bool, string) {
 var openMutex = syscall.NewLazyDLL("kernel32.dll").NewProc("OpenMutexW")
 
 func executorActive(dir string) (bool, string) {
-	if held, _ := exclusiveHeld(filepath.Join(dir, "executor.lock")); held {
-		return true, "execute worker running"
+	activity, why := hostActivity(dir)
+	return activity != job.Idle, why
+}
+
+func hostActivity(dir string) (job.Activity, string) {
+	if held, err := exclusiveHeld(filepath.Join(dir, "executor.lock")); held {
+		return job.Busy, "execute worker running"
+	} else if err != nil {
+		return job.Unreadable, "executor.lock unreadable"
 	}
+	// Only its existence is asked. Waiting for the mutex would take it from an installer that starts now.
 	name, _ := syscall.UTF16PtrFromString(`Global\_MSIExecute`)
 	const synchronize = 0x00100000
-	if h, _, _ := openMutex.Call(synchronize, 0, uintptr(unsafe.Pointer(name))); h != 0 {
+	h, _, err := openMutex.Call(synchronize, 0, uintptr(unsafe.Pointer(name)))
+	if h != 0 {
 		syscall.CloseHandle(syscall.Handle(h))
-		return true, "Windows Installer transaction running"
+		return job.Busy, "Windows Installer transaction running"
+	} else if err != syscall.ERROR_FILE_NOT_FOUND {
+		return job.Unreadable, "Windows Installer state unreadable"
 	}
 	// The other channel shares the host: its requested restart would also interrupt this one.
 	if other := otherChannel(dir); other != "" {
 		if pending, _ := job.RestartPending(other, bootIdentity()); pending {
-			return true, "restart requested by the other channel"
+			return job.RestartOpen, "requested by the other channel"
 		}
 	}
-	return false, ""
+	return job.Idle, ""
+}
+
+// Ready adds the work of the other channel. An execute worker of this release holds executor.lock of both
+// channels. One of 3.3.0 holds only its own, so both are asked. go-job.lock is held while the other engine
+// works and while the other channel is upgraded, repaired or removed.
+func (w worker) Ready() (job.Activity, string) {
+	dir := filepath.Dir(w.config)
+	if activity, why := hostActivity(dir); activity != job.Idle {
+		return activity, why
+	}
+	if other := otherChannel(dir); other != "" {
+		for _, name := range []string{"executor.lock", "go-job.lock"} {
+			if held, err := exclusiveHeld(filepath.Join(other, name)); held {
+				return job.Busy, "the other Windows channel is working"
+			} else if err != nil {
+				return job.Unreadable, name + " of the other Windows channel unreadable"
+			}
+		}
+	}
+	return job.Idle, ""
 }
 
 // otherChannel is the installed agent directory of the other Windows channel, or "".
@@ -142,7 +173,8 @@ func bootIdentity() string {
 }
 
 // exclusiveHeld probes a lock file without disturbing its holder: a sharing violation means
-// another process holds it. A free lock is opened and closed again at once.
+// another process holds it. A free lock is opened and closed again at once. A missing file is free;
+// any other error means that nothing is known.
 func exclusiveHeld(path string) (bool, error) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
@@ -152,8 +184,11 @@ func exclusiveHeld(path string) (bool, error) {
 	if err == syscall.Errno(32) { // ERROR_SHARING_VIOLATION
 		return true, nil
 	}
+	if err == syscall.ERROR_FILE_NOT_FOUND || err == syscall.ERROR_PATH_NOT_FOUND {
+		return false, nil
+	}
 	if err != nil {
-		return false, nil // missing lock file: no worker
+		return false, err
 	}
 	syscall.CloseHandle(h)
 	return false, nil
@@ -174,8 +209,8 @@ func (w worker) RequestRestart(ctx context.Context, offer job.Offer) (*job.Resul
 	// until this process ends, so that no installation starts there while the request is made;
 	// afterwards the open restart in this journal refuses it (executorActive).
 	if other := otherChannel(filepath.Dir(w.config)); other != "" {
-		held, _ := exclusiveHeld(filepath.Join(other, "executor.lock"))
-		if _, err := lockJournal(other); err != nil || held {
+		held, unknown := exclusiveHeld(filepath.Join(other, "executor.lock"))
+		if _, err := lockJournal(other); err != nil || held || unknown != nil {
 			return &job.Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "The other Windows channel is working. No restart was requested."}, nil
 		}
 	}
