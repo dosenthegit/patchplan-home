@@ -117,6 +117,7 @@
    "tests": {
     "agent-amd64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
     "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-amd64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
     "agent-amd64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
     "agent-amd64.agent-crash": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
     "agent-amd64.claim-abandoned": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},
@@ -142,6 +143,7 @@
    "tests": {
     "agent-arm64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
     "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-arm64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
     "agent-arm64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
     "agent-arm64.agent-crash": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
     "agent-arm64.claim-abandoned": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 11},

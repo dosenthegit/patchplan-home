@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'lab'))
 NAME, HOST, NET, LAB = 'pph-lab-container', 'patchplan-lab.example', 'pph-lab-net', 'pph-lab-ci'
 # Not here: inventory and patch-* (need updates of the distribution), kernel-update, reboot, power-loss,
 # upgrade-interrupted, full-disk (need a machine) and long-running-install (90 minutes).
-CASES = ('install-clean', 'local-policy', 'patch-exact', 'interrupted-job', 'agent-crash', 'claim-abandoned', 'outcome-unknown', 'offline-repair', 'online-uninstall',
+CASES = ('install-clean', 'local-policy', 'patch-exact', 'busy-queue', 'interrupted-job', 'agent-crash', 'claim-abandoned', 'outcome-unknown', 'offline-repair', 'online-uninstall',
          'offline-uninstall', 'signed-upgrade', 'rollback', 'revoked-token', 'tampered-package', 'compromised-server')
 now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
@@ -45,7 +45,8 @@ def guest_image(work, base):
     d = work / 'guest'; d.mkdir()
     shutil.copy(work / 'ca.pem', d / 'lab.crt')
     (d / 'Dockerfile').write_text(f'''FROM {base}
-RUN export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps python3 curl ca-certificates tzdata
+RUN export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps python3 curl ca-certificates tzdata unattended-upgrades
+# Its service waits for a shutdown all the time, as on most Debian and Ubuntu hosts. That is no activity (3.4.1).
 COPY lab.crt /usr/local/share/ca-certificates/
 RUN update-ca-certificates && echo {LAB} > /etc/patchplan-lab && systemctl mask apt-daily.timer apt-daily-upgrade.timer
 # No repository but the one that a case makes: the machine has no way out.
@@ -136,7 +137,42 @@ printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpk
         L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); L.plan('linux', ['lab-slow']); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
         need(L.pm.audit() == '', 'package database is consistent')
-    return Container, {**m['CASES'], 'patch-exact': patch_exact}
+    def busy_queue(L):
+        """3.4.1: five orders in a row while another program really uses apt and dpkg. The jobs wait, in order; none is lost or run twice."""
+        L.install('managed'); L.pm.slow(150); names = [f'lab-q{i}' for i in range(1, 6)]
+        L.sh("""set -e; cd /opt/labrepo; for n in %s; do for v in 1.0 2.0; do mkdir -p b/DEBIAN; printf 'Package: %%s\\nVersion: %%s\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' $n $v > b/DEBIAN/control
+dpkg-deb --root-owner-group -b b ${n}_$v.deb >/dev/null; done; rm -r b; dpkg -i ${n}_1.0.deb >/dev/null; rm ${n}_1.0.deb
+printf '%%s\\nFilename: ./%%s_2.0.deb\\nSize: %%s\\nSHA256: %%s\\n\\n' "$(dpkg-deb -f ${n}_2.0.deb)" $n "$(stat -c %%s ${n}_2.0.deb)" "$(sha256sum ${n}_2.0.deb | cut -d' ' -f1)" >> Packages; done""" % ' '.join(names))
+        L.scan(); before = L.pm.packages(); need(set(L.pm.updates()) == {'lab-slow', *names}, 'six updates are due'); admitted = lambda: L.sh("find /var/lib /etc -path '*guard*' -name 'u-*' | wc -l"); start = admitted()
+        # Not Patchplan: an administrator's own apt in a unit of its own. Its maintainer script takes 150 seconds.
+        L.sh('rm -f /var/lib/lab-slow.*; systemd-run --quiet --collect --unit=external-apt --setenv=DEBIAN_FRONTEND=noninteractive apt-get -y --only-upgrade install lab-slow')
+        for _ in range(60):
+            if L.sh('test -s /var/lib/lab-slow.pid', ok=False).returncode == 0: break
+            time.sleep(1)
+        need(L.slow_running(), 'another package operation runs on the host')
+        plans = [L.api('POST', '/api/schedule/patches', dict(channel='linux', package=n, when='now', selected=[dict(host=L.host, version='2.0')], requestId=str(uuid.uuid4()), parallel=1))['id'] for n in names]
+        def rows():
+            runs = {r['plan_id']: r['id'] for r in L.api('GET', '/api/schedule?host=' + L.host)['runs']}
+            return [L.api('GET', f'/api/schedule/result?id={runs[p]}&host={L.host}')['rows'][0] for p in plans]
+        L.cycle(); first, *rest = rows()
+        need(first['state'] == 'waiting' and first['attempts']['count'] == 1 and first['attempts']['history'][0]['outcome'] == 'busy' and first['wait']['reason'] == 'busy', 'the first job waits after one attempt that started nothing')
+        need(all(r['state'] == 'waiting' and r['wait']['reason'] == 'queue' and 'attempts' not in r for r in rest) and [r['wait']['position'] for r in rest] == [2, 3, 4, 5], 'the other four keep their places')
+        need(L.slow_running() and L.pm.version('lab-slow') == '2.0' and L.pm.packages() == {**before, 'lab-slow': '2.0'}, 'the other operation still runs, and no ordered package changed')
+        need(admitted() == start and not L.exists(f"{m['AG']}/hold.json") and not L.exists(f"{m['AG']}/pending.json"), 'no authorization was used up, no hold and no journal are left')
+        end = time.time() + 1500
+        while time.time() < end and any(r['state'] in ('waiting', 'running') for r in rows()):
+            L.cycle(); time.sleep(5)
+            if sum(r['state'] == 'running' for r in rows()) > 1: raise SystemExit('two jobs at a time')
+        done = rows(); need([r['state'] for r in done] == ['installed'] * 5, 'all five orders were carried out: ' + ' '.join(r['state'] for r in done))
+        need(L.slow_done() and L.sh('grep -c start /var/lib/lab-slow.runs') == '1', 'the other operation was neither stopped nor repeated')
+        for n, r in zip(names, done): print('     ', n, '; '.join(f"attempt {x['n']} {time.strftime('%H:%M:%S', time.localtime(x['claimed'] / 1000))} {x['outcome']}" for x in r['attempts']['history']))
+        claims = [r['attempts']['history'][-1]['claimed'] for r in done]
+        need(claims == sorted(claims) and min(b - a for a, b in zip(claims, claims[1:])) >= 60000, 'in the order of the orders, never two admissions in one minute')
+        h = done[0]['attempts']['history']; need(len(h) >= 2 and [x['outcome'] for x in h] == ['busy'] * (len(h) - 1) + ['installed'] and all(len(r['attempts']['history']) == 1 for r in done[1:]), f'the history shows {len(h) - 1} attempts that waited and the one that installed')
+        need(changed(before, L.pm.packages()) == {'lab-slow': '2.0', **dict.fromkeys(names, '2.0')}, 'exactly the ordered packages changed')
+        need(all(L.sh(f"grep -c ' upgrade {n}:all 1.0 2.0' /var/log/dpkg.log") == '1' for n in names), 'dpkg upgraded each of them once')
+        need(int(admitted()) - int(start) == 5, 'Guard admitted five jobs with five IDs'); need(L.pm.audit() == '', 'package database is consistent')
+    return Container, {**m['CASES'], 'patch-exact': patch_exact, 'busy-queue': busy_queue}
 
 
 def main():
