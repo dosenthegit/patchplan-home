@@ -186,7 +186,7 @@ Home has one administrator account with a password and, if you switch it on, an 
 - Do not expose the login to the internet. Use a VPN, or an access rule or authentication in the proxy. Agents only need `/api/runner/` and `/install/`.
 - Configure the forwarded address and check that `PPH_AUTH` lines in the log show the real client address.
 - Use a unique password of at least 16 characters in a secret file.
-- Switch on the [second factor](docs/MAINTENANCE.md#two-factor-sign-in): save the setting once, then `sudo python3 scripts/home-totp.py setup` on the Docker host and scan the QR code. It does not protect against a phishing page that passes the code on at once, or against a stolen session.
+- Switch on the [second factor](docs/MAINTENANCE.md#two-factor-sign-in): save the setting once, then `sudo python3 scripts/home-totp.py setup` on the Docker host, scan the QR code, and recreate the server with your usual start procedure. It does not protect against a phishing page that passes the code on at once, or against a stolen session.
 
 ### Older installations
 
