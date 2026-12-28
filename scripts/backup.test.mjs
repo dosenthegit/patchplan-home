@@ -138,7 +138,12 @@ test('the database refuses every write during a full disk: no unhandled error, o
   const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[]}};
   const start=()=>service(f.db,f.root,schedule,{notify:async to=>{const ok=to.filter(r=>!refuse.has(r));sent.push(...ok);return ok;}},{monotonic:()=>f.mono});
   let s=start();
-  const tick=async ms=>{t.mock.timers.tick(ms);f.mono+=ms;s.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);}; // nobody waits for the results, as in the server
+  const tick=async ms=>{
+    t.mock.timers.tick(ms);f.mono+=ms;
+    s.tick();
+    await new Promise(setImmediate); // let unhandled rejections surface
+    await s.stop(); // settle asynchronous work before advancing the test clock
+  };
   await tick(minute);await s.stop();
   const [good]=f.files();
   disk.full=true;
@@ -200,6 +205,7 @@ function mailing(t,f){ // like the server: nobody waits for a tick; each message
   m.tick=async(ms=minute)=>{
     t.mock.timers.tick(ms);f.mono+=ms;
     m.service.tick();
+    await new Promise(setImmediate); // let unhandled rejections surface
     await m.service.stop(); // wait for both tasks started by this tick
     return m.service.status();
   };
@@ -303,10 +309,17 @@ test('the database comes back while a message is on its way: the earlier alerts 
   let answer;const sent=[];
   const s=service(f.db,f.root,{rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[host]}},
     {notify:(to,text)=>{sent.push(text);return new Promise(r=>answer=()=>r(to));}},{monotonic:()=>f.mono});
-  const tick=async()=>{t.mock.timers.tick(minute);f.mono+=minute;s.tick();for(let i=0;i<50;i++)await new Promise(setImmediate);};
-  await tick();await tick();
+  const tick=()=>{t.mock.timers.tick(minute);f.mono+=minute;s.tick();};
+  tick();
+  assert.equal(answer,undefined,'no message before the first backup failure');
+  await s.stop();
+  tick();
+  assert.equal(typeof answer,'function','the message is now in flight');
   f.db.exec('ALTER TABLE gone RENAME TO ops_state');
-  s.status();await tick();answer();await tick();await tick();
+  s.status();tick(); // restore while the SMTP promise is deliberately pending
+  answer();await s.stop();
+  tick();await s.stop();
+  tick();await s.stop();
   assert.deepEqual(sent,[failed]);
   const {keys,missing}=JSON.parse(f.db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value);
   assert.deepEqual([keys.toSorted(),missing],[[offline,since(old)].sort(),undefined]);
