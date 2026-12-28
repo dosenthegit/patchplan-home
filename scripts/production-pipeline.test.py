@@ -12,6 +12,7 @@ import re
 import runpy
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 from unittest.mock import patch
@@ -494,6 +495,35 @@ def package_history(work):
     print('PASS: package history needs agreement of ledger, reservations, registry and GitHub releases; changed content, missing entries and unprovable releases are refused')
 
 
+def ledger_check(work):
+    """Rapid CI: the ledger of a change against the commit before, with the real program and real Git commits."""
+    repo=work/'repo';(repo/'scripts').mkdir(parents=True);(repo/'release').mkdir()
+    for name in ('check-ledger.py','release-gate.py'):(repo/'scripts'/name).write_bytes((ROOT/'scripts'/name).read_bytes())
+    git=lambda *a:subprocess.run(['git','-C',repo,'-c','user.name=t','-c','user.email=t@t',*a],check=True,capture_output=True,text=True).stdout.strip()
+    git('init','-q','-b','main')
+    one,two,three=({'product':v,'packages':'3.3.0','releaseIndexSha256':'a'*64,'commit':c*40} for v,c in (('3.3.0','a'),('3.4.0','b'),('3.5.0','c')))
+    def commit(entries,raw=None):
+        (repo/'release/published-packages.json').write_text(raw if raw is not None else json.dumps({'schema':'patchplan-home-published-packages-v1','releases':entries}))
+        git('add','-A');git('commit','-q','--allow-empty','-m','x')
+    commit([one,two]);start=git('rev-parse','HEAD')
+    def check(entries,needle=None,raw=None,between=None):
+        git('reset','-q','--hard',start)
+        if between:commit(between)
+        commit(entries,raw)
+        done=subprocess.run([sys.executable,'-I',repo/'scripts/check-ledger.py',git('rev-parse','HEAD^1')],capture_output=True,text=True)
+        assert (done.returncode==0)==(needle is None) and (needle or 'PASS') in done.stdout+done.stderr,(done.stdout,done.stderr,needle)
+    check([one,two]);check([one,two,three])
+    check([one],'was changed or removed');check([one,{**two,'commit':'d'*40}],'was changed or removed');check([two,one],'not the first ones')
+    check([three,one,two],'not the first ones');check([one,two,{**three,'product':'3.4.0'}],'twice');check([one,two,{**three,'commit':'x'}],'invalid entry')
+    check(None,'cannot be verified',raw='{}');check(None,'cannot be verified',raw='')
+    check([one,two],'was changed or removed',between=[one,two,three])  # removed again by a later commit of the same change
+    # A merge commit, as GitHub makes it for a pull request that began before the newest entry.
+    git('reset','-q','--hard',start);git('checkout','-q','-b','old');(repo/'x').write_text('x');git('add','-A');git('commit','-qm','x')
+    git('checkout','-q','main');commit([one,two,three]);git('merge','-q','--no-ff','-m','m','old')
+    assert '3 published versions, 0 new' in subprocess.run([sys.executable,'-I',repo/'scripts/check-ledger.py',git('rev-parse','HEAD^1')],check=True,capture_output=True,text=True).stdout
+    print('PASS: a change of the ledger may only add entries at the end; changed, removed, moved, repeated and malformed ones are refused')
+
+
 def registry_access(work):
     """SIMULATED: the one-time check of the package rights against a fake registry that only answers."""
     fake=work/'bin';fake.mkdir();calls=work/'calls'
@@ -530,10 +560,27 @@ Path(a[a.index('--output')+1]).write_text(body);print(code,end='')
     print('PASS (simulated): the one-time check finds each wrong package right, asks only the disposable and the private package, and cancels every upload that it may begin')
 
 
+def rapid_ci(rapid,ci):
+    """One job without a condition, for every change, that only reads; its tests are started as in the complete CI."""
+    head,body=rapid.split('\njobs:\n',1)
+    assert head.split('\non:\n',1)[1]=='  pull_request:\n    branches: [main]\n  push:\n    branches: [main]\n  workflow_dispatch:\npermissions:\n  contents: read'
+    assert re.findall(r'^  ([a-z-]+):$',body,re.M)==['rapid-readiness'] and 'permissions' not in body and not re.search(r'secrets\.|github\.token|environment:|upload-artifact|attest|matrix',body)
+    assert re.findall(r'^ +if: .*$',body,re.M)==['        if: always()'] and body.index('if: always()')>body.index('- name: Summary')
+    assert re.findall(r'runs-on: (.*)',body)==['ubuntu-24.04'] and body.count('actions/checkout@')==body.count('persist-credentials: false')==1
+    assert body.index('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"')<body.index('check-ledger.py "$(git rev-parse HEAD^1)"')<body.index('setup-go')
+    assert set(re.findall(r'uses: .*',rapid))<=set(re.findall(r'uses: .*',ci))
+    for command in re.findall(r'^ +(python3 -I scripts/ci-evidence\.py run .*|GOOS=.*|go -C .*|npm ci .*|GOBIN=.*)$',rapid,re.M):
+        assert ' '+command+'\n' in ci or 'run: '+command+'\n' in ci,command
+    suites=lambda text:re.search(r'for t in ([a-z0-9 -]+); do',text)[1].split()
+    # Left to the complete CI: the simulated releases (minutes) and the lab driver (needs qemu-img).
+    assert sorted(suites(rapid))==sorted(set(suites(ci))-{'release-flow','lab-driver'})
+    assert 'set -euo pipefail\n          for t in ' in rapid and 'done | xargs -P 4 -I{} bash -c ' in rapid and rapid.count('set -euo pipefail')==rapid.count('run: |')-1
+
+
 def static():
     """The workflow itself: one start, the order of the jobs, the rights and the secret of each."""
     names={p.name for p in (ROOT/'.github/workflows').glob('*')}
-    assert names=={'ci.yml','production-release.yml','registry-access.yml','trivy-review.yml'},names
+    assert names=={'ci.yml','rapid-ci.yml','production-release.yml','registry-access.yml','trivy-review.yml'},names
     wf=(ROOT/'.github/workflows/production-release.yml').read_text()
     ci=(ROOT/'.github/workflows/ci.yml').read_text()
     head,body=wf.split('\njobs:\n',1)
@@ -581,7 +628,7 @@ def static():
     assert re.search(r'^    env:\n      POLICY_REVISION: \$\{\{ vars\.PATCHPLAN_POLICY_REVISION \}\}\n    steps:$',job,re.M) and access.count('POLICY_REVISION:')==1
     assert 'secrets.' not in job.split(steps[2],1)[0] and 'scripts/registry-access-check.sh' in steps[2]
     assert not re.search(r'^        if:|always\(\)|failure\(\)|cancelled\(\)|success\(\)',job,re.M) and 'POLICY' not in parts['workflow-identity']
-    others=[(ROOT/'.github/workflows'/n).read_text() for n in ('ci.yml','trivy-review.yml')]
+    others=[(ROOT/'.github/workflows'/n).read_text() for n in ('ci.yml','rapid-ci.yml','trivy-review.yml')]
     assert not any('secrets.' in x or 'packages: write' in x or 'environment:' in x or 'production-' in x.replace('production-pipeline','').replace('production-release.yml','') for x in others)
     for n in ('candidate','accept','publish'):
         block=jobs[n];env=block.split('    env:\n',1)[1].split('    steps:\n',1)[0]
@@ -591,7 +638,9 @@ def static():
     for name in ('candidate-${{ github.run_attempt }}-NOT-RELEASE-APPROVED','release-evidence-${{ github.run_attempt }}','release-receipt-${{ github.run_attempt }}'):
         assert wf.count('name: '+name+'\n')==1,name
     assert all(f'needs.{n}.outputs.attempt' in wf and '      attempt: ${{ github.run_attempt }}\n' in jobs[n] for n in ('candidate','accept'))
-    for workflow in (wf,ci,access):
+    rapid=(ROOT/'.github/workflows/rapid-ci.yml').read_text()
+    rapid_ci(rapid,ci)
+    for workflow in (wf,ci,access,rapid):
         assert all(re.fullmatch(r'actions/[a-z-]+@[0-9a-f]{40}',ref) for ref in re.findall(r'uses:\s*(\S+)',workflow))
         assert not any(x in workflow for x in ('continue-on-error','|| true','set +e','self-hosted','pull_request_target'))
     assert 'actionlint@v1.7.7' in ci and '.github/workflows/*.yml' in ci
@@ -653,6 +702,6 @@ def static():
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
-        for func in (core,frontend_diagnostics,digest_diagnostics,scan_rule,package_history,registry_access):
+        for func in (core,frontend_diagnostics,digest_diagnostics,scan_rule,package_history,ledger_check,registry_access):
             d=root/func.__name__;d.mkdir();func(d)
     static()
