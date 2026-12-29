@@ -9,16 +9,43 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 3. If the release has a newer database schema, the server first writes `/data/backups/before-schema-<n>-<time>.sqlite`, checks that copy and then migrates in one transaction. An interruption leaves the old schema; start the server again.
 4. Check that you can sign in, that hosts report, and `docker compose logs workspace` for `PPH_` messages.
 
-**Go back:** restore the earlier approved image reference and compatible deployment configuration, pull it and start with `docker compose up -d --no-build workspace`. Keep the same data volume. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the newest `before-schema` file (the log names it; an older one can be the unfinished copy of an interrupted start) to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
+**Go back:** restore the earlier approved image reference and compatible deployment configuration, pull it and start with `docker compose up -d --no-build workspace`. Keep the same data volume. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: go back [through the restore of the older release](#go-back-over-a-database-schema).
 
 | Message | Meaning and action |
 |---|---|
 | `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
-| `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or the copy from before its migration. |
+| `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or [go back](#go-back-over-a-database-schema). |
 | `PPH_DATABASE_UNREADABLE` | Damaged file. Nothing was changed. Restore a snapshot. |
 | `PPH_DATABASE_NOT_CHECKED` | After an unclean stop the check needs room for a temporary copy in the data folder. Nothing was changed. Make room or correct the permissions, then start again. |
 
 Restore a snapshot: README, *Restore a backup*.
+
+### Go back over a database schema
+
+**Never put a `before-schema` copy in place yourself.** It still contains every job that waited and every schedule that was on when the upgrade began. The older server would start them again, also those that have run or were cancelled since, and it would accept agent tokens that were revoked since. The restore of the older release prevents that: it cancels what waited, marks what ran as unknown, switches every schedule and report off, and compares the agent tokens with the newer database.
+
+1. Order nothing more, cancel what waits and let running jobs end.
+2. Put the image reference and the configuration of the older release back, but do not start it.
+3. Stop the server, restore with the older release and start it:
+
+   ```bash
+   docker compose stop workspace
+   docker compose pull workspace
+   docker compose run --rm --no-deps --entrypoint sh workspace -c '
+     set -e; cd /data/backups
+     old=$(ls before-schema-*.sqlite | sort -t- -k4 | tail -n 1)
+     new=patchplan-$(date +%s)000-$(cat /proc/sys/kernel/random/uuid).sqlite
+     cp "$old" "$new"; cd /app; node backup.mjs "$new" --tokens=keep
+     cd /data; d=pre-rollback-$(date +%s); mkdir "$d"
+     mv patchplan-home.sqlite* "$d"/; mv restored.sqlite patchplan-home.sqlite'
+   docker compose up -d --no-build workspace
+   ```
+
+   If one step fails, the next ones do not run and the newer database stays in place: start the newer release again. `--tokens=keep` keeps a token only when the newer database still has the same one. Use `--tokens=revoke` when that database cannot be read; every host then enrolls again.
+4. Compare with the hosts before you order anything. What happened after the upgrade is not in this database; it is kept in `pre-rollback-<time>/`. A job that ran at the upgrade is *unknown* and blocks its host until it is checked and released. Request a new inventory of every host. Enroll hosts again that were enrolled or got a new token after the upgrade.
+5. Switch the schedules on again one by one, with a new start time.
+
+Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
 
 ### From 3.4.0 to 3.4.1
 
@@ -35,11 +62,14 @@ What is different afterwards:
 - *Action required* with `PACKAGE_MANAGER_BUSY_TIMEOUT`: the retries ended. Look at what occupies the package manager of the host. Order the job again when it is idle.
 - `PACKAGE_STATE_UNREADABLE`: the agent could not read the process table, the lock table or a lock file. That is no busy host: look at the protected log of the agent.
 - A Debian or Ubuntu host on which *every* job ended with `PACKAGE_MANAGER_BUSY` needs agent 3.4.1: older agents take the waiting service of unattended-upgrades for a running update. There is no need to stop that service.
+- `CANDIDATE_CHANGED`: the host no longer offers the version that was ordered in *Patches*, or that the first attempt was for. Look at the current updates and order again. For updates that change every day, use a schedule that names the package, or *Install all*. Orders placed before the upgrade name packages only.
+- `CANDIDATE_UNCLEAR`: the package manager was busy and the inventory names no single version, so the job was not tried again.
+- `HOST_HELD`, or a job that waits with *An agent of this host reports a local hold*: the other Windows channel has an outcome that nobody has verified. Check the host, then release the hold of that channel there. A Windows installation that ends without a final answer now holds the host.
 - On a Docker host a package manager inside a container is visible to the agent and counts as busy.
 
 **Switch the retries off:** `"busyRetries": 0` in the [server policy](SERVER-POLICY.md), or *Settings* when the policy is not deployment-managed. Waiting retries end at the next contact or page load; nothing that runs is touched.
 
-**Back to 3.4.0:** stop ordering jobs, cancel what waits, let running jobs end, then go back as described above with the `before-schema-2` copy. Remove `busyRetries` from the policy file first: 3.4.0 refuses to start with a key that it does not know. Jobs from after the upgrade are unknown to the old server; when an agent still has a result for one of them, the server answers 404 and the agent archives it as evidence. Agents of 3.4.1 work with server 3.4.0. If you restore a snapshot instead, waiting jobs are cancelled and running ones need verification, as always. Never delete the state of an agent or of Guard on a host for this.
+**Back to 3.4.0:** stop ordering jobs, cancel what waits, let running jobs end, then [go back over the schema](#go-back-over-a-database-schema). Remove `busyRetries` from the policy file first: 3.4.0 refuses to start with a key that it does not know. All waiting jobs are cancelled and all schedules are off afterwards. Agents of 3.4.1 work with server 3.4.0.
 
 ### From 3.3.0 to 3.4.0
 
