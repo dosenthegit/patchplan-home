@@ -258,7 +258,8 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
     button('Select visible','pick','yes','')+button('Clear visible','pick','no','')+'</div><div id="target-hosts" class="picker-items"></div></div>'+
     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
     field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
-    '<label class="field full"><span><input type="checkbox" name="all" '+(plan&&!plan.packages.length?'checked':'')+'> Install all available updates when the list is empty</span></label></div>'+
+    '<label class="field full"><span><input type="checkbox" name="all" '+(plan&&!plan.packages.length?'checked':'')+'> Install all available updates when the list is empty</span></label>'+
+    '<p class="muted full" id="package-versions">Named packages: each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered, the host installs nothing. All updates: whatever the host offers when it starts. Alpine Linux takes only jobs for all updates. An agent older than 3.4.1 installs what is offered at that moment, also for named packages.</p></div>'+
     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
     'Save schedule',async form=>{
       const saved=await api(plan?'/edit':'/plans',{id:plan?.id,revision:plan?.revision,reschedule:form.has('reschedule'),name:val(form,'name'),action:val(form,'action'),wall:val(form,'wall'),repeat:val(form,'repeat'),window:Number(val(form,'window')),

@@ -450,6 +450,10 @@ function Join-Identities($Identities) {
     [Array]::Sort($list,[StringComparer]::Ordinal)
     return $list -join "`n"
 }
+# With versions, every package of the job has one. A part of them is no order for the rest.
+function Test-JobVersions($Versions, [string[]]$Packages) {
+    return -not $Versions.Count -or -not @($Packages | Where-Object { -not $Versions[$_] }).Count
+}
 function New-UnclearResult([string]$Message) { return New-Result 'action' ($Message + ' Nothing was started.') -Code 'CANDIDATE_UNCLEAR' }
 function New-ChangedResult { return New-Result 'action' 'This computer no longer offers the versions that the job is for. Nothing was started.' -Code 'CANDIDATE_CHANGED' }
 function Get-HttpStatus($Exception) {
@@ -465,6 +469,8 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
     if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'windows-update' $_) }).Count -gt 0) {
         return New-Result 'failed' 'Invalid KB number.' -Code 'GUARD_PACKAGE_INVALID'
     }
+    $versions = Get-JobVersions $Offer
+    if (-not (Test-JobVersions $versions $Packages)) { return New-UnclearResult 'The job does not say which updates of every KB it is for.' }
     $session = New-Object -ComObject Microsoft.Update.Session
     $session.ClientApplicationID = 'Patchplan'
     $searcher = $session.CreateUpdateSearcher()
@@ -488,7 +494,6 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
         }
     }
     # The job is for certain updates: exactly these are offered, no other one under the same KB.
-    $versions = Get-JobVersions $Offer
     foreach ($kb in $versions.Keys) {
         if (-not $matchesKb.ContainsKey($kb)) { continue } # installed or withdrawn: below
         $now = Join-Identities $identities[$kb]
@@ -808,6 +813,8 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
     if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'winget' $_) }).Count -gt 0) {
         return New-Result 'failed' 'Invalid WinGet package ID.' -Code 'GUARD_PACKAGE_INVALID'
     }
+    $versions = Get-JobVersions $Offer
+    if (-not (Test-JobVersions $versions $Packages)) { return New-UnclearResult 'The job does not say which version of every program it is for.' }
     Import-PatchplanWinGetModule
     $before = @(Get-WinGetPackage -AcceptSourceAgreements)
     $candidates = @($before | Where-Object { $_.IsUpdateAvailable -and $_.Id -notin $Excluded -and (@($Packages).Count -eq 0 -or $_.Id -in $Packages) })
@@ -818,7 +825,6 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
     }
     $needsReboot = $false
     $failures = 0
-    $versions = Get-JobVersions $Offer
     if ($versions.Count -and -not (Test-WinGetVersionParameter)) { return New-UnclearResult 'The installed Microsoft.WinGet.Client cannot install a chosen version.' }
     foreach ($id in $versions.Keys) {
         # One installed program with this ID, from the source of the order, with the ordered version as its newest or as the installed one.

@@ -535,7 +535,7 @@ test('a scan request that never returns inventory times out and becomes retryabl
 
 test('patch pages clamp out-of-range requests and stale offers cannot be queued',t=>{
   const f=setup(t), token=f.register('one','winget');
-  const updates=Array.from({length:42},(_,i)=>({id:'Vendor.App'+i,candidate:'2'}));
+  const updates=Array.from({length:42},(_,i)=>({id:'Vendor.App'+i,candidate:'2',source:'winget'}));
   f.poll(token,{inventory:{system:{},updates,repos:[],updateState:'ok',repoState:'ok'}});
   const list=params=>f.api('schedule/patches',null,null,params);
   assert.equal(list({}).rows.length,40);
@@ -544,10 +544,11 @@ test('patch pages clamp out-of-range requests and stale offers cannot be queued'
   const target={channel:'winget',package:'Vendor.App1'};
   const eligible=()=>f.api('schedule/patches/hosts',null,null,target).hosts[0].selectable;
   assert.equal(eligible(),true);
+  const candidate=f.api('schedule/patches/hosts',null,null,target).hosts[0].candidateId;
   f.advance(721*minute);
   assert.equal(eligible(),false);
   assert.throws(()=>f.api('schedule/patches',{...target,requestId:crypto.randomUUID(),when:'now',parallel:1,
-    selected:[{host:'one',version:'2'}]}),error=>error.status===409);
+    selected:[{host:'one',version:'2',candidate}]}),error=>error.status===409);
 });
 
 test('after downtime a recurring job can use today’s window exactly once',t=>{
@@ -566,15 +567,16 @@ test('after downtime a recurring job can use today’s window exactly once',t=>{
 test('a report superseded by completed maintenance cannot schedule the package a second time',t=>{
   const f=setup(t), token=f.register('one','winget');
   const target={channel:'winget',package:'Vendor.App'};
-  const snapshot={system:{},updateState:'ok',repoState:'ok',updates:[{id:target.package,candidate:'2'}],repos:[]};
+  const snapshot={system:{},updateState:'ok',repoState:'ok',updates:[{id:target.package,candidate:'2',source:'winget'}],repos:[]};
   f.poll(token,{inventory:snapshot});
+  const candidate=f.api('schedule/patches/hosts',null,null,target).hosts[0].candidateId;
   f.plan('winget'); f.advance(minute);
   const job=f.poll(token);
   assert.ok(f.claim(token,job));
   f.api('runner/report',{id:job.id,state:'noop',message:'Already current'},token);
   assert.equal(f.api('schedule/patches/hosts',null,null,target).hosts[0].selectable,false);
   assert.throws(()=>f.api('schedule/patches',{...target,requestId:crypto.randomUUID(),when:'now',parallel:1,
-    selected:[{host:'one',version:'2'}]}),error=>error.status===409);
+    selected:[{host:'one',version:'2',candidate}]}),error=>error.status===409);
   assert.equal(f.api('runner/poll',{},token).inventoryDue,true);
   f.advance(minute);
   f.poll(token,{inventory:{...snapshot,updates:[]}});
@@ -1278,7 +1280,7 @@ test('no job of any origin reaches a host that is not in the inventory; policy '
   for(const [path,body] of [['schedule/plans',{name:'x',action:'reboot',targets:['one'],window:60,parallel:1,wall:wallTime(f.time()+minute),repeat:'once',scope:'selected',confirmReboot:true}],
     ['schedule/install-all',{host:'one',channel:'windows-update',confirmed:true}],
     ['schedule/install-all',{host:'one',channels:['windows-update'],confirmed:true,requestId:'0123456789abcdef'}],
-    ['schedule/patches',{channel:'windows-update',package:'KB1234567',when:'now',selected:[{host:'one',version:'KB1234567'}],requestId:'00000000-0000-4000-8000-000000000000',parallel:1}],
+    ['schedule/patches',{channel:'windows-update',package:'KB1234567',when:'now',selected:[{host:'one',version:'KB1234567',candidate:'0'.repeat(64)}],requestId:'00000000-0000-4000-8000-000000000000',parallel:1}],
     ['schedule/vulnerabilities',{host:'one',action:'scan'}],['schedule/inventory/rescan',{host:'one',channel:'windows-update'}],['schedule/runner',{host:'one',channel:'windows-update'}]])
     assert.throws(()=>f.api(path,body),{name:'Error'},path+' '+JSON.stringify(body));
   f.advance(24*60*minute);

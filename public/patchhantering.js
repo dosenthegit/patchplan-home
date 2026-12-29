@@ -185,7 +185,7 @@ async function openTargets(patch, opener) {
       'aria-label="'+e('Select '+[host.name,host.site,host.env].filter(Boolean).join(' · '))+'" '+(host.selectable?'':'disabled')+'></td>'+
       '<td><a href="/?host='+encodeURIComponent(host.host)+'#hosts">'+display(host.name)+'</a><small>'+e([host.os,host.site,host.env,host.group].filter(Boolean).join(' · '))+'</small></td>'+
       '<td>'+display(host.installed)+'</td><td>'+display(host.version)+(host.source?'<small>'+display(host.source)+'</small>':'')+'</td>'+
-      '<td>'+e(host.reason || (host.reboot?'May require a restart':''))+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
+      '<td>'+e(host.reason || (host.reboot?'May require a restart':''))+(host.selectable&&!host.exact?'<small>Older agent: the offer is not checked on the host</small>':'')+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
     dialog.innerHTML = '<form id="patch-job"><header class="dialog-head"><div><h2 id="patch-dialog-heading">'+display(patch.package)+'</h2><p>'+
       e(channels[patch.channel] || patch.channel)+(canSchedule?(demo?' · host selection preview.':' · select hosts and a start time.'):' · details for each host.')+'</p></div></header><div class="dialog-body">'+
       (canSchedule?'<div class="actions">'+button('Select all eligible','select-all')+button('Clear selection','clear-selection')+'<span id="patch-selected" class="muted" role="status"></span></div>':'')+
@@ -194,7 +194,8 @@ async function openTargets(patch, opener) {
         '<option value="scheduled">Scheduled time</option></select></label>'+
         '<label class="field" id="patch-wall" hidden><span>Start time ('+timeZone+')</span><input type="datetime-local" name="wall" disabled></label>'+
         '<label class="field"><span>Maximum concurrent hosts</span><input type="number" name="parallel" min="1" max="100" value="10" required></label></div>'+
-        '<p class="muted">For immediate starts, the agent picks up the job on its next contact within 60 minutes. Linux and WinGet install the version offered when the job runs.</p>':'')+
+        '<p class="muted" id="patch-exact">This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required. For an immediate start the agent picks up the job on its next contact within 60 minutes.</p>'+
+        (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older">An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
       (!demo && canSchedule?'<details><summary>Defer package for a host group</summary><label>Group <select id="exception-group">'+options([...new Set(hosts.map(h=>h.group).filter(Boolean))].map(g=>[g,g]))+'</select></label> <label>Days <input id="exception-days" type="number" min="1" max="365" value="7"></label> <label>Reason <input id="exception-reason" maxlength="500"></label> '+button('Save exception','defer')+'</details>':'')+
       (demo?'<p class="muted">Demo selection is for preview only. Open the live workspace to queue updates.</p>':'')+
       '<p class="form-error" id="patch-error" role="alert"></p></div><footer>'+button('Close','close')+
@@ -268,7 +269,7 @@ dialog.addEventListener('submit',async event=>{
   const body={
     channel:task.patch.channel,distribution:task.distribution,package:task.patch.package,requestId:task.requestId,
     when:form.get('when'),wall:form.get('wall')||'',parallel:Number(form.get('parallel')),
-    selected:targetHosts.map(host=>({host:host.host,version:host.version}))
+    selected:targetHosts.map(host=>({host:host.host,version:host.version,candidate:host.candidateId}))
   };
   task.pending=true; summarizeSelection();
   const error=$d('#patch-error');

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {randomBytes, X509Certificate, createHash} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {request} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -131,6 +132,40 @@ async function main() {
   const before = b.requests.filter(u => u.startsWith('/api/schedule')).length;
   await until('the page refreshes by itself again', () => b.requests.filter(u => u.startsWith('/api/schedule')).length > before, 15);
   console.log('ok   an open form is kept, saves a schedule, and the page refreshes by itself afterwards');
+
+  // An order from Patches is for the offer on the page. Version and package stay the same, only the origin differs.
+  // The agent speaks from outside the browser: the server refuses its addresses to web pages.
+  const agent = (path, body, token) => new Promise((done, failed) => {
+    const r = request(origin + '/api/runner/' + path, {method: 'POST', ca: readFileSync(at('cert.pem')), headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token}}, reply => {
+      let text = ''; reply.on('data', d => { text += d; }).on('end', () => done(JSON.parse(text))); });
+    r.on('error', failed).end(JSON.stringify(body));
+  });
+  const code = await b.run(`(async () => { const w = await (await fetch('/api/workspace')).json();
+    return (await (await fetch('/api/schedule/runner', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: w.data.hosts[0].id, channel: 'linux'})})).json()).token; })()`);
+  const {token} = await agent('enroll', {channel: 'linux'}, code);
+  const report = async source => { const answer = await agent('poll', {agentVersion: '3.4.1', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true,
+    inventory: {system: {os: 'Ubuntu 24.04 LTS'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [{id: 'openssl', name: 'openssl (amd64)', current: '3.0.1', candidate: '3.0.2', source}], total: 1}}, token); assert.equal(answer.inventoryAccepted, true, JSON.stringify(answer)); };
+  const dialog = async () => {
+    await b.open('/patches');
+    await until('the patch is listed', () => b.run('!!document.querySelector(\'[data-patch-action="targets"]\')'));
+    await b.run('document.querySelector(\'[data-patch-action="targets"]\').click()');
+    await until('its hosts are shown', () => b.run('!!document.querySelector(\'[name="patch-host"]:not(:disabled)\')'));
+    return b.run('document.querySelector("#patch-exact")?.innerText + " " + document.querySelectorAll("#patch-older").length');
+  };
+  const submit = () => b.run(`(() => { document.querySelector('[name="patch-host"]').click(); const f = document.querySelector('#patch-job'); f.requestSubmit(f.querySelector('[type="submit"]')); })()`);
+  await report('noble-updates');
+  assert.match(await dialog(), /^This orders exactly the offers shown here.* 0$/);
+  await report('noble-security');
+  b.problems.length = 0;
+  await submit();
+  await until('the old offer is refused', () => b.run('/has changed since this page was loaded, on browser\\. Nothing was ordered\\. Reload/.test(document.querySelector("#patch-error")?.textContent)'));
+  assert.ok(b.problems.length === 1 && /409/.test(b.problems[0]), JSON.stringify(b.problems)); // the refusal itself, which the browser reports
+  b.problems.length = 0;
+  await dialog();
+  await submit();
+  await until('the reviewed offer is ordered', () => b.run('/Patch job queued for 1 hosts/.test(document.querySelector("#patch-list-status")?.textContent)'));
+  assert.deepEqual(b.problems, []);
+  console.log('ok   an order from Patches is for the offer on the page; a changed one is refused until the page is reloaded');
 
   await b.run('localStorage.setItem("patchplan-mode", "demo")');
   await visit(b, 'sample data');

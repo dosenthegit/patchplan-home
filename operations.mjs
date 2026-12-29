@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {timeZone} from './timezone.mjs';
 import {inventoryMaxAge,inventoryChangingStates} from './inventory.mjs';
 import {applicationKey} from './windows-central.mjs';
@@ -85,7 +86,9 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   // What identifies one offer. Linux: the version. WinGet: version and catalog source. Windows Update names no
   // version: UpdateID and revision of every update of the KB. Titles are for people; the same KB and title can
   // carry another revision. '' when the report is incomplete or leaves any doubt.
-  const names=(channel,o,id)=>channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id;
+  // WinGet does not distinguish upper and lower case in an ID, and a schedule can contain what somebody typed.
+  const spelled=(channel,id)=>channel==='winget'?id.toLowerCase():id;
+  const names=(channel,o,id)=>channel==='windows-update'?(o.id||'').split(', ').includes(id):spelled(channel,o.id||o.name)===spelled(channel,id);
   function offered(snap,channel,id){
     const rows=(snap.updates||[]).filter(o=>names(channel,o,id));
     if(!rows.length||snap.updateState!=='ok'||snap.truncated)return '';
@@ -101,7 +104,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const section=snap.installedPackages??snap.repoPackages;
     if(!version||section?.state!=='ok'||section.total>section.rows.length||snap.truncated)return false;
     if(channel==='windows-update')return version.split('\n').every(identity=>section.rows.some(row=>row.identity===identity&&names(channel,row,id)));
-    const rows=section.rows.filter(row=>(row.id||row.name)===id);
+    const rows=section.rows.filter(row=>spelled(channel,row.id||row.name)===spelled(channel,id));
     if(channel==='winget')return rows.length===1&&rows[0].installed+'\n'+rows[0].latestSource===version;
     return rows.some(row=>row.installed===version);
   }
@@ -113,22 +116,36 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     return channel==='windows-update'&&!snap.updateIdentities?null:offered(snap,channel,id);
   }
   const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
-  const ordered=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
-  /** The versions that a job of named packages is for, by run and host. "order": they were chosen in the order
-   *  and never change. Otherwise the order names packages only, and the first attempt decides. */
-  function remember(host,run,values,order){
+  // Bound while the agent of the host could install exact versions. (The column kept its name of the first draft.)
+  const exact=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
+  /** The versions that a job of named packages is for, by run and host. They are written once and never change:
+   *  by the order that chose them, otherwise when the run is offered to the host for the first time. */
+  function remember(host,run,values,exact){
     q(`DELETE FROM ops_expected WHERE host=?1 AND NOT EXISTS(SELECT 1 FROM schedule_result r
        WHERE r.host=?1 AND r.run_id=ops_expected.run AND r.state IN ('waiting','running','unknown'))`).run(host);
-    q('INSERT OR REPLACE INTO ops_expected(host,run,payload,ordered) VALUES(?,?,?,?)').run(host,run,JSON.stringify(values),Number(order));
+    q('INSERT OR IGNORE INTO ops_expected(host,run,payload,ordered) VALUES(?,?,?,?)').run(host,run,JSON.stringify(values),Number(exact));
   }
-  function expect(runner,job){
-    if(!job.packages.length)return;
+  /** Binds a run that only names packages to what the host offers now. A run that has its versions keeps them,
+   *  also when the offer was never claimed. All packages or none: a part of them is no order. Returns the
+   *  packages that stood in the way: "missing" are not offered, "unclear" have no single version. */
+  function bind(runner,job,exact){
+    const open={missing:[],unclear:[]};
+    if(!job.packages.length||expected(runner.host,job.id))return open;
     const snap=lastScan(runner.host,runner.channel), values=Object.create(null);
     for(const id of job.packages){
       const value=offered(snap,runner.channel,id);
       if(value)values[id]=value;
+      else open[snap.updateState==='ok'&&!snap.truncated&&!(snap.updates||[]).some(o=>names(runner.channel,o,id))?'missing':'unclear'].push(id);
     }
-    remember(runner.host,job.id,values,false);
+    if(!open.missing.length&&!open.unclear.length)remember(runner.host,job.id,values,exact);
+    return open;
+  }
+  /** What one offer in the list of a host is, for an order from that list: a fingerprint of the host, the channel,
+   *  the package and everything that identifies the offer. The page sends it back and never reads it. Any other
+   *  offer, also with the same version, KB and title, has another one. '' when the offer cannot be identified. */
+  function candidate(host,channel,id,shown){
+    const value=version(host,channel,id);
+    return value===''?'':createHash('sha256').update(JSON.stringify([host,channel,id,value,shown.version,shown.source])).digest('hex');
   }
   /** Named packages against the last inventory: 'same' when every offer of the job is still there, 'installed'
    *  when a complete inventory shows all of them installed, 'unclear' when the job or the inventory does not
@@ -216,7 +233,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,expect,compare,expected,ordered,remember,version,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,bind,candidate,compare,expected,exact,remember,version,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();

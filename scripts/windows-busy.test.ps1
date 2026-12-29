@@ -10,7 +10,7 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor',
-    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
+    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     $text = $fn.Extent.Text
@@ -199,6 +199,9 @@ try {
     Assert-Result 'the same update twice' (Invoke-Worker 'windows-update' @('KB5000001') $r) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
     $script:offers = @(New-Update 'KB5000001'); $script:offers[0].IsDownloaded = $false; $script:download = { $script:offers[0].Identity.RevisionNumber = 7 }
     Assert-Result 'the update changes during the download' (Invoke-Worker 'windows-update' @('KB5000001') $r) 'failed' '' $false 'guard,isbusy,download'
+    # K02: every package of the job has its version, or nothing is looked for.
+    $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
+    Assert-Result 'updates for one of two KBs' (Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $r) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
     # X-02: "already installed" needs the same update as well.
     $script:offers = @(); $script:present = @(New-Update 'KB5000001')
     Assert-Result 'already installed' (Invoke-Worker 'windows-update' @('KB5000001') $r) 'noop' '' $false 'guard'
@@ -208,6 +211,8 @@ try {
     # X-03: ID, source and version. The version in the command comes from the package object of this host.
     $app = @{'App.One'="2`nwinget"}
     Assert-Result 'WinGet as ordered' (Invoke-Worker 'winget' @('App.One') $app) 'installed' '' $false 'guard,winget App.One 2'
+    $script:versions = @{'App.One'='1'}
+    Assert-Result 'WinGet in another spelling' (Invoke-Worker 'winget' @('app.one') @{'app.one'="2`nwinget"}) 'installed' '' $false 'guard,winget App.One 2'
     Assert-Result 'WinGet already installed' (Invoke-Worker 'winget' @('App.One') $app) 'noop' '' $false 'guard'
     Assert-Result 'WinGet, another one is installed' (Invoke-Worker 'winget' @('App.One') @{'App.One'="1.9`nwinget"}) 'action' 'CANDIDATE_CHANGED' $false 'guard'
     $script:versions = @{'App.One'='1'}; $script:newest = '3'
@@ -218,6 +223,7 @@ try {
     Assert-Result 'WinGet two entries' (Invoke-Worker 'winget' @('App.One') $app) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
     $script:twice = $false
     Assert-Result 'WinGet without a source in the order' (Invoke-Worker 'winget' @('App.One') @{'App.One'='2'}) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
+    Assert-Result 'WinGet, a version for one of two' (Invoke-Worker 'winget' @('App.One','App.Two') $app) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
     $script:fail = @{'App.One'='other spelling'}
     Assert-Result 'WinGet calls 2.0 equal to 2' (Invoke-Worker 'winget' @('App.One') $app) 'installed' '' $false 'guard,winget App.One 2'
     foreach ($how in 'other version','unchanged') { # X-05

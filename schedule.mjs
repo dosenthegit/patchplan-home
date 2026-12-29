@@ -4,7 +4,7 @@ import {packageInventory} from './package-inventory.mjs';
 import { timeZone } from './timezone.mjs';
 import { vulnerabilities } from './vulnerabilities.mjs';
 import { patchManagement, patchChannels, isPatchPackage } from './patch-management.mjs';
-import { inventories, normalizeInventory, completeInventory, inventoryMaxAge } from './inventory.mjs';
+import { inventories, normalizeInventory, completeInventory, inventoryMaxAge, linuxDistribution } from './inventory.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
@@ -49,7 +49,7 @@ const localResultMessages=Object.freeze({
   RESTART_NOT_OBSERVED:'The requested restart was not observed within ten minutes and may still happen. The host takes no new job until it has restarted or the hold is released locally.',
   PACKAGE_MANAGER_BUSY:'Another package operation was active on the host. The job was not started.',
   // 3.4.1: a busy package manager is waited for; these end the job.
-  CANDIDATE_UNCLEAR:'It cannot be shown which version this job would install. Nothing was started, and the job is not tried again. Request a new inventory, review the current updates and create a new job.',
+  CANDIDATE_UNCLEAR:'The host cannot make sure that exactly the versions of this job would be installed. Nothing was started, and the job is not tried again. Request a new inventory, review the current updates and create a new job. Alpine Linux cannot install one chosen version: use a job for all updates there.',
   VERSION_NOT_CONFIRMED:'The installation ended, but the host does not have the ordered version. Compare the installed packages with the order.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
   PACKAGE_MANAGER_BUSY_TIMEOUT:'The package manager on the host was still busy when the automatic retries ended. No attempt started a change. Check the package manager on the host. Create a new job after it is idle.',
@@ -126,6 +126,8 @@ function packageSelection(action, input) {
 // First supported agent generation. Older agents are refused; they are removed locally on the host
 // and the host is enrolled again. There is no compatibility mode.
 export const minimumAgent='3.3.0';
+// The first agent that takes the versions of a job and installs exactly these or nothing (jobVersionsV1).
+export const exactAgent='3.4.1';
 export function componentStatus(installed,target,deployment){
   if(deployment==='blocked')return 'required';
   if(![installed,target].every(v=>typeof v==='string'&&/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(v)))return 'unknown';
@@ -257,7 +259,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     ON CONFLICT(host) DO UPDATE SET boot=MAX(host_boot.boot,excluded.boot)`);
   const trivy = vulnerabilities(db,centralTrivy);
   const inventory = inventories(db,hosts,clock,registeredRunners,()=>ops.settings().interval);
-  const patches = patchManagement(db,registeredRunners,clock);
+  const patches = patchManagement(db,registeredRunners,clock,row=>{
+    const agent=query(`SELECT r.agent_version,i.payload->>'$.system.os' os FROM schedule_runner r JOIN runner_inventory i ON i.host=r.host AND i.channel=r.channel
+      WHERE r.host=? AND r.channel=?`).get(row.host,row.channel);
+    const exact=['current','newer'].includes(componentStatus(agent?.agent_version,exactAgent));
+    // APK takes no version, so agent 3.4.1 refuses such a job (agents/go: bindsVersions).
+    return {exact,bound:!exact || row.channel!=='linux' || linuxDistribution(agent.os)!=='Alpine Linux',candidate:()=>ops.candidate(row.host,row.channel,row.package,row)};
+  });
   const packages = packageInventory(db,clock);
   const ops=createOps(db,clock,workspace,registeredRunners,InputError,serverPolicy?.settings);
   const channelFor = (action, host) => action === 'reboot'
@@ -527,8 +535,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       repeat,window,parallel,hostDelay,needsStart ? first : null];
   }
 
-  const withVersions=(targets,versions)=>JSON.stringify(JSON.parse(targets).map(t=>versions.get(t.id)?{...t,version:versions.get(t.id)}:t));
-  /** versions: by host, for an order that was placed on one offered version of one package. */
+  const withVersions=(targets,versions)=>JSON.stringify(JSON.parse(targets).map(t=>versions.get(t.id)?.version?{...t,...versions.get(t.id)}:t));
+  /** versions: by host, for an order that was placed on one offered version of one package. "exact": the agent
+   *  of the host installs this version or nothing. */
   function addPlan(body, now, immediate = false, versions = new Map()) {
     const fields = planValues(body,now,undefined,immediate);
     fields[5]=withVersions(fields[5],versions);
@@ -553,7 +562,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     requireValue(typeof requestId === 'string' && /^[a-f0-9-]{36}$/.test(requestId), 'Invalid job ID.');
     requireValue(Array.isArray(selected) && selected.length > 0 && selected.length <= 10000 &&
       selected.every(item=>typeof item?.host === 'string' && typeof item?.version === 'string'), 'Select at least one host.');
-    const expected = new Map(selected.map(item=>[item.host,item.version]));
+    requireValue(selected.every(item=>/^[a-f0-9]{64}$/.test(item.candidate)), 'The selection does not say which offer it is for. Reload the page, review the patch and order it again.');
+    const expected = new Map(selected.map(item=>[item.host,item.version+' '+item.candidate]));
     requireValue(expected.size===selected.length, 'The same host was selected more than once.');
     const fingerprint = digest(JSON.stringify([channel,packageId,when,body.wall,body.parallel,...(distribution ? [distribution] : []),
       [...expected].sort(([a],[b])=>a.localeCompare(b))])).toString('hex');
@@ -564,15 +574,14 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return {id:earlier.plan_id};
       }
       const offers = patches.selected(channel,packageId,[...expected.keys()],distribution);
-      if (offers.length !== expected.size || offers.some(item=>!item.selectable || item.version!==expected.get(item.host))) {
+      if (offers.length !== expected.size || offers.some(item=>!item.selectable)) {
         throw new InputError('A patch report or agent registration has changed. Reload the patch list and select the hosts again.',409);
       }
-      const immediate = when==='now', versions=new Map();
-      for (const host of expected.keys()) {
-        const version=ops.version(host,channel,packageId);
-        if (version==='') throw new InputError('The inventory of a host does not identify this patch with certainty. Request a new scan, review the patch and order it again.',409);
-        if (version) versions.set(host,version);
-      }
+      // The offers of the page against those of the inventory now. One that differs stops the whole order.
+      const changed = offers.filter(item=>item.version+' '+item.candidateId!==expected.get(item.host));
+      if (changed.length) throw new InputError('The offer has changed since this page was loaded, on '+changed.slice(0,3).map(item=>item.name).join(', ')+
+        (changed.length>3?' and '+(changed.length-3)+' more':'')+'. Nothing was ordered. Reload the patch list, review the patch and order it again.',409);
+      const immediate = when==='now', versions=new Map(offers.map(item=>[item.host,{version:ops.version(item.host,channel,packageId),exact:item.exact}]));
       const plan = addPlan({
         name:packageId,action:channel,packages:packageId,scope:'selected',targets:[...expected.keys()],
         wall:immediate?wallTime(now):body.wall,repeat:'once',window:60,parallel:body.parallel
@@ -589,7 +598,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const fields = planValues(body,now,current);
       // The order stays for the versions that were chosen, also with another time or fewer hosts.
       if (!current.membership && fields[3]===current.action && fields[4]===current.packages)
-        fields[5]=withVersions(fields[5],new Map(JSON.parse(current.targets).map(t=>[t.id,t.version])));
+        fields[5]=withVersions(fields[5],new Map(JSON.parse(current.targets).map(t=>[t.id,{version:t.version,exact:t.exact}])));
       const cancelled = fields.at(-1) === null ? current.cancelled : 0;
       query(`UPDATE schedule_plan SET membership=?,pilots=?,name=?,action=?,packages=?,targets=?,wall=?,repeat=?,window_minutes=?,parallel=?,host_delay_minutes=?,
         next_due=?,cancelled=?,revision=revision+1 WHERE id=?`).run(...fields,cancelled,current.id);
@@ -659,7 +668,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
             const uninstalled=!!query('SELECT 1 FROM agent_uninstalled WHERE host=? AND channel=?').get(target.id,target.channel);
             const state=pilotMissing?'action':uninstalled?'cancelled':deadline>now?'waiting':'missed';
             insert.run(run,target.id,target.name,target.channel,state,state==='waiting'?null:now,targetOrder);
-            if (target.version && state==='waiting') ops.remember(target.id,run,{[JSON.parse(plan.packages)[0]]:target.version},true);
+            if (target.version && state==='waiting') ops.remember(target.id,run,{[JSON.parse(plan.packages)[0]]:target.version},target.exact===true);
             if(uninstalled&&!pilotMissing) query('UPDATE schedule_result SET report=? WHERE run_id=? AND host=?')
               .run(JSON.stringify({message:'Agent locally uninstalled; no maintenance dispatched.'}),run,target.id);
             if (pilots.includes(target.id)) query('INSERT INTO schedule_pilot VALUES(?,?)').run(run,target.id);
@@ -792,13 +801,15 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   // What a job of named packages may install. Installing everything is an order for whatever the host offers
   // when it starts, so it has no versions. For named packages:
   //   - an order for an offered version (Patches) is for that version, from the order to the installation;
-  //   - an order that only names packages (Schedule) is for the versions offered at its first attempt. The
-  //     agent of that attempt decides alone when the inventory has no single version, and it is never retried.
+  //   - an order that only names packages (Schedule) is bound once for each run and host, to what the host offers
+  //     when the run is offered to it for the first time. The next run of the schedule is bound for itself.
+  // From then on both are the same, from the first attempt to the last. Only a job for an agent older than 3.4.1
+  // can go out without versions, once: that agent decides alone what it installs, and it gets no retry.
   function versionsHold(row) {
     const packages=JSON.parse(row.packages);
     if (!packages.length || !patchChannels.includes(row.action)) return 'same';
-    const offers=ops.compare(row,row.run_id,packages);
-    return offers==='unclear' && row.attempt_count===0 && !ops.ordered(row.host,row.run_id) ? 'same' : offers;
+    if (row.attempt_count===0 && !ops.expected(row.host,row.run_id)) return 'same';
+    return ops.compare(row,row.run_id,packages);
   }
   const versionList=row=>Object.entries(ops.expected(row.host,row.run_id)??{}).map(([id,v])=>id+' '+v.replaceAll('\n',', ')).join('; ').slice(0,600);
   /** Requests that inventory when a retry is due. After a scan that did not help, again after five minutes. */
@@ -950,10 +961,18 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         endTarget(run,runner.host,'action',now,{code:denied,message:localResultMessages[denied]});
         return {job:null,...inventoryFields};
       }
-      const chosen=candidate.attempt_count>0 || ops.ordered(runner.host,run);
-      if (!chosen) ops.expect(runner,job);
-      else if (job.packages.length) {
-        const offers=versionsHold(candidate);
+      const exact=body.jobVersionsV1===true;
+      if (job.packages.length && patch) {
+        const open=candidate.attempt_count===0 ? ops.bind(runner,job,exact) : {missing:[],unclear:[]};
+        if (exact && open.missing.length && !open.unclear.length) {
+          endTarget(run,runner.host,'action',now,{message:'No update is offered for: '+open.missing.join(', ').slice(0,600)+'. A job of named packages is for all of them. Nothing was started.'});
+          recordAgentEvent(runner,now,'job ended',candidate.name+': no update is offered for '+open.missing.join(', ').slice(0,600)+'.');
+          return {job:null,...inventoryFields};
+        }
+        // An agent that takes versions gets no job without them. An older one gets a job of named packages once,
+        // and never one that was bound for an agent that would have installed exactly that.
+        const unclear=exact ? !ops.expected(runner.host,run) : candidate.attempt_count>0 || ops.exact(runner.host,run);
+        const offers=unclear ? 'unclear' : versionsHold(candidate);
         if (offers!=='same') {
           endTarget(run,runner.host,offers==='installed'?'noop':'action',now,offers==='installed' ?
             {message:'The ordered versions were installed while the job waited. Verified by a new complete inventory. This job started nothing.'} :
@@ -972,7 +991,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         job.excluded=excluded;
       }
       // The agent compares these with its own fresh scan right before it installs. They only narrow the job.
-      if (body.jobVersionsV1===true && chosen && job.packages.length) job.versions=ops.expected(runner.host,run);
+      if (exact && patch && job.packages.length) job.versions=ops.expected(runner.host,run);
       if (capable) Object.assign(job,offerAttempt(candidate,now,excluded));
       else if (body.reserveJob === true) {
         job.reservation=randomBytes(16).toString('hex');
