@@ -81,7 +81,8 @@ printf '%%s\\nFilename: ./%%s_2.0.deb\\nSize: %%s\\nSHA256: %%s\\n\\n' "$(dpkg-d
         """Makes version 3.0 and returns the script that publishes it, beside 2.0 or instead of it. After more()."""
         self.L.sh(f'''set -e; cd /opt/labrepo; mkdir -p b/DEBIAN; printf 'Package: {n}\\nVersion: 3.0\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' > b/DEBIAN/control
 dpkg-deb --root-owner-group -b b {n}_3.0.deb >/dev/null; rm -r b; printf '%s\\nFilename: ./{n}_3.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f {n}_3.0.deb)" "$(stat -c %s {n}_3.0.deb)" "$(sha256sum {n}_3.0.deb | cut -d' ' -f1)" > next''')
-        return 'cd /opt/labrepo\n' + ('' if keep else f"awk -v RS= -v ORS='\\n\\n' '!/^Package: {n}\\n/' Packages > left; cat left > Packages; rm {n}_2.0.deb\n") + 'cat next >> Packages'
+        # With the time and, for "instead", the size of before: APT must not take its cache of the old index for current.
+        return 'cd /opt/labrepo; t=$(stat -c %Y Packages)\n' + ('' if keep else f"awk -v RS= -v ORS='\\n\\n' '!/^Package: {n}\\n/' Packages > left; cat left > Packages; rm {n}_2.0.deb\n") + 'cat next >> Packages; touch -d @$t Packages'
 
 
 class Rpm:

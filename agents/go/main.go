@@ -1027,7 +1027,8 @@ func authorizedCommand(argv []string)bool{
   if eq("-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=0","update")||eq("-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"){return true}
   if len(a)>=2&&a[0]=="-o"&&regexp.MustCompile(`^Dir::Etc::preferences=/tmp/patchplan-apt-pins-[0-9]+$`).MatchString(a[1]){a=a[2:]}
   if !prefix("-y","-o","Dpkg::Options::=--force-confold","--no-remove"){return false};a=a[4:]
-  return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
+  if prefix(append(slices.Clone(aptFresh),"--only-upgrade","install","--")...){return exactPackages(n,a[7:])}
+  return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&packageArgs(a[3:],50,true)
  case "apk":
   if eq("update")||eq("--no-network","version","-v")||eq("info","-e","apk-tools"){return true}
   return eq("upgrade")||prefix("upgrade","--")&&len(a)>2&&packageArgs(a[2:],50,true)||prefix("upgrade","--no-self-upgrade","--ignore","--")&&len(a)>4&&packageArgs(a[4:],20000,true)
@@ -1186,6 +1187,11 @@ func exactArg(manager,s string) bool {
 	return false
 }
 
+// aptFresh turns off the caches that APT keeps on disk. It takes one of them for current as long as the size and the
+// second of the last change of an index or of dpkg's status are the same. A change in the second of the scan would
+// stay unseen: APT would then look for the ordered version at a place in the index where another one stands now.
+var aptFresh=[]string{"-o","Dir::Cache::pkgcache=","-o","Dir::Cache::srcpkgcache="}
+
 // bindsVersions: this package manager can be told to install one version or nothing, checked with the real programs.
 //   apt-get  name[:arch]=version           another version is an error, also when the index has changed
 //   dnf(5)   name-epoch:version-release.arch   the same, although DNF reads the repositories again
@@ -1272,7 +1278,7 @@ func applyUpdates(offered job) result {
 	switch manager {
 	case "apt-get":
 		args=[]string{"apt-get","-y","-o","Dpkg::Options::=--force-confold","--no-remove"}
-		if len(names)==0 { args=append(args,"upgrade") } else { args=append(args,"--only-upgrade","install","--"); args=append(args,names...) }
+		if len(names)==0 { args=append(args,"upgrade") } else { if bound { args=append(args,aptFresh...) }; args=append(args,"--only-upgrade","install","--"); args=append(args,names...) }
 	case "apk":
 		args=[]string{"apk","upgrade"}; if len(names)>0 { args=append(args,"--"); args=append(args,names...) }
 	case "dnf","dnf5": args=[]string{manager,"-y","--refresh","upgrade"}; if len(names)>0 { args=append(args,names...) }

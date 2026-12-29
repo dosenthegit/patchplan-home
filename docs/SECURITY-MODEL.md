@@ -91,7 +91,7 @@ Every job of named packages is for certain versions, from its first attempt on: 
 
 | | What the package manager is told | When that is not available any more |
 |---|---|---|
-| APT | `apt-get … --no-remove --only-upgrade install -- name[:arch]=version` | An error, nothing is changed. |
+| APT | `apt-get … --no-remove -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --only-upgrade install -- name[:arch]=version` | An error, nothing is changed. The two options turn off APT's caches on disk, which can miss a change in the same second. |
 | DNF 4 and 5 | `dnf … --refresh upgrade name-epoch:version-release.arch` | An error, nothing is changed. DNF 4 still upgrades the other packages of the job to their ordered versions; the job then ends as `VERSION_NOT_CONFIRMED`. |
 | Zypper | `zypper … --no-refresh install --name -- repository:name.arch=epoch:version-release` | An error, nothing is changed. `update` is not used here: it would take any package that only *provides* the name, and without the repository Zypper can take the same version from another vendor. |
 | APK | Nothing: `apk upgrade` takes names only, and `apk add name=version` would write a permanent pin into the host's own `/etc/apk/world`. | The agent refuses the job before the start (`CANDIDATE_UNCLEAR`). Use a job for all updates. |

@@ -564,7 +564,7 @@ func TestAJobForAVersionNamesItToThePackageManager(t *testing.T) {
 }
 
 func TestOnlyExactVersionsPassTheCommandBoundary(t *testing.T) {
-	apt := []string{"apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", "--no-remove", "--only-upgrade", "install", "--"}
+	apt := []string{"apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", "--no-remove", "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "--only-upgrade", "install", "--"}
 	dnf, zypper := []string{"dnf", "-y", "--refresh", "upgrade"}, []string{"zypper", "--non-interactive", "--no-refresh", "install", "--name", "--"}
 	for _, c := range []struct {
 		command []string
@@ -581,7 +581,8 @@ func TestOnlyExactVersionsPassTheCommandBoundary(t *testing.T) {
 			t.Errorf("%v %q", c.command, c.arg)
 		}
 	}
-	for _, command := range [][]string{apt, zypper, append(append([]string{}, apt...), "curl=2", "vim"), append(append([]string{}, dnf...), "curl-0:2-1.x86_64", "vim"),
+	for _, command := range [][]string{apt, zypper, append(append([]string{}, apt...), "curl=2", "vim"), append(append([]string{}, apt[:5]...), "--only-upgrade", "install", "--", "curl=2"),
+		append(append([]string{}, apt...), "curl"), append(append([]string{}, dnf...), "curl-0:2-1.x86_64", "vim"),
 		{"zypper", "--non-interactive", "--no-refresh", "install", "oss:curl.x86_64=0:2-1"}, {"zypper", "--non-interactive", "--no-refresh", "install", "--name", "--oldpackage", "--", "oss:curl.x86_64=0:2-1"},
 		{"apk", "add", "curl=2"}, {"apk", "upgrade", "--", "curl=2"}, {"dnf", "-y", "--refresh", "install", "curl-0:2-1.x86_64"}} {
 		if authorizedCommand(command) {
