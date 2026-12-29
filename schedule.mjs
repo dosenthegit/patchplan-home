@@ -49,7 +49,8 @@ const localResultMessages=Object.freeze({
   RESTART_NOT_OBSERVED:'The requested restart was not observed within ten minutes and may still happen. The host takes no new job until it has restarted or the hold is released locally.',
   PACKAGE_MANAGER_BUSY:'Another package operation was active on the host. The job was not started.',
   // 3.4.1: a busy package manager is waited for; these end the job.
-  CANDIDATE_UNCLEAR:'Another package operation was active and the job was not started. It is not tried again: the inventory names no single version for an ordered package, so a later attempt could install something else. Review the current updates and create a new job.',
+  CANDIDATE_UNCLEAR:'It cannot be shown which version this job would install. Nothing was started, and the job is not tried again. Request a new inventory, review the current updates and create a new job.',
+  VERSION_NOT_CONFIRMED:'The installation ended, but the host does not have the ordered version. Compare the installed packages with the order.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
   PACKAGE_MANAGER_BUSY_TIMEOUT:'The package manager on the host was still busy when the automatic retries ended. No attempt started a change. Check the package manager on the host. Create a new job after it is idle.',
   PACKAGE_STATE_UNREADABLE:'The agent could not determine whether another package operation is active. The job was not started. Check the protected host logs.',
@@ -569,8 +570,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const immediate = when==='now', versions=new Map();
       for (const host of expected.keys()) {
         const version=ops.version(host,channel,packageId);
-        if (!version) throw new InputError('The inventory of a host names no single version of this patch. Request a new scan.',409);
-        versions.set(host,version);
+        if (version==='') throw new InputError('The inventory of a host does not identify this patch with certainty. Request a new scan, review the patch and order it again.',409);
+        if (version) versions.set(host,version);
       }
       const plan = addPlan({
         name:packageId,action:channel,packages:packageId,scope:'selected',targets:[...expected.keys()],
@@ -956,8 +957,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         if (offers!=='same') {
           endTarget(run,runner.host,offers==='installed'?'noop':'action',now,offers==='installed' ?
             {message:'The ordered versions were installed while the job waited. Verified by a new complete inventory. This job started nothing.'} :
-            {code:'CANDIDATE_CHANGED',message:localResultMessages.CANDIDATE_CHANGED});
-          recordAgentEvent(runner,now,candidate.attempt_count?'retries ended':'job ended',candidate.name+': '+(offers==='installed'?'already installed':'no longer offered')+': '+versionList(candidate)+'. No further attempt.');
+            {code:offers==='unclear'?'CANDIDATE_UNCLEAR':'CANDIDATE_CHANGED',message:localResultMessages[offers==='unclear'?'CANDIDATE_UNCLEAR':'CANDIDATE_CHANGED']});
+          recordAgentEvent(runner,now,candidate.attempt_count?'retries ended':'job ended',candidate.name+': '+(offers==='installed'?'already installed':offers==='unclear'?'cannot be identified':'no longer offered')+': '+versionList(candidate)+'. No further attempt.');
           return {job:null,...inventoryFields};
         }
       }
@@ -971,7 +972,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         job.excluded=excluded;
       }
       // The agent compares these with its own fresh scan right before it installs. They only narrow the job.
-      if (capable && chosen && job.packages.length) job.versions=ops.expected(runner.host,run);
+      if (body.jobVersionsV1===true && chosen && job.packages.length) job.versions=ops.expected(runner.host,run);
       if (capable) Object.assign(job,offerAttempt(candidate,now,excluded));
       else if (body.reserveJob === true) {
         job.reservation=randomBytes(16).toString('hex');

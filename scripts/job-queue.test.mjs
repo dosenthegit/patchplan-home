@@ -17,7 +17,10 @@ const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', i
   retryDisposition: 'SAFE_PRE_MUTATION_BUSY', mutationStarted: false };
 const DONE = { state: 'installed', message: 'Package versions changed after the update.', installed: 'openssl 1 → 2' };
 const EXHAUSTED = 'PACKAGE_MANAGER_BUSY_TIMEOUT';
-const offer = (id, candidate = '2', current = '1') => ({ id, name: id, current, candidate });
+// Windows Update names no version. The number then is the revision of an update of its own.
+const guid = id => '00000000-0000-4000-8000-' + (id.match(/\d+/)?.[0] ?? '0').padStart(12, '0');
+const offer = (id, candidate = '2', current = '1') => /^KB/.test(id) ? { id, name: 'Update ' + id, current: '', candidate: '', identity: guid(id) + '.' + candidate }
+  : { id, name: id, current, candidate, source: 'winget' };
 const scan = (updates = [offer('openssl')], installed = []) => ({ system: {}, updateState: 'ok', repoState: 'ok', repos: [], updates, total: updates.length,
   packageComparison: true, installedPackages: { state: 'ok', total: installed.length, rows: installed } });
 
@@ -38,14 +41,14 @@ function setup(t, { hosts = ['one'], os = 'Linux', serverPolicy, jitter = () => 
     const token = f.call('enroll', { channel }, f.api('/runner', { host, channel }).token).token;
     const a = { host, channel, token, capable, updates: undefined, installed: undefined };
     const base = () => ({ agentVersion: a.capable ? '3.4.1' : '3.3.0', agentApi: 1, reserveJob: true, packageExceptions: true, inventoryAttemptProtocol: true,
-      ...(a.capable ? { jobAttemptsV1: true } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
+      ...(a.capable ? { jobAttemptsV1: !a.restricted, jobVersionsV1: true } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
     a.raw = extra => f.call('poll', { ...base(), ...extra }, a.token);
     // The cycle of a real agent: contact, inventory if it is due, then perhaps a job in the same cycle.
     a.poll = () => {
       let reply = a.raw();
       if (reply.inventoryDue && !reply.job) {
         assert.equal(f.call('poll', { inventoryStart: reply.inventoryAttempt }, a.token).inventoryStartAccepted, true);
-        reply = a.raw({ inventoryAttempt: reply.inventoryAttempt, ...(a.failScan ? { inventoryFailure: 'locked' } : { inventory: scan(a.updates, a.installed) }) });
+        reply = a.raw({ inventoryAttempt: reply.inventoryAttempt, ...(a.failScan ? { inventoryFailure: 'locked' } : { inventory: { ...scan(a.updates, a.installed), ...(channel === 'windows-update' && a.capable ? { updateIdentities: true } : {}) } }) });
       }
       return reply.job;
     };
@@ -664,7 +667,7 @@ test('simulation: eight hosts, both generations, random busy periods, lost answe
 });
 
 // --- After the independent review: what a job may install (M01) and whom a hold stops (M04) ----------------
-const listed = (id, version, name = id) => [{ id, name, installed: version }];
+const listed = (id, version, more = {}) => [{ id, name: id, installed: version, latestSource: 'winget', ...more }];
 const choose = (f, pkg, version, { host = 'one', channel = 'linux', when = 'now', wall } = {}) => f.api('/patches', { channel, package: pkg, when, wall,
   selected: [{ host, version }], requestId: crypto.randomUUID(), parallel: 1 }).id;
 const ended = (f, plan) => [f.row(plan).state, JSON.parse(f.row(plan).report).code ?? null, f.attempts(plan).length];
@@ -681,9 +684,9 @@ test('M01 R-12: an order for an offered version is for that version from the ord
     assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 0]);
     assert.match(f.events('job ended')[0].message, /no longer offered: openssl 2\./);
     // Two versions of the same package, and none.
-    for (const updates of [[offer('openssl', '2'), offer('openssl', '3')], []]) {
+    for (const [updates, code] of [[[offer('openssl', '2'), offer('openssl', '3')], 'CANDIDATE_UNCLEAR'], [[], 'CANDIDATE_CHANGED']]) {
       ({ f, a, plan } = start()); a.updates = updates; later(f, a);
-      assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 0]);
+      assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', code, 0]);
     }
     // R-12: already installed according to a complete inventory. An incomplete one proves nothing.
     ({ f, a, plan } = start()); a.updates = []; a.installed = listed('openssl', '2'); later(f, a);
@@ -734,19 +737,69 @@ test('M01 R-13: a retry gets the versions of the first attempt; an order for eve
   const bulk = a.take(); assert.deepEqual([bulk.packages, bulk.versions, bulk.attempt], [[], undefined, 2]);
 });
 
-test('M01: Windows Update names no version, so the titles of a KB count', t => {
-  const kb = (...titles) => titles.map(name => ({ id: 'KB2267602', name, current: '', candidate: '' }));
-  const start = () => { const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'windows-update'); a.updates = kb('Definitions (Version 1.1)'); a.poll();
+test('X-01 X-02: a Windows update is its UpdateID and revision, never its KB or title', t => {
+  const kb = (rev, more = {}) => ({ ...offer('KB2267602', rev), name: 'Definitions', ...more });
+  const other = (rev, more = {}) => ({ ...kb(rev), identity: guid('KB99') + '.' + rev, ...more });
+  const start = (updates = [kb('5')]) => { const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'windows-update'); a.updates = updates; a.poll();
     const plan = choose(f, 'KB2267602', '', { channel: 'windows-update' }); f.get(''); return { f, a, plan }; };
-  let { f, a, plan } = start(); assert.deepEqual(a.busy().versions, { KB2267602: 'Definitions (Version 1.1)' });
-  f.toNext(plan); a.updates = kb('Definitions (Version 1.2)');
-  assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 1]);
-  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = [...kb('Definitions (Version 1.1)'), { id: 'KB2267602, KB1', name: 'Another' }];
-  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED', 'one more update under the same KB');
-  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = []; a.installed = listed('KB2267602', 'KB2267602', 'Definitions (Version 1.0)');
-  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[0], 'action', 'an older one of the same KB is no proof');
-  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = []; a.installed = listed('KB2267602', 'KB2267602', 'Definitions (Version 1.1)');
-  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[0], 'noop');
+  const next = (updates, installed, before = undefined) => { const { f, a, plan } = start(before); assert.ok(a.busy().versions.KB2267602); f.toNext(plan); a.updates = updates; a.installed = installed; return { f, a, plan, job: a.poll() }; };
+  // The same updates: in another order, with another title.
+  assert.deepEqual(next([kb('5', { name: 'Definitioner' })]).job.versions, { KB2267602: guid('KB2267602') + '.5' });
+  const both = [kb('5'), other('1')]; assert.equal(next([...both].reverse(), undefined, both).job.versions.KB2267602.split('\n').length, 2);
+  // The same KB and title, but not the same updates.
+  for (const [what, updates, code] of [['revision', [kb('6')], 'CANDIDATE_CHANGED'], ['UpdateID', [other('5')], 'CANDIDATE_CHANGED'], ['one more', both, 'CANDIDATE_CHANGED'],
+    ['one more under a second KB', [kb('5'), other('1', { id: 'KB1, KB2267602' })], 'CANDIDATE_CHANGED'], ['no identity', [kb('5', { identity: undefined })], 'CANDIDATE_UNCLEAR'],
+    ['invalid identity', [kb('5', { identity: 'KB2267602.5' })], 'CANDIDATE_UNCLEAR'], ['twice', [kb('5'), kb('5')], 'CANDIDATE_UNCLEAR']]) {
+    const { f, plan, job } = next(updates); assert.equal(job, null, what); assert.deepEqual(ended(f, plan), ['action', code, 1], what);
+  }
+  // Already installed: only exactly the same update, and only in a complete inventory.
+  const row = rev => listed('KB2267602', 'KB2267602', { identity: guid('KB2267602') + '.' + rev });
+  { const { f, plan, job } = next([], row('5')); assert.equal(job, null); assert.equal(ended(f, plan)[0], 'noop'); }
+  { const { f, plan } = next([], row('5'), both); assert.equal(ended(f, plan)[0], 'action', 'one of two updates of the KB'); }
+  for (const installed of [row('4'), listed('KB2267602', 'KB2267602'), []]) { const { f, plan } = next([], installed); assert.equal(ended(f, plan)[0], 'action'); }
+  // No order for what cannot be identified. An agent of 3.3.0 cannot say it: its order names the KB, as before, and is never retried.
+  const f = setup(t, { os: 'Windows', hosts: ['one', 'two'] }), a = f.agent('one', 'windows-update'), old = f.agent('two', 'windows-update', { capable: false });
+  a.updates = [kb('5', { identity: undefined })]; old.updates = [kb('5', { identity: undefined })]; a.poll(); old.poll();
+  assert.equal(refused(() => choose(f, 'KB2267602', '', { channel: 'windows-update' })), 409);
+  a.updates = [kb('5')]; f.api('/inventory/rescan', { host: 'one', channel: 'windows-update' }); a.poll();
+  const known = () => f.schedule.ops.version('one', 'windows-update', 'KB2267602'); assert.equal(known(), guid('KB2267602') + '.5');
+  for (const part of ["'$.updateState','partial'", "'$.truncated',json('true')"]) {
+    f.db.exec('SAVEPOINT x'); f.db.prepare(`UPDATE runner_inventory SET payload=json_set(payload,${part}) WHERE host='one'`).run(); assert.equal(known(), '', part); f.db.exec('ROLLBACK TO x; RELEASE x'); }
+  const legacy = choose(f, 'KB2267602', '', { channel: 'windows-update', host: 'two' }); f.get('');
+  const job = old.take(); assert.equal(job.versions, undefined); old.report(job, SAFE); assert.equal(f.row(legacy, 'two').state, 'action');
+});
+
+test('X-02: a new boot settles an unknown Windows installation only with the exact update', t => {
+  for (const [rev, state] of [['4', 'unknown'], ['5', 'noop'], [undefined, 'unknown']]) {
+    const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'windows-update'); a.updates = [offer('KB5000001', '5')]; a.poll();
+    const plan = f.order('windows-update', ['one'], { packages: 'KB5000001' }); f.due(); a.report(a.take(), { state: 'unknown', code: 'OUTCOME_UNKNOWN', message: 'x' });
+    f.advance(10 * minute); const boot = f.now - minute;
+    const reply = a.raw(); assert.equal(f.call('poll', { inventoryStart: reply.inventoryAttempt }, a.token).inventoryStartAccepted, true);
+    a.raw({ inventoryAttempt: reply.inventoryAttempt, inventory: { ...scan([], listed('KB5000001', 'KB5000001', rev ? { identity: guid('KB5000001') + '.' + rev } : {})), updateIdentities: true, system: { boot } } });
+    assert.equal(f.row(plan).state, state, String(rev));
+  }
+});
+
+test('X-03: a WinGet program is its ID, version and source', t => {
+  const app = (version, more = {}) => ({ ...offer('App.One', version), ...more });
+  const start = (updates, installed) => { const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'winget'); a.updates = [app('2')]; a.poll();
+    const plan = choose(f, 'App.One', '2', { channel: 'winget', when: 'scheduled', wall: wallTime(f.now + 60 * minute) });
+    a.updates = updates; a.installed = installed; f.api('/inventory/rescan', { host: 'one', channel: 'winget' }); a.poll(); f.advance(60 * minute); f.get(''); return { f, a, plan, job: a.poll() }; };
+  assert.deepEqual(start([app('2')]).job.versions, { 'App.One': '2\nwinget' });
+  for (const [what, updates, code] of [['source', [app('2', { source: 'private' })], 'CANDIDATE_CHANGED'], ['version', [app('3')], 'CANDIDATE_CHANGED'], ['two sources', [app('2'), app('2', { source: 'private' })], 'CANDIDATE_UNCLEAR'],
+    ['no source', [app('2', { source: '' })], 'CANDIDATE_UNCLEAR'], ['no version', [app('')], 'CANDIDATE_UNCLEAR']]) {
+    const { f, plan, job } = start(updates); assert.equal(job, null, what); assert.deepEqual(ended(f, plan), ['action', code, 0], what);
+  }
+  assert.equal(ended(...(({ f, plan }) => [f, plan])(start([], listed('App.One', '2'))))[0], 'noop');
+  for (const installed of [listed('App.One', '2', { latestSource: 'private' }), listed('App.One', '1.9'), [...listed('App.One', '2'), ...listed('App.One', '2', { latestSource: 'private' })]])
+    assert.equal(ended(...(({ f, plan }) => [f, plan])(start([], installed)))[0], 'action');
+});
+
+test('X-04: a host with the restricted profile gets the versions too, but no attempts', t => {
+  const f = setup(t), a = f.agent('one'); a.restricted = true; a.poll();
+  const plan = choose(f, 'openssl', '2'); f.get('');
+  const job = a.take(); assert.deepEqual([job.versions, job.attempt, job.id], [{ openssl: '2' }, undefined, f.run(plan)]);
+  a.report(job, SAFE); assert.equal(f.row(plan).state, 'action');
 });
 
 test('M01: jobs of one host never share versions, and an edited time keeps them', t => {

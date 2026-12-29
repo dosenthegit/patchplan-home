@@ -1301,18 +1301,19 @@ test('inventory cache invalidates when a different KB replaces the previous one'
 });
 test('an interrupted KB job requires exact installed evidence and a later boot',t=>{
   const f=setup(t),token=f.register('one','windows-update');
-  const scan=installed=>f.inventory(token,{system:{boot:f.time()-minute*2},updateState:'ok',repoState:'ok',updates:[],repos:[],
-    installedPackages:{state:'ok',rows:[{name:'Update',installed}]}});
+  const update='00000000-0000-4000-8000-000000000001';
+  const scan=(revision,updates=[])=>f.inventory(token,{system:{boot:f.time()-minute*2},updateState:'ok',repoState:'ok',updates,updateIdentities:true,repos:[],
+    installedPackages:{state:'ok',rows:[{id:'KB1234567',name:'Update',installed:'KB1234567',identity:update+'.'+revision}]}});
   f.api('schedule/plans',{name:'Update',action:'windows-update',scope:'selected',targets:['one'],packages:'KB1234567',
     wall:wallTime(f.time()+minute),repeat:'once',window:60,parallel:1});
-  scan('KB1234566');f.advance(minute);
+  scan(1,[{id:'KB1234567',name:'Update',identity:update+'.2'}]);f.advance(minute);
   const job=f.poll(token);
   assert.ok(f.claim(token,job));
   f.advance(90*minute);
   f.db.prepare("UPDATE schedule_result SET state='unknown',finished=? WHERE run_id=?").run(f.time()-minute,job.id);
-  scan('KB1234566');
+  scan(1); // the same KB, but an earlier revision
   assert.equal(f.results(job.id)[0].state,'unknown');
-  scan('KB1234567');
+  scan(2);
   assert.equal(f.results(job.id)[0].state,'noop');
 });
 

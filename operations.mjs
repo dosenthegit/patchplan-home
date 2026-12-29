@@ -82,15 +82,36 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     q('INSERT OR REPLACE INTO ops_baseline VALUES(?,?,?)').run(host,channel,JSON.stringify(next));
     q('DELETE FROM ops_change WHERE host=? AND id IN (SELECT id FROM ops_change WHERE host=? ORDER BY id DESC LIMIT -1 OFFSET 2000)').run(host,host);
   }
-  /** The one version of a package that the last inventory offers, or ''. Windows Update names no version, so the
-   *  exact titles of the updates of a KB stand for it: a KB can be offered again with other content. */
-  function offered(updates,channel,id){
-    const rows=updates.filter(o=>channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id);
-    if(channel==='windows-update')return rows.every(o=>o.name)?rows.map(o=>o.name).sort().join('\n'):'';
+  // What identifies one offer. Linux: the version. WinGet: version and catalog source. Windows Update names no
+  // version: UpdateID and revision of every update of the KB. Titles are for people; the same KB and title can
+  // carry another revision. '' when the report is incomplete or leaves any doubt.
+  const names=(channel,o,id)=>channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id;
+  function offered(snap,channel,id){
+    const rows=(snap.updates||[]).filter(o=>names(channel,o,id));
+    if(!rows.length||snap.updateState!=='ok'||snap.truncated)return '';
+    if(channel==='windows-update'){
+      const ids=rows.map(o=>o.identity).sort();
+      return ids.every(Boolean)&&new Set(ids).size===ids.length?ids.join('\n'):'';
+    }
+    if(channel==='winget')return rows.length===1&&rows[0].candidate&&rows[0].source?rows[0].candidate+'\n'+rows[0].source:'';
     return new Set(rows.map(o=>o.candidate)).size===1?rows[0].candidate||'':'';
   }
+  /** A complete inventory shows exactly this offer as installed. The same KB or another version is no proof. */
+  function installed(snap,channel,id,version){
+    const section=snap.installedPackages??snap.repoPackages;
+    if(!version||section?.state!=='ok'||section.total>section.rows.length||snap.truncated)return false;
+    if(channel==='windows-update')return version.split('\n').every(identity=>section.rows.some(row=>row.identity===identity&&names(channel,row,id)));
+    const rows=section.rows.filter(row=>(row.id||row.name)===id);
+    if(channel==='winget')return rows.length===1&&rows[0].installed+'\n'+rows[0].latestSource===version;
+    return rows.some(row=>row.installed===version);
+  }
   const lastScan=(host,channel)=>JSON.parse(q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(host,channel)?.payload||'{}');
-  const version=(host,channel,id)=>offered(lastScan(host,channel).updates||[],channel,id);
+  /** For an order: the offer that it is for, '' when it cannot be identified, null when the agent of the host is
+   *  older than 3.4.1 and reports no identities (Windows Update). Such an order names the KB only, as before. */
+  function version(host,channel,id){
+    const snap=lastScan(host,channel);
+    return channel==='windows-update'&&!snap.updateIdentities?null:offered(snap,channel,id);
+  }
   const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
   const ordered=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
   /** The versions that a job of named packages is for, by run and host. "order": they were chosen in the order
@@ -102,27 +123,26 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   }
   function expect(runner,job){
     if(!job.packages.length)return;
-    const updates=lastScan(runner.host,runner.channel).updates||[], values=Object.create(null);
+    const snap=lastScan(runner.host,runner.channel), values=Object.create(null);
     for(const id of job.packages){
-      const value=offered(updates,runner.channel,id);
+      const value=offered(snap,runner.channel,id);
       if(value)values[id]=value;
     }
     remember(runner.host,job.id,values,false);
   }
-  /** Named packages against the last inventory: 'same' when every version of the job is still offered,
-   *  'installed' when a complete inventory shows all of them installed, 'changed' when one is neither, and
-   *  'unclear' when the job has no single version for one of them. Only 'same' lets anything be installed. */
+  /** Named packages against the last inventory: 'same' when every offer of the job is still there, 'installed'
+   *  when a complete inventory shows all of them installed, 'unclear' when the job or the inventory does not
+   *  identify one of them, otherwise 'changed'. Only 'same' lets anything be installed. */
   function compare(runner,run,packages){
-    const versions=expected(runner.host,run);
+    const versions=expected(runner.host,run), snap=lastScan(runner.host,runner.channel);
     if(!versions||packages.some(id=>!versions[id]))return 'unclear';
-    const snap=lastScan(runner.host,runner.channel), section=snap.installedPackages??snap.repoPackages;
-    const complete=section?.state==='ok'&&!(section.total>section.rows.length)&&!snap.truncated;
-    const has=runner.channel==='windows-update'?
-      id=>versions[id].split('\n').every(title=>section.rows.some(row=>row.name===title)):
-      id=>section.rows.some(row=>(row.id||row.name)===id&&row.installed===versions[id]);
-    const states=packages.map(id=>offered(snap.updates||[],runner.channel,id)===versions[id]?'same':
-      !(snap.updates||[]).some(o=>runner.channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id)&&complete&&has(id)?'installed':'changed');
-    return states.every(s=>s===states[0])?states[0]:'changed';
+    const states=packages.map(id=>{
+      const now=offered(snap,runner.channel,id);
+      if(now===versions[id])return 'same';
+      if((snap.updates||[]).some(o=>names(runner.channel,o,id)))return now?'changed':'unclear';
+      return installed(snap,runner.channel,id,versions[id])?'installed':'changed';
+    });
+    return states.includes('unclear')?'unclear':states.every(s=>s===states[0])?states[0]:'changed';
   }
   function observe(runner,snap,now){
     const section=snap.installedPackages??snap.repoPackages;
@@ -136,11 +156,9 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const restart=job.action==='reboot';
     if(!restart){
       const packages=JSON.parse(job.packages);
-      if(!packages.length||section?.state!=='ok'||section.total>section.rows.length||snap.total!==0)return;
-      const expected=JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(runner.host,job.run_id)?.payload||'null');
-      if(!expected||!packages.every(id=>section.rows.some(row=>runner.channel==='windows-update'?
-        row.installed.split(',').map(s=>s.trim()).includes(id):
-        (row.id||row.name)===id&&expected[id]&&row.installed===expected[id])))return;
+      // A new boot alone settles nothing: exactly what the job was for has to be installed.
+      const versions=expected(runner.host,job.run_id);
+      if(!packages.length||snap.total!==0||!versions||!packages.every(id=>installed(snap,runner.channel,id,versions[id])))return;
     }
     const message=restart?'Restart verified by a later boot and fresh inventory.':'New boot and complete inventory confirm the requested packages. Installation origin unknown.';
     q(`UPDATE schedule_result SET state=?,reservation=NULL,reservation_expires=NULL,

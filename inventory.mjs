@@ -32,10 +32,13 @@ const comparison = item => ['current','different'].includes(item.comparison) &&
   typeof item.latest === 'string' && item.latest.trim() && typeof item.installed === 'string' && item.installed.trim()
   ? item.comparison : 'unknown';
 
+// Windows Update: UpdateID and revision, the only proof that two reports speak of the same update.
+const updateIdentity = item => typeof item.identity==='string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9][0-9]{0,9}$/.test(item.identity) ? {identity:item.identity} : {};
+
 function normalizeInstalledPackages(raw) {
   if (!record(raw) || !states.has(raw.state) || !Array.isArray(raw.rows)) return undefined;
   const rows = raw.rows.slice(0,2500).filter(record).map(item=>({
-    ...packageMeta(item),...fields(item,['id','name','installed','latest','latestSource']), comparison:comparison(item),
+    ...packageMeta(item),...fields(item,['id','name','installed','latest','latestSource']), ...updateIdentity(item), comparison:comparison(item),
   })).filter(item=>item.name && item.installed);
   const total = Math.max(raw.rows.length,maximum(raw.total,100000));
   return {state:raw.state==='ok' && total>rows.length ? 'partial' : raw.state,total,rows};
@@ -64,7 +67,7 @@ export function normalizeInventory(raw) {
     ips: uniqueText(raw.system.ips, 30)
   };
   const updates = raw.updates.slice(0,maxUpdates).filter(record).map(item=>({
-    ...fields(item,['id','name','current','candidate','source','category']),
+    ...fields(item,['id','name','current','candidate','source','category']), ...updateIdentity(item),
     security:item.security === true, reboot:item.reboot === true
   })).filter(item=>item.id || item.name);
   const repos = raw.repos.slice(0,maxRepos).filter(record).map(item=>({
@@ -74,7 +77,7 @@ export function normalizeInventory(raw) {
   const total = Math.max(updates.length, maximum(raw.total, 100000));
   return {
     system, updates, repos, total, repoPackages:normalizeRepoPackages(raw.repoPackages,repos.length),
-    installedPackages:normalizeInstalledPackages(raw.installedPackages), packageComparison:raw.packageComparison===true, updateState:missingUpdates && raw.updateState==="ok" ? "partial" : raw.updateState, repoState:raw.repoState,
+    installedPackages:normalizeInstalledPackages(raw.installedPackages), packageComparison:raw.packageComparison===true, updateIdentities:raw.updateIdentities===true, updateState:missingUpdates && raw.updateState==="ok" ? "partial" : raw.updateState, repoState:raw.repoState,
     notes:uniqueText(raw.notes, 12),
     truncated:missingUpdates || raw.truncated === true || total > updates.length || raw.repos.length > maxRepos
   };
