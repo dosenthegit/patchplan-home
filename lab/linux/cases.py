@@ -437,7 +437,8 @@ exec {q}.lab "$@"
 ''')
     try:
         for n, keep, start in ((names[0], True, lambda p: L.plan('linux', [p])), (names[1], False, lambda p: L.choose('linux', p))):
-            script = L.pm.newer(n, keep); L.sh('rm -f /opt/labpublished'); time.sleep(66 - time.time() % 1); start(shown[n]); L.sh('cat > /opt/labpublish', stdin=script + '\n')
+            script = L.pm.newer(n, keep); L.sh('rm -f /opt/labpublished'); time.sleep(66 - time.time() % 1)
+            L.sh('cat > /opt/labpublish', stdin=script + '\n'); start(shown[n])  # in this order: the timer of the host can take the job at once
             j = L.wait_result(*final); need(L.exists('/opt/labpublished') and not L.exists('/opt/labbroken'), f'{n} 3.0 was published between the comparison and the start')
             need((j.get('report') or {}).get('code') not in ('CANDIDATE_CHANGED', 'CANDIDATE_UNCLEAR'), 'the agent had found the ordered version')
             if keep: need(j['state'] == 'installed' and versions() == ['2.0', '1.0'], 'exactly the ordered version is installed, not the newer one')
