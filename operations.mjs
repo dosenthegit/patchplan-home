@@ -82,32 +82,46 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     q('INSERT OR REPLACE INTO ops_baseline VALUES(?,?,?)').run(host,channel,JSON.stringify(next));
     q('DELETE FROM ops_change WHERE host=? AND id IN (SELECT id FROM ops_change WHERE host=? ORDER BY id DESC LIMIT -1 OFFSET 2000)').run(host,host);
   }
+  /** The one version of a package that the last inventory offers, or ''. Windows Update names no version, so the
+   *  exact titles of the updates of a KB stand for it: a KB can be offered again with other content. */
+  function offered(updates,channel,id){
+    const rows=updates.filter(o=>channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id);
+    if(channel==='windows-update')return rows.every(o=>o.name)?rows.map(o=>o.name).sort().join('\n'):'';
+    return new Set(rows.map(o=>o.candidate)).size===1?rows[0].candidate||'':'';
+  }
+  const lastScan=(host,channel)=>JSON.parse(q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(host,channel)?.payload||'{}');
+  const version=(host,channel,id)=>offered(lastScan(host,channel).updates||[],channel,id);
+  const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
+  const ordered=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
+  /** The versions that a job of named packages is for, by run and host. "order": they were chosen in the order
+   *  and never change. Otherwise the order names packages only, and the first attempt decides. */
+  function remember(host,run,values,order){
+    q(`DELETE FROM ops_expected WHERE host=?1 AND NOT EXISTS(SELECT 1 FROM schedule_result r
+       WHERE r.host=?1 AND r.run_id=ops_expected.run AND r.state IN ('waiting','running','unknown'))`).run(host);
+    q('INSERT OR REPLACE INTO ops_expected(host,run,payload,ordered) VALUES(?,?,?,?)').run(host,run,JSON.stringify(values),Number(order));
+  }
   function expect(runner,job){
     if(!job.packages.length)return;
-    const raw=q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(runner.host,runner.channel);
-    const offers=JSON.parse(raw?.payload||'{}').updates||[];
-    const values=Object.create(null);
+    const updates=lastScan(runner.host,runner.channel).updates||[], values=Object.create(null);
     for(const id of job.packages){
-      const matches=offers.filter(o=>(o.id||o.name)===id);
-      if(matches.length===1&&matches[0].candidate)values[id]=matches[0].candidate;
+      const value=offered(updates,runner.channel,id);
+      if(value)values[id]=value;
     }
-    q('DELETE FROM ops_expected WHERE host=?').run(runner.host);
-    q('INSERT INTO ops_expected VALUES(?,?,?)').run(runner.host,job.id,JSON.stringify(values));
+    remember(runner.host,job.id,values,false);
   }
-  /** For a retry: 'same' when every ordered version is still offered, 'installed' when all of them are already
-   *  installed according to a complete inventory, otherwise 'changed'. A package without one recorded version
-   *  is left to the agent, as at the first attempt. */
+  /** Named packages against the last inventory: 'same' when every version of the job is still offered,
+   *  'installed' when a complete inventory shows all of them installed, 'changed' when one is neither, and
+   *  'unclear' when the job has no single version for one of them. Only 'same' lets anything be installed. */
   function compare(runner,run,packages){
-    const expected=JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(runner.host,run)?.payload||'null');
-    if(!expected)return 'changed';
-    const snap=JSON.parse(q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(runner.host,runner.channel)?.payload||'{}');
-    const section=snap.installedPackages??snap.repoPackages,complete=section?.state==='ok'&&!(section.total>section.rows.length);
-    const states=packages.map(id=>{
-      const offers=(snap.updates||[]).filter(o=>(o.id||o.name)===id);
-      if(!expected[id])return 'same';
-      if(offers.length)return offers.length===1&&offers[0].candidate===expected[id]?'same':'changed';
-      return complete&&section.rows.some(row=>(row.id||row.name)===id&&row.installed===expected[id])?'installed':'changed';
-    });
+    const versions=expected(runner.host,run);
+    if(!versions||packages.some(id=>!versions[id]))return 'unclear';
+    const snap=lastScan(runner.host,runner.channel), section=snap.installedPackages??snap.repoPackages;
+    const complete=section?.state==='ok'&&!(section.total>section.rows.length)&&!snap.truncated;
+    const has=runner.channel==='windows-update'?
+      id=>versions[id].split('\n').every(title=>section.rows.some(row=>row.name===title)):
+      id=>section.rows.some(row=>(row.id||row.name)===id&&row.installed===versions[id]);
+    const states=packages.map(id=>offered(snap.updates||[],runner.channel,id)===versions[id]?'same':
+      !(snap.updates||[]).some(o=>runner.channel==='windows-update'?(o.id||'').split(', ').includes(id):(o.id||o.name)===id)&&complete&&has(id)?'installed':'changed');
     return states.every(s=>s===states[0])?states[0]:'changed';
   }
   function observe(runner,snap,now){
@@ -184,7 +198,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,expect,compare,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,expect,compare,expected,ordered,remember,version,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();

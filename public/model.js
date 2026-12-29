@@ -187,7 +187,7 @@ const waitTexts = {
   ready:['Waiting for agent','The job starts when the agent makes contact and its local policy allows it.'],
   contact:['Waiting for agent','The agent has not made contact in the last five minutes. Later jobs of another channel can pass this one.'],
   agent:['Waiting for agent','The agent no longer reports that it can retry a job safely. Upgrade it on the host.'],
-  hold:['Waiting for agent','The agent reports a local hold. A local administrator releases it on the host.'],
+  hold:['Waiting for agent','An agent of this host reports a local hold. No channel changes the host before a local administrator has checked it and released the hold there.'],
   blocked:['Queued','Another job of this host is offered, running or needs verification.'],
   queue:['Queued','Jobs of a host run one at a time, the oldest first.'],
   pause:['Queued','The local Guard admits one job per minute and channel.'],

@@ -662,3 +662,129 @@ test('simulation: eight hosts, both generations, random busy periods, lost answe
   assert.ok(rows.some(r => r.attempt_count > 1 && r.state === 'installed') && rows.every(r => r.attempt_count <= 6));
   assert.ok(rows.filter(r => r.state === 'action').every(r => /PACKAGE_MANAGER_BUSY/.test(r.report)));
 });
+
+// --- After the independent review: what a job may install (M01) and whom a hold stops (M04) ----------------
+const listed = (id, version, name = id) => [{ id, name, installed: version }];
+const choose = (f, pkg, version, { host = 'one', channel = 'linux', when = 'now', wall } = {}) => f.api('/patches', { channel, package: pkg, when, wall,
+  selected: [{ host, version }], requestId: crypto.randomUUID(), parallel: 1 }).id;
+const ended = (f, plan) => [f.row(plan).state, JSON.parse(f.row(plan).report).code ?? null, f.attempts(plan).length];
+
+test('M01 R-12: an order for an offered version is for that version from the order on', t => {
+  for (const capable of [true, false]) {
+    const start = () => { const f = setup(t), a = f.agent('one', 'linux', { capable }); a.poll();
+      const plan = choose(f, 'openssl', '2', { when: 'scheduled', wall: wallTime(f.now + 60 * minute) }); return { f, a, plan }; };
+    const later = (f, a) => { f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll(); f.advance(60 * minute); f.get(''); };
+    let { f, a, plan } = start(); later(f, a);
+    const job = a.take(); assert.deepEqual(job.versions, capable ? { openssl: '2' } : undefined); a.report(job, DONE);
+    // Another version was offered before the first attempt: nothing is sent.
+    ({ f, a, plan } = start()); a.updates = [offer('openssl', '3')]; later(f, a);
+    assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 0]);
+    assert.match(f.events('job ended')[0].message, /no longer offered: openssl 2\./);
+    // Two versions of the same package, and none.
+    for (const updates of [[offer('openssl', '2'), offer('openssl', '3')], []]) {
+      ({ f, a, plan } = start()); a.updates = updates; later(f, a);
+      assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 0]);
+    }
+    // R-12: already installed according to a complete inventory. An incomplete one proves nothing.
+    ({ f, a, plan } = start()); a.updates = []; a.installed = listed('openssl', '2'); later(f, a);
+    assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['noop', null, 0]);
+    ({ f, a, plan } = start()); later(f, a);
+    f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.updates',json('[]'),'$.installedPackages.rows',json(?),'$.installedPackages.total',2)").run(JSON.stringify(listed('openssl', '2')));
+    assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 0]);
+  }
+});
+
+test('M01: the version is compared again when the job is claimed', t => {
+  for (const capable of [true, false]) for (const chosen of [true, false]) {
+    const f = setup(t), a = f.agent('one', 'linux', { capable }); a.poll();
+    const plan = chosen ? choose(f, 'openssl', '2') : f.order('linux', ['one']); f.due();
+    const job = a.poll(); assert.ok(job);
+    f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.updates[0].candidate','3')").run(); // a scan that came in between
+    assert.equal(a.claim(job), false);
+    assert.equal(f.row(plan).state, 'waiting'); assert.equal(f.row(plan).attempt_count, 0);
+    const next = a.poll();
+    if (chosen) { assert.equal(next, null); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED'); }
+    else { assert.equal(a.claim(next), true, 'an order that names the package only takes what is offered at its first attempt'); assert.deepEqual(f.schedule.ops.expected('one', f.run(plan)), { openssl: '3' }); }
+  }
+});
+
+test('M01 R-12: without one version for every package there is no second attempt', t => {
+  const cases = [[[offer('openssl', '')], 'openssl'], [[offer('openssl', '2'), offer('openssl', '3')], 'openssl'], [[offer('curl')], 'openssl'], [[offer('openssl'), offer('curl', '')], 'openssl\ncurl']];
+  for (const [updates, packages] of cases) {
+    const f = setup(t), a = f.agent('one'); a.updates = updates; a.poll();
+    const plan = f.order('linux', ['one'], { packages }); f.due();
+    const job = a.take(); assert.equal(job.versions, undefined, 'the agent decides about the first attempt, as before');
+    a.report(job, SAFE);
+    assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_UNCLEAR', 1], packages);
+    f.advance(10 * minute); assert.equal(a.poll(), null);
+  }
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl', '')]; a.poll();
+  assert.equal(refused(() => choose(f, 'openssl', '')), 409, 'no order for a version that nobody knows');
+});
+
+test('M01 R-13: a retry gets the versions of the first attempt; an order for everything has none', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl'), offer('curl', '7')]; a.poll();
+  const named = f.order('linux', ['one'], { packages: 'openssl\ncurl' }); f.due();
+  assert.equal(a.busy().versions, undefined); f.toNext(named);
+  const again = a.take(); assert.deepEqual(again.versions, { openssl: '2', curl: '7' }); a.report(again, DONE);
+  f.advance(66 * sec);
+  const all = f.order('linux', ['one'], { packages: '' }); f.due();
+  a.updates = [offer('openssl', '8')];
+  a.busy(); f.toNext(all); a.updates = [offer('openssl', '9'), offer('vim')];
+  const bulk = a.take(); assert.deepEqual([bulk.packages, bulk.versions, bulk.attempt], [[], undefined, 2]);
+});
+
+test('M01: Windows Update names no version, so the titles of a KB count', t => {
+  const kb = (...titles) => titles.map(name => ({ id: 'KB2267602', name, current: '', candidate: '' }));
+  const start = () => { const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'windows-update'); a.updates = kb('Definitions (Version 1.1)'); a.poll();
+    const plan = choose(f, 'KB2267602', '', { channel: 'windows-update' }); f.get(''); return { f, a, plan }; };
+  let { f, a, plan } = start(); assert.deepEqual(a.busy().versions, { KB2267602: 'Definitions (Version 1.1)' });
+  f.toNext(plan); a.updates = kb('Definitions (Version 1.2)');
+  assert.equal(a.poll(), null); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', 1]);
+  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = [...kb('Definitions (Version 1.1)'), { id: 'KB2267602, KB1', name: 'Another' }];
+  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED', 'one more update under the same KB');
+  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = []; a.installed = listed('KB2267602', 'KB2267602', 'Definitions (Version 1.0)');
+  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[0], 'action', 'an older one of the same KB is no proof');
+  ({ f, a, plan } = start()); a.busy(); f.toNext(plan); a.updates = []; a.installed = listed('KB2267602', 'KB2267602', 'Definitions (Version 1.1)');
+  assert.equal(a.poll(), null); assert.equal(ended(f, plan)[0], 'noop');
+});
+
+test('M01: jobs of one host never share versions, and an edited time keeps them', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'); a.updates = [offer('openssl'), offer('curl', '7')]; a.poll(); f.agent('two').poll();
+  const first = f.order('linux', ['one']); f.due(); a.busy();
+  const second_ = choose(f, 'curl', '7'); f.get('');
+  assert.deepEqual([f.schedule.ops.expected('one', f.run(first)), f.schedule.ops.expected('one', f.run(second_))], [{ openssl: '2' }, { curl: '7' }]);
+  f.toNext(first); const again = a.take(); assert.deepEqual(again.versions, { openssl: '2' }); a.report(again, DONE); f.advance(66 * sec);
+  const other = a.take(); assert.deepEqual(other.versions, { curl: '7' }); a.report(other, DONE);
+  f.advance(66 * sec); f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll();
+  const plan = choose(f, 'openssl', '2', { when: 'scheduled', wall: wallTime(f.now + 60 * minute) });
+  const edit = change => { const p = f.get('/plan', { id: plan }); f.api('/edit', { id: plan, revision: p.revision, name: p.name, action: 'linux', packages: 'openssl', scope: 'selected', targets: ['one'],
+    wall: wallTime(f.now + 90 * minute), repeat: 'once', window: 60, parallel: 1, all: true, ...change }); return f.get('/plan', { id: plan }).targets; };
+  assert.equal(edit({})[0].version, '2');
+  assert.deepEqual(edit({ targets: ['one', 'two'] }).map(x => x.version), ['2', undefined], 'a new host has no approved version');
+  assert.equal(edit({ packages: 'curl' })[0].version, undefined, 'another order');
+  assert.equal(f.db.prepare("SELECT count(*) AS n FROM ops_expected").get().n <= 2, true, 'finished jobs leave nothing behind');
+});
+
+test('M04: a local hold in one Windows channel stops both, and the claim of an older agent too', t => {
+  for (const capable of [true, false]) {
+    const f = setup(t, { os: 'Windows' }), wu = f.agent('one', 'windows-update'), winget = f.agent('one', 'winget', { capable });
+    wu.updates = [offer('KB5000001')]; winget.updates = [offer('App.One')]; wu.poll(); winget.poll();
+    const plan = f.order('winget', ['one'], { packages: 'App.One' }); f.due();
+    const job = winget.poll(); assert.ok(job);
+    wu.hold = { code: 'OUTCOME_UNKNOWN', since: 1 }; wu.raw();
+    assert.equal(winget.claim(job), false); f.advance(2 * minute);
+    assert.equal(winget.poll(), null); assert.equal(f.row(plan).state, 'waiting'); assert.equal(f.view(plan).wait.reason, 'hold');
+    f.api('/inventory/rescan', { host: 'one', channel: 'winget' }); assert.equal(winget.raw().inventoryDue, true, 'reading goes on');
+    wu.hold = null; wu.raw();
+    assert.ok(winget.take(), 'released on the host');
+  }
+});
+
+test('M03: every attempt keeps the original start window; the retry limits never extend it', t => {
+  const f = setup(t), a = f.agent('one'); a.poll();
+  const plan = f.order('linux', ['one'], { window: 20 }); f.due();
+  const deadline = f.db.prepare('SELECT deadline FROM schedule_run').get().deadline;
+  while (f.row(plan).state === 'waiting') { const job = a.busy(); assert.equal(job.deadline, deadline); if (f.row(plan).state === 'waiting') f.toNext(plan); }
+  assert.ok(f.now < deadline); assert.equal(f.row(plan).state, 'action');
+});

@@ -17,6 +17,9 @@ ALTER TABLE schedule_result ADD COLUMN next_eligible_at INTEGER;
 -- Exceptions that applied to an earlier attempt: a later attempt never installs more than the first could.
 ALTER TABLE schedule_result ADD COLUMN excluded TEXT NOT NULL DEFAULT '[]';
 
+-- 1: the versions were chosen in the order. 0: found at the first attempt of an order that names packages only.
+ALTER TABLE ops_expected ADD COLUMN ordered INTEGER NOT NULL DEFAULT 0 CHECK (ordered IN (0,1));
+
 -- What the agent of a channel said about attempts in its last contact.
 ALTER TABLE schedule_runner ADD COLUMN job_attempts INTEGER;
 
