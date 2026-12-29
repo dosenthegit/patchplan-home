@@ -6,7 +6,7 @@ Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchan
 
 ### A busy package manager is waited for
 
-- When another package operation runs on the host, a job no longer ends as *Action required*. It waits and is tried again by itself: at most six attempts, 60 to 330 seconds apart, at most 30 minutes after the first busy answer, and never after the start window of the job. This needs agent 3.4.1. A host with 3.3.0 works as before: busy ends the job.
+- When another package operation runs on the host, a job no longer ends as *Action required*. It waits and is tried again by itself: at most six attempts, 60 to 330 seconds apart, started at most 30 minutes after the first busy answer, and never after the start window of the job. This needs agent 3.4.1. A host with 3.3.0 works as before: busy ends the job.
 - It is tried again only when the agent states that nothing was started and that the other operation is confirmed. A denial by the local policy or Guard, a host that cannot be read, a partial result, a failed or an unknown installation is never repeated. Restarts are never repeated.
 - Every attempt has an ID of its own, so Guard admits it anew with everything that it checks. Guard, its replay protection and its limits are unchanged.
 - Every attempt of a job, the first one too, is for the same versions. It needs an inventory from after the busy answer. When the versions are already installed the job ends as *No changes needed*; when other ones are offered it ends as *Action required*. Exceptions of earlier attempts stay in force.
@@ -28,7 +28,18 @@ Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchan
 - Two jobs of a channel are at least 65 seconds apart, so that they never meet the limit of one admission per minute in Guard.
 - Windows Update and WinGet also exclude each other on the host itself, for the whole life of an installation, together with a channel that still has 3.3.0.
 - A local hold in one Windows channel, an unverified outcome or an unreadable journal stops changes in both (`HOST_HELD`). Inventories go on.
-- At most 100 waiting jobs per host.
+- At most 100 waiting jobs per host, whatever makes them. A job of a schedule or a group that comes due on a full host is not queued: that host shows *Action required* (`QUEUE_LIMIT`), the others go on.
+
+### Rollouts and what the history says
+
+- **A pilot is verified by what is installed.** Until now it was enough that the update was not offered any more. An update that was withdrawn, another version or revision, another WinGet source, or a KB inside a combined label released the other hosts. Now a complete inventory from after the job has to show exactly what the job was for. A local hold or a restart that is still due keeps the gate closed. At the end of the start window every doubt pauses the rollout, with the reason.
+- A pilot that installs all updates is verified although excepted updates remain. Only the exceptions that were in force when it started count.
+- Rollouts with pilots need agent 3.4.1 on Windows Update pilots: older ones report no revisions, so nothing can be verified.
+- The delay between hosts no longer waits forever for a host whose job ended without a start. It then runs from that end.
+- A retry gets a new scan every five minutes for every kind of incomplete inventory, also a truncated one. When its time runs out the result says what was missing (`RETRY_NOT_POSSIBLE`), and no longer always that the package manager was busy.
+- The half hour of the retries now limits the start on the host, not only the offer. It never extends the start window.
+- A start for which no host was left is part of the run history as *Skipped*, and of a report on all hosts. A missing pilot pauses the rollout.
+- The output of the package manager is shown for failed, unconfirmed and unknown installations too. Addresses, passwords, tokens and long keys are hidden.
 
 ### Pages and policy
 

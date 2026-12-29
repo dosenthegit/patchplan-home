@@ -132,10 +132,12 @@ def cases_module(system, arch):
 dpkg-deb --root-owner-group -b b lab-other_$v.deb >/dev/null; done; rm -r b; dpkg -i lab-other_1.0.deb >/dev/null; rm lab-other_1.0.deb
 printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f lab-other_2.0.deb)" "$(stat -c %s lab-other_2.0.deb)" "$(sha256sum lab-other_2.0.deb | cut -d' ' -f1)" >> Packages""")
         L.scan(); before = L.pm.packages(); need(L.pm.updates() == {'lab-slow': '2.0', 'lab-other': '2.0'}, 'exactly two updates are due')
-        L.exclude('linux', 'lab-slow'); L.plan('linux'); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        L.exclude('linux', 'lab-slow'); p = L.plan('linux', **L.pilot()); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified') and changed(before, after) == {'lab-other': '2.0'}, 'the bulk job installs the other package and leaves the excluded one alone')
-        L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); L.plan('linux', ['lab-slow']); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        need(L.gate(p) == 'pending', 'the second host of the rollout still waits for an inventory'); L.scan(); need(L.pm.updates() == {'lab-slow': '2.0'} and L.gate(p) == 'released', 'verified as a pilot although the excluded update is still offered')
+        L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); p = L.plan('linux', ['lab-slow'], **L.pilot()); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
+        need(L.gate(p) == 'pending', 'a result alone verifies no pilot'); L.scan(); need(L.gate(p) == 'released', 'the new inventory shows the ordered version')
         need(L.pm.audit() == '', 'package database is consistent'); time.sleep(66); m['CASES']['exact-version'](L)
     def last_look(L):
         """3.4.1: what changes on the host while apt reads its indexes counts, up to the moment before the installation and not after it."""

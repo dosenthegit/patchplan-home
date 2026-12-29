@@ -107,6 +107,18 @@ After the installation the installed version is compared with the order. On Linu
 
 The page shows an offer together with an opaque fingerprint: SHA-256 over host, channel, package, shown version and source, and the identity from the inventory. An order sends it back, and the server compares it with the current inventory in the same transaction that writes the order. One host with another offer stops the whole order. The fingerprint is no secret and gives no right.
 
+### When a pilot is verified
+
+The other hosts of a rollout get their job only when every pilot host has proved its own. For each of them:
+
+1. Its job ended as *installed* or *no changes needed*.
+2. Its agent sent a complete inventory after that, and no job has changed the host since. No agent of the host reports a hold.
+3. If the job needs a restart, the host has started after the job.
+4. Nothing of the job is offered any more. For all updates: nothing except what was excepted when the job started.
+5. The inventory shows every version of the job as installed, by the rules above: version, UpdateID and revision, or version and source. For all updates these are the offers at the start. If the host met a later version than its last inventory, the report of the agent and the new inventory have to name the same one.
+
+What the job was for is kept until the rollout has been released or paused. Anything that is missing, partial or contradictory keeps the gate closed, and the end of the start window pauses the rollout. The evidence comes from the agent of the pilot itself: a compromised pilot can lie about its own host.
+
 An agent older than 3.4.1 does not compare and installs what is offered at that moment. The server compares its last inventory, at the offer and at the claim. Its Windows Update inventory has no revisions, so an order for such a host names the KB only, as before. It gets no retry, and no job that was bound while the host had an agent that installs exact versions.
 
 The values come from the server and are only compared. They are never part of a command, and Guard does not see them.
