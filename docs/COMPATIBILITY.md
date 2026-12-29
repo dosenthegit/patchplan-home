@@ -21,10 +21,11 @@ The first release of the generation had one number, 3.3.0, for everything. 3.4.0
 |---|---|
 | Server 3.3.x or 3.4.x with agent 3.3.0 or later, protocol 1 | Supported. A newer agent than the server's own packages is accepted. |
 | Server 3.4.1 with agent 3.4.1 | Everything, also automatic retries while the package manager is busy. |
-| Server 3.4.1 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The server compares the ordered version at the offer and the claim; the agent does not. The host queue and the pause between two jobs apply. An upgrade is offered. |
+| Server 3.4.1 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The server compares the ordered version at the offer and the claim; the agent does not and installs what is offered at that moment. *Patches* says so for each such host. The host queue and the pause between two jobs apply. An upgrade is offered. |
 | Server 3.3.x or 3.4.0 with agent 3.4.1 | Supported, for a server that is upgraded later or goes back. No automatic retry: the old server does not offer attempts and the agent then reports as 3.3.0 does. |
 | Windows channels of one host with 3.3.0 and 3.4.1 | Supported while you upgrade. The new channel respects the lock of the old one and holds it during its own installation. The hold of either channel stops both: the server sees to it, and the new channel also asks on the host. |
-| Agent 3.4.1 with the *restricted* profile | Supported without automatic retries: the local signature names one job ID. |
+| Agent 3.4.1 with the *restricted* profile | Supported without automatic retries: the local signature names one job ID. Jobs of named packages have their exact versions as for every other agent 3.4.1. |
+| Agent 3.4.1 on Alpine Linux | Supported for jobs that install all updates, scans and restarts. A job of named packages is refused before it starts: APK cannot be told to install one version. |
 | Agent before 3.3.0 | Refused with 426. It keeps running nothing: no jobs, no inventory. Remove it locally and enroll the host again. |
 | Package 3.3.x on a host with an installation from before 3.3.0 | Refused, nothing is changed. A verified local removal is offered. |
 | Rollback on a host | One step, to the previous signed release of this generation that was installed there. |

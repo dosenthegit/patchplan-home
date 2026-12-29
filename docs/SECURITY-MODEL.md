@@ -53,6 +53,8 @@ Agents only execute the listed commands. Linux checks each command against an al
 | zypper (openSUSE Leap) | `zypper --non-interactive refresh` | `zypper --non-interactive --no-refresh update` | `zypper --non-interactive --no-refresh update <package>` | Isolated copy of `zypp.conf` and lock file in `/tmp/patchplan-zypper-locks-*` via `ZYPP_CONF`. System locks retained. | `rpm -qa --quiet` |
 | apk (Alpine) | `apk update` | `apk upgrade` | `apk upgrade -- <package>` | `apk upgrade --no-self-upgrade --ignore -- <package…>`. For selected packages, ignore all other installed packages. | `apk info -e apk-tools` |
 
+`<package>` alone is only for a job without versions, which only a server older than 3.4.1 sends. With versions the arguments are those of [Which version is installed](#which-version-is-installed), and `apk` refuses.
+
 Properties applying to all managers:
 
 - `--no-remove` (apt) and `update`/`upgrade` instead of `dist-upgrade` mean the agent never removes packages to resolve dependencies.
@@ -85,18 +87,27 @@ A job is tried again only while it provably has not started. The boundary is the
 
 ### Which version is installed
 
-An order for a version and every retry of named packages are bound to that version. The agent compares it with its own scan and then installs:
+Every job of named packages is for certain versions, from its first attempt on: those of the order in *Patches*, or those that the host offers when a run of a schedule first reaches it. Only a job for all updates takes what is offered when it starts; it is never used in place of the other. The agent compares the versions with its own scan. Then the package manager gets them as well, because a repository or another program can change the offers at any moment:
 
-| | Between the comparison and the installation |
-|---|---|
-| APT, Zypper, APK | The indexes of the comparison are used, without another refresh by the agent. |
-| DNF | `--refresh` belongs to the command, so another version can arrive in these seconds. A job that names packages is therefore never retried automatically. |
-| WinGet | ID, catalog source and version. The object that was compared is given to the module together with `-Version`. A module without that parameter refuses the job. A job that names programs is not retried automatically until real Windows has shown that exactly this version is installed. |
-| Windows Update | UpdateID and revision of every update under the KB. The compared objects are installed, and each is compared again right before its installation. KB and title prove nothing: both stay the same when other content is published. |
+| | What the package manager is told | When that is not available any more |
+|---|---|---|
+| APT | `apt-get … --no-remove --only-upgrade install -- name[:arch]=version` | An error, nothing is changed. |
+| DNF 4 and 5 | `dnf … --refresh upgrade name-epoch:version-release.arch` | An error, nothing is changed. DNF 4 still upgrades the other packages of the job to their ordered versions; the job then ends as `VERSION_NOT_CONFIRMED`. |
+| Zypper | `zypper … --no-refresh install --name -- repository:name.arch=epoch:version-release` | An error, nothing is changed. `update` is not used here: it would take any package that only *provides* the name, and without the repository Zypper can take the same version from another vendor. |
+| APK | Nothing: `apk upgrade` takes names only, and `apk add name=version` would write a permanent pin into the host's own `/etc/apk/world`. | The agent refuses the job before the start (`CANDIDATE_UNCLEAR`). Use a job for all updates. |
+| WinGet | ID, catalog source and version. The object that was compared is given to the module together with `-Version`. | A module without that parameter refuses the job. |
+| Windows Update | The compared objects themselves. UpdateID and revision of every update under the KB count, never KB or title: both stay the same when other content is published. | Each is compared again right before its installation. |
 
-After the installation the installed version is compared with the order. On Linux another version ends the job as *Action required* (`VERSION_NOT_CONFIRMED`); this also covers an index that something else changed in those seconds. On Windows it is *unknown*. What cannot be identified (no revision, no source, two entries, an incomplete inventory) is never treated as the same or as installed: `CANDIDATE_UNCLEAR`.
+- The agent writes name, architecture, version and repository from the offers of its own scan, never from a text of the server, and only after they matched the job. The grammar is strict, and `authorizedCommand` accepts nothing else: no patterns, no paths, no options, no other package. The package must be installed already. Guard sees and admits the same job as before.
+- Local holds, locks, exclusions and pins count more than an order. No option is used that would remove packages or put an older version back.
+- Dependencies are resolved by the package manager as always. They are not part of the order and are listed as *other packages*.
+- A job of named packages is tried again only with APT, Zypper and Windows Update. For DNF and WinGet that waits for tests on real hosts.
 
-An agent older than 3.4.1 does not compare. The server does, at the offer and at the claim. Its Windows Update inventory has no revisions, so an order for such a host names the KB only, as before, and is never retried.
+After the installation the installed version is compared with the order. On Linux another version ends the job as *Action required* (`VERSION_NOT_CONFIRMED`), on Windows it is *unknown*. What cannot be identified (no revision, no source, two versions, an incomplete inventory) is never treated as the same or as installed: `CANDIDATE_UNCLEAR`.
+
+The page shows an offer together with an opaque fingerprint: SHA-256 over host, channel, package, shown version and source, and the identity from the inventory. An order sends it back, and the server compares it with the current inventory in the same transaction that writes the order. One host with another offer stops the whole order. The fingerprint is no secret and gives no right.
+
+An agent older than 3.4.1 does not compare and installs what is offered at that moment. The server compares its last inventory, at the offer and at the claim. Its Windows Update inventory has no revisions, so an order for such a host names the KB only, as before. It gets no retry, and no job that was bound while the host had an agent that installs exact versions.
 
 The values come from the server and are only compared. They are never part of a command, and Guard does not see them.
 

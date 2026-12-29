@@ -262,6 +262,12 @@ class Lab:
                     scope='selected', targets=[self.host], confirmReboot=action == 'reboot', **extra)
         pid = self.api('POST', '/api/schedule/plans', body)['id']; time.sleep(max(0, 75 - time.time() % 1)); return pid
 
+    def choose(self, channel, package):
+        """An order from Patches for what the page shows for this host now. The page sends the fingerprint of the offer back."""
+        row = next(h for h in self.api('GET', '/api/schedule/patches/hosts?' + urllib.parse.urlencode(dict(channel=channel, package=package)))['hosts'] if h['host'] == self.host)
+        return self.api('POST', '/api/schedule/patches', dict(channel=channel, package=package, when='now', requestId=str(uuid.uuid4()), parallel=1,
+                                                              selected=[dict(host=self.host, version=row['version'], candidate=row['candidateId'])]))['id']
+
     def exclude(self, channel, package):
         self.api('POST', '/api/schedule/exceptions', dict(channel=channel, package=package, group='lab-' + self.host[:8], reason='lab acceptance', expires=int(time.time() * 1000) + 86400_000))
 

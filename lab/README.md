@@ -55,7 +55,7 @@ One lab runs one machine at a time, because the switchboard has one role. For sp
 
 A case ends with 0 (whole criterion shown), 1 (failed), 3 (not implemented) or 4 (partial). Only 0 becomes a PASS. `run` stops at the first failure of a platform and keeps the log; move a failed attempt aside before you repeat it.
 
-`busy-queue` (Linux) is not in the catalogue: run it with `try`. It orders packages while another program uses apt, dnf, zypper or apk.
+`busy-queue` (Linux) is not in the catalogue: run it with `try`. It orders packages while another program uses apt, dnf, zypper or apk. So is `exact-version` (Linux): it publishes a newer version between the comparison of the agent and the start of the package manager.
 
 `windows/native-check.ps1` runs on the guest. `-Operation Probe` only reads and shows what Windows Update and Microsoft.WinGet.Client really answer (UpdateID, revision, `IsBusy`, versions, sources); `OtherUpdate` keeps Windows Update busy with one named KB; `Evidence` collects histories and events with masked tokens. With `-AsSystem` it runs in the account of the agent.
 

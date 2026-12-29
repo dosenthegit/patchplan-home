@@ -136,7 +136,7 @@ printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpk
         need(j['state'] in ('installed', 'verified') and changed(before, after) == {'lab-other': '2.0'}, 'the bulk job installs the other package and leaves the excluded one alone')
         L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); L.plan('linux', ['lab-slow']); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
-        need(L.pm.audit() == '', 'package database is consistent')
+        need(L.pm.audit() == '', 'package database is consistent'); time.sleep(66); m['CASES']['exact-version'](L)
     def last_look(L):
         """3.4.1: what changes on the host while apt reads its indexes counts, up to the moment before the installation and not after it."""
         L.install('managed'); L.pm.slow(100); L.scan(); before = L.pm.packages(); config, policy = '/etc/patchplan-home-agent/runner.json', '/etc/patchplan-home-guard/linux.json'
@@ -158,7 +158,7 @@ printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpk
         refused("Guard's hours end during the preparation", 'OUTSIDE_MAINTENANCE_WINDOW', edit(policy, 'startUTC=0,endUTC=1'), policy)
         refused('another version than the job is for', 'CANDIDATE_CHANGED', ':', versions={'lab-slow': '1.5'})
         # The real server: version 2.0 is ordered, and the repository offers 3.0 when the job starts.
-        minute(); L.upstream('real'); L.scan(); L.api('POST', '/api/schedule/patches', dict(channel='linux', package='lab-slow', when='now', selected=[dict(host=L.host, version='2.0')], requestId=str(uuid.uuid4()), parallel=1))
+        minute(); L.upstream('real'); L.scan(); L.choose('linux', 'lab-slow')
         during("sed -i 's/^Version: 2.0/Version: 3.0/' /opt/labrepo/Packages"); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown')
         need(j['state'] == 'action' and L.pm.packages() == before and L.pm.updates() == {'lab-slow': '3.0'}, 'the version came after the order: Action required, nothing installed')
         during(':'); L.sh("sed -i 's/^Version: 3.0/Version: 2.0/' /opt/labrepo/Packages")  # later scans must not change it again

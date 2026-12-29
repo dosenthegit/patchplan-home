@@ -76,6 +76,12 @@ echo 'deb [trusted=yes] file:/opt/labrepo ./' > /etc/apt/sources.list.d/lab.list
         self.L.sh('''set -e; cd /opt/labrepo; for n in %s; do for v in 1.0 2.0; do mkdir -p b/DEBIAN; printf 'Package: %%s\\nVersion: %%s\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' $n $v > b/DEBIAN/control
 dpkg-deb --root-owner-group -b b ${n}_$v.deb >/dev/null; done; rm -r b; dpkg -i ${n}_1.0.deb >/dev/null; rm ${n}_1.0.deb
 printf '%%s\\nFilename: ./%%s_2.0.deb\\nSize: %%s\\nSHA256: %%s\\n\\n' "$(dpkg-deb -f ${n}_2.0.deb)" $n "$(stat -c %%s ${n}_2.0.deb)" "$(sha256sum ${n}_2.0.deb | cut -d' ' -f1)" >> Packages; done''' % ' '.join(names))
+    query = '/usr/bin/dpkg-query'
+    def newer(self, n, keep):
+        """Makes version 3.0 and returns the script that publishes it, beside 2.0 or instead of it. After more()."""
+        self.L.sh(f'''set -e; cd /opt/labrepo; mkdir -p b/DEBIAN; printf 'Package: {n}\\nVersion: 3.0\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' > b/DEBIAN/control
+dpkg-deb --root-owner-group -b b {n}_3.0.deb >/dev/null; rm -r b; printf '%s\\nFilename: ./{n}_3.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f {n}_3.0.deb)" "$(stat -c %s {n}_3.0.deb)" "$(sha256sum {n}_3.0.deb | cut -d' ' -f1)" > next''')
+        return 'cd /opt/labrepo\n' + ('' if keep else f"awk -v RS= -v ORS='\\n\\n' '!/^Package: {n}\\n/' Packages > left; cat left > Packages; rm {n}_2.0.deb\n") + 'cat next >> Packages'
 
 
 class Rpm:
@@ -95,6 +101,10 @@ mk 1.0 ''; rpm -q lab-slow >/dev/null 2>&1 || rpm -i /opt/labrepo/noarch/lab-slo
     def more(self, names):
         self.L.sh('''set -e; cd /root; for n in %s; do for v in 1.0 2.0; do printf 'Name: %%s\\nVersion: %%s\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%%%description\\nlab\\n%%%%files\\n' $n $v > more.spec
 rpmbuild -bb --define '_rpmdir /opt/labrepo' more.spec >/dev/null 2>&1; done; rpm -i /opt/labrepo/noarch/$n-1.0-1.noarch.rpm; rm /opt/labrepo/noarch/$n-1.0-1.noarch.rpm; done; createrepo_c -q /opt/labrepo''' % ' '.join(names))
+    query = '/usr/bin/rpm'
+    def newer(self, n, keep):
+        self.L.sh(f'''set -e; cd /root; printf 'Name: {n}\\nVersion: 3.0\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nlab\\n%%files\\n' > more.spec; rpmbuild -bb --define '_rpmdir /opt/labnext' more.spec >/dev/null 2>&1''')
+        return f'mv /opt/labnext/noarch/{n}-3.0-1.noarch.rpm /opt/labrepo/noarch/\n' + ('' if keep else f'rm /opt/labrepo/noarch/{n}-2.0-1.noarch.rpm\n') + 'createrepo_c -q /opt/labrepo'
 
 
 class Dnf(Rpm):
@@ -372,8 +382,8 @@ def long_running(L):
 
 def busy_queue(L):
     """3.4.1: orders in a row while another program really uses the package manager. The jobs wait, in order; none is lost or run twice.
-    DNF cannot promise a version, so there a job for a named package ends and jobs for everything wait."""
-    bound = not isinstance(L.pm, Dnf); names = [f'lab-q{i}' for i in range(1, 6)]; short = lambda d: {k.split('.')[0]: v.split('-')[0] for k, v in d.items() if k.startswith('lab-')}
+    A job for a named package is not tried again with DNF, and not at all with APK, so there jobs for everything wait."""
+    bound = isinstance(L.pm, (Apt, Zypper)); names = [f'lab-q{i}' for i in range(1, 6)]; short = lambda d: {k.split('.')[0]: v.split('-')[0] for k, v in d.items() if k.startswith('lab-')}
     L.install('managed' if bound else 'full'); L.pm.slow(150); L.pm.more(names); L.scan(); before = L.pm.packages(); offers = L.pm.updates(); need({'lab-slow', *names} <= set(offers), 'six packages of the lab are due')
     admitted = lambda: int(L.sh("find /var/lib /etc -path '*guard*' -name 'u-*' | wc -l")); start = admitted(); L.sh(f'rm -f {SLOW_START} {SLOW_DONE} {SLOW_RUNS}')
     L.sh(f"nohup setsid sh -c '{L.pm.other}' > /root/other.log 2>&1 < /dev/null &" if L.openrc else f"systemd-run --quiet --collect --unit=external-packages sh -c '{L.pm.other}'")
@@ -381,7 +391,8 @@ def busy_queue(L):
         if L.sh(f'test -s {SLOW_START}', ok=False).returncode == 0: break
         time.sleep(1)
     need(L.slow_running(), 'another package operation runs on the host: ' + L.pm.other); shown = {u['name'].split('.')[0].split(' ')[0]: u for u in L.scan_rows()}
-    def order(n): return L.api('POST', '/api/schedule/patches', dict(channel='linux', package=shown[n]['id'] or shown[n]['name'], when='now', selected=[dict(host=L.host, version=shown[n]['candidate'])], requestId=str(uuid.uuid4()), parallel=1))['id']
+    def order(n):
+        p = shown[n]['id'] or shown[n]['name']; return L.plan('linux', [p]) if isinstance(L.pm, Apk) else L.choose('linux', p)
     if bound: plans = [order(n) for n in names]
     else:
         named = order(names[0]); L.cycle(); r = L.orders([named])[0]; report = r.get('report') or {}
@@ -406,6 +417,32 @@ def busy_queue(L):
     if bound: need({k for k in {*before, *after} if before.get(k) != after.get(k)} == {k for k in after if k.startswith('lab-')}, 'and nothing else changed')
     if isinstance(L.pm, Apt): need(all(L.sh(f"grep -c ' upgrade {n}:all 1.0 2.0' /var/log/dpkg.log") == '1' for n in names), 'dpkg upgraded each of them once')
     need(admitted() - start == len(plans), f'Guard admitted {len(plans)} jobs with {len(plans)} IDs'); need(L.pm.audit() == '', 'package database is consistent')
+
+
+def exact_version(L):
+    """3.4.1: a job for one version installs that version or nothing, also when a newer one is published after the agent has compared the
+    offers and before the package manager starts. APK takes no version, so there such a job starts nothing."""
+    names = ['lab-q1', 'lab-q2']; L.install('managed'); L.pm.slow(1); L.pm.more(names); L.scan(); before = L.pm.packages()
+    shown = {u['name'].split('.')[0].split(' ')[0]: u['id'] or u['name'] for u in L.scan_rows()}; versions = lambda: [L.pm.version(n).split('-')[0] for n in names]
+    final = ('installed', 'verified', 'failed', 'action', 'unknown', 'noop')
+    if isinstance(L.pm, Apk):
+        row = next(h for h in L.api('GET', '/api/schedule/patches/hosts?channel=linux&package=' + shown[names[0]])['hosts'] if h['host'] == L.host)
+        need(not row['selectable'] and 'Alpine' in row['reason'], 'Patches offers no order for one version')
+        L.plan('linux', [shown[names[0]]]); j = L.wait_result(*final); need(j['state'] == 'action' and j['report']['code'] == 'CANDIDATE_UNCLEAR' and L.pm.packages() == before, 'a named package of a schedule is refused, nothing changed'); return
+    # The agent reads the package database as root after the comparison and before the start: at that moment the repository changes.
+    q = L.pm.query; L.sh(f'mv {q} {q}.lab; cat > {q}; chmod 755 {q}', stdin=f'''#!/bin/sh
+if [ "$(id -u)" = 0 ] && [ -f /opt/labpublish ]; then mv /opt/labpublish /opt/labpublished; sh -e /opt/labpublished >/dev/null 2>&1 || touch /opt/labbroken; fi
+exec {q}.lab "$@"
+''')
+    try:
+        for n, keep, start in ((names[0], True, lambda p: L.plan('linux', [p])), (names[1], False, lambda p: L.choose('linux', p))):
+            script = L.pm.newer(n, keep); L.sh('rm -f /opt/labpublished'); time.sleep(66 - time.time() % 1); start(shown[n]); L.sh('cat > /opt/labpublish', stdin=script + '\n')
+            j = L.wait_result(*final); need(L.exists('/opt/labpublished') and not L.exists('/opt/labbroken'), f'{n} 3.0 was published between the comparison and the start')
+            need((j.get('report') or {}).get('code') not in ('CANDIDATE_CHANGED', 'CANDIDATE_UNCLEAR'), 'the agent had found the ordered version')
+            if keep: need(j['state'] == 'installed' and versions() == ['2.0', '1.0'], 'exactly the ordered version is installed, not the newer one')
+            else: need(j['state'] in ('failed', 'action') and versions() == ['2.0', '1.0'], f"the ordered version is gone: nothing is installed ({j['state']})")
+        after = L.pm.packages(); need({k.split('.')[0] for k in {*before, *after} if before.get(k) != after.get(k)} == {names[0]}, 'no other package changed'); need(L.pm.audit() == '', 'package database is consistent')
+    finally: L.sh(f'mv {q}.lab {q}')
 
 
 def _interrupted(L, op, what):
@@ -603,6 +640,7 @@ CASES = {f.__name__.replace('_', '-'): f for f in (install_clean, inventory, loc
          outcome_unknown, offline_repair, online_uninstall, offline_uninstall, signed_upgrade, rollback, upgrade_interrupted, revoked_token, tampered_package, compromised_server, full_disk)}
 CASES['long-running-install'] = long_running
 CASES['busy-queue'] = busy_queue  # 3.4.1; not in the catalogue of the extended validation: lab.py try
+CASES['exact-version'] = exact_version
 
 if __name__ == '__main__':
     main(CASES, Linux)

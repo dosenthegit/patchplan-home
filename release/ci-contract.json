@@ -12,7 +12,7 @@
     "go.helper-windows": {"kind": "unit", "groups": ["R-WINDOWS"], "count": "go", "minimum": 19},
     "go.guard": {"kind": "unit", "groups": ["R-LINUX", "R-WINDOWS", "R-SECURITY"], "count": "go", "minimum": 17},
     "go.release-sign": {"kind": "unit", "groups": ["R-BUILD", "R-SECURITY"], "count": "go", "minimum": 2},
-    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 191},
+    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 198},
     "node.database-root": {"kind": "component", "groups": ["R-SERVER"], "count": "tap", "minimum": 7},
     "npm-audit": {"kind": "static", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "npm audit fails for every vulnerability it knows"},
     "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 7},
@@ -116,7 +116,7 @@
    "system": "Linux X64",
    "tests": {
     "agent-amd64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
-    "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 33},
     "agent-amd64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
     "agent-amd64.last-look": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 23},
     "agent-amd64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
@@ -143,7 +143,7 @@
    "system": "Linux ARM64",
    "tests": {
     "agent-arm64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
-    "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 19},
+    "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 33},
     "agent-arm64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
     "agent-arm64.last-look": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 23},
     "agent-arm64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},

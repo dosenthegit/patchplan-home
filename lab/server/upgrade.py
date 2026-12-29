@@ -81,7 +81,7 @@ class Server:
 
     def job(self, token):
         """One cycle of an agent: contact, an inventory if the server asks for it, perhaps a job."""
-        about = dict(agentVersion='3.4.1', agentApi=1, reserveJob=True, packageExceptions=True, inventoryAttemptProtocol=True)
+        about = dict(agentVersion='3.4.1', agentApi=1, reserveJob=True, packageExceptions=True, inventoryAttemptProtocol=True, jobVersionsV1=True)
         s, r = self.api('/api/runner/poll', about, token=token)
         if s == 200 and r.get('inventoryDue') and not r['job']:
             self.api('/api/runner/poll', dict(inventoryStart=r['inventoryAttempt']), token=token)
@@ -135,7 +135,8 @@ def scenario(work, old, new):
     need(r.status == 200, 'three hosts were stored'); tokens = {}
     for n in names:
         s, r = old.api('/api/schedule/runner', dict(host=ids[n], channel='linux'), c); need(s == 200, 'an enrollment code was issued'); tokens[n] = old.api('/api/runner/enroll', dict(channel='linux'), token=r['token'])[1]['token']; old.job(tokens[n])
-        s, r = old.api('/api/schedule/patches', dict(channel='linux', package='curl', when='now', selected=[dict(host=ids[n], version='2')], requestId=str(uuid.uuid4()), parallel=1), c); need(s == 200, f'{n}: a job waits')
+        row = next(h for h in json.loads(old.request('GET', '/api/schedule/patches/hosts?channel=linux&package=curl', cookie=c)[1])['hosts'] if h['host'] == ids[n])
+        s, r = old.api('/api/schedule/patches', dict(channel='linux', package='curl', when='now', selected=[dict(host=ids[n], version='2', **({'candidate': row['candidateId']} if 'candidateId' in row else {}))], requestId=str(uuid.uuid4()), parallel=1), c); need(s == 200, f'{n}: a job waits')
     s, r = old.api('/api/schedule/plans', dict(name='daily', action='linux', packages='curl', scope='selected', targets=list(ids.values()), wall=time.strftime('%Y-%m-%dT12:00', time.localtime(time.time() + 2 * 86400)), repeat='daily', window=60, parallel=3), c); need(s == 200, f'a daily schedule is on {r}')
     old.request('GET', '/api/schedule', cookie=c); need(old.stop() == 0 or True, 'current release stopped'); need(schema() == SCHEMA, f'schema {SCHEMA}')
     copies = lambda: sorted((work / 'data/backups').glob(f'before-schema-{NEXT}-*.sqlite'))
