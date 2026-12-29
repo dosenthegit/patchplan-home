@@ -78,9 +78,27 @@ A job is tried again only while it provably has not started. The boundary is the
 - **Before it**, and only there, an agent may say `SAFE_PRE_MUTATION_BUSY`. The statement comes from the code that has not yet passed the boundary, never from an exit code, an HRESULT or a text, and is stored durably with the attempt before it is reported. Reading package indexes does not count as a change of packages.
 - **After it** there is no retry whatever the reason: a known result ends the job, an unknown one holds the host until a local administrator has looked.
 - **Each attempt is a new job for Guard.** The ID is new, so policy, integrity, window, rights, rate limit and replay protection are applied again. A denial ends the job. No Guard rule, marker or limit was changed for this.
+- **The last look is repeated.** Right before the boundary the agent reads again: the start window of the job, its own settings, Guard's status (policy, integrity, rights) and Guard's hours from the protected policy file. No second admission is asked for. A denial or anything unreadable ends the job; a package manager that has started is never stopped because of it.
 - **The server cannot widen a job.** Host, channel, action, packages, versions, exceptions and deadline of a retry are those of the first attempt or narrower.
 - **The agent cannot buy attempts.** Number, pauses and total time are decided and stored by the server with its own clock. A compromised agent can at most let its own job wait; it has no influence on other hosts. The statement of an agent is no independent proof, as every report.
 - **Reservations** are stored as SHA-256 hashes on the server and in the private journal on the host. They are not shown, exported or logged.
+
+### Which version is installed
+
+An order for a version and every retry of named packages are bound to that version. The agent compares it with its own scan and then installs:
+
+| | Between the comparison and the installation |
+|---|---|
+| APT, Zypper, APK | The same indexes are used, without another refresh. A package manager that somebody else starts in between makes the job busy. |
+| DNF | `--refresh` belongs to the command, so another version can arrive in these seconds. Named packages are therefore never retried automatically. |
+| WinGet | The package object that was compared is installed. Afterwards the installed version is compared as well; another one is reported. |
+| Windows Update | The update objects whose titles were compared are installed. |
+
+The values come from the server and are only compared. They are never part of a command, and Guard does not see them.
+
+### What counts as unknown on Windows
+
+Only two answers of Windows Update are final: succeeded, and failed without an open restart. For WinGet: succeeded; an answer from before any installer was started; and an installer that ended with an error code while the version is unchanged, no restart is open and no installer runs. Everything else after the call is unknown: the rest of the job is not started, and the host is held for both channels.
 
 What remains: an agent with a compromised host can lie about its own host, as before. A package manager inside a container of the host is seen as activity of the host. An operation that starts between the last look and the start of the package manager makes the package manager itself fail or wait; that result is judged as every other one and never retried.
 

@@ -21,17 +21,17 @@ The first release of the generation had one number, 3.3.0, for everything. 3.4.0
 |---|---|
 | Server 3.3.x or 3.4.x with agent 3.3.0 or later, protocol 1 | Supported. A newer agent than the server's own packages is accepted. |
 | Server 3.4.1 with agent 3.4.1 | Everything, also automatic retries while the package manager is busy. |
-| Server 3.4.1 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The host queue and the pause between two jobs apply. An upgrade is offered. |
+| Server 3.4.1 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The server compares the ordered version at the offer and the claim; the agent does not. The host queue and the pause between two jobs apply. An upgrade is offered. |
 | Server 3.3.x or 3.4.0 with agent 3.4.1 | Supported, for a server that is upgraded later or goes back. No automatic retry: the old server does not offer attempts and the agent then reports as 3.3.0 does. |
-| Windows channels of one host with 3.3.0 and 3.4.1 | Supported while you upgrade. The new channel respects the lock of the old one and holds it during its own installation. |
+| Windows channels of one host with 3.3.0 and 3.4.1 | Supported while you upgrade. The new channel respects the lock of the old one and holds it during its own installation. The hold of either channel stops both: the server sees to it, and the new channel also asks on the host. |
 | Agent 3.4.1 with the *restricted* profile | Supported without automatic retries: the local signature names one job ID. |
 | Agent before 3.3.0 | Refused with 426. It keeps running nothing: no jobs, no inventory. Remove it locally and enroll the host again. |
 | Package 3.3.x on a host with an installation from before 3.3.0 | Refused, nothing is changed. A verified local removal is offered. |
 | Rollback on a host | One step, to the previous signed release of this generation that was installed there. |
 | Server 3.4.0 with the database of 3.3.0, and back | Supported in both directions, schema 1. Read [the upgrade notes](MAINTENANCE.md#from-330-to-340) first: 3.3.0 has no second factor. |
-| Server 3.4.1 with the database of 3.3.0 or 3.4.0 | Migrated to schema 2 after a verified copy. Back only with that copy or a snapshot from before: [the upgrade notes](MAINTENANCE.md#from-340-to-341). |
+| Server 3.4.1 with the database of 3.3.0 or 3.4.0 | Migrated to schema 2 after a verified copy. Back only through [the restore of the older release](MAINTENANCE.md#go-back-over-a-database-schema). |
 | Database from before 3.3.0 | Refused, not one byte is changed. Start with an empty volume and keep the old one. |
-| Older 3.3 server on a database that a newer one migrated | Refused, unchanged. Use the copy `before-schema-N-….sqlite` or a snapshot. |
+| Older 3.3 server on a database that a newer one migrated | Refused, unchanged. [Go back](MAINTENANCE.md#go-back-over-a-database-schema) through its restore. |
 
 ## Platforms
 
@@ -41,7 +41,7 @@ What is verified differs, and this table is meant to be read before you rely on 
 
 | Level | Systems and functions | Tested |
 |---|---|---|
-| Every release, real program | Debian 12 userland with systemd and apt in a container, amd64 and arm64: install, patch one package, five orders while another program uses apt, interruption, repair, upgrade, rollback, removal, hostile server. Server image and integration image. Pages in Chrome. | by CI, 16 agent cases on each architecture; five of them again with the signed candidate, on amd64: install, patch one package, removal, altered package, hostile server |
+| Every release, real program | Debian 12 userland with systemd and apt in a container, amd64 and arm64: install, patch one package, five orders while another program uses apt, changes on the host during the preparation, interruption, repair, upgrade, rollback, removal, hostile server. Server image and integration image. Pages in Chrome. | by CI, 17 agent cases on each architecture; five of them again with the signed candidate, on amd64: install, patch one package, removal, altered package, hostile server |
 | Every release, real program on Windows | Windows Server 2025, runner of GitHub, x64: the signed package from the real server is installed, checked file by file, used, repaired, upgraded, rolled back and removed. Ordered updates and restarts are refused by the local policy; none is carried out. | by CI, with packages signed by a disposable key |
 | Every release, component | The same runner: Guard, scheduled task, ACL, Go engine, launcher, upgrade recovery and removal in PowerShell 5.1 and 7, with a simulated Windows Update and WinGet. dnf, zypper, apk and OpenRC code by unit tests with recorded output. | by CI |
 | Extended, not for every release | Real updates of a distribution, dnf, zypper, apk/OpenRC, Windows 11 and Server 2022, real Windows Update and WinGet, kernel update, restart, power loss, full disk, installations of many hours, Firefox and Edge | only when the lab was run; the release notes do not claim it |
