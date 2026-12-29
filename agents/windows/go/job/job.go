@@ -36,7 +36,7 @@ type Offer struct {
 	Deadline    int64    `json:"deadline"`
 	// Set by a server that gives every attempt its own ID (jobAttemptsV1). Fixed for the life of the job.
 	Attempt int `json:"attempt,omitempty"`
-	// What this job is for, by package: a WinGet version, or the titles of the updates of a KB. Only compared
+	// What this job is for, by package: a WinGet version, and source, or UpdateID and revision of the updates of a KB. Only compared
 	// with the offers of this host, by the worker.
 	Versions map[string]string `json:"versions,omitempty"`
 }
@@ -249,10 +249,7 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 	switch activity, why := e.Host.Ready(); activity {
 	case Idle:
 	case Busy:
-		busy := Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "Another installation is running (" + why + "). Nothing was started."}
-		if current.Offer.Action != "reboot" {
-			busy.RetryDisposition = SafeBusy
-		}
+		busy := Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "Another installation is running (" + why + "). Nothing was started.", RetryDisposition: SafeBusy}
 		return e.finish(ctx, current, busy)
 	case RestartOpen:
 		return e.finish(ctx, current, Result{State: "action", Code: "RESTART_PENDING", Message: "A restart of the host is open (" + why + "). Nothing was started."})
@@ -355,12 +352,22 @@ func NewBootObserved(recorded, current string) bool {
 	return oldID != "" && newID != "" && oldID != newID || newTick < oldTick
 }
 
+// retryable: another attempt could only install what the first one was for. For a named WinGet package that
+// depends on the module installing exactly the version and source that were compared (-Version). Until that is
+// shown on real Windows with the SYSTEM account, such a job is not tried again.
+func retryable(o Offer) bool {
+	return o.Action == "windows-update" || o.Action == "winget" && len(o.Packages) == 0
+}
+
 // finish ends a job in the journal. An unknown outcome closes the host first: a stop between the two
 // writes leaves the earlier phase with the hold, and the next run decides again. The other order
 // left a finished job on an open host. Delivery never sets a hold, so one that a local
 // administrator released does not come back while the result still waits for the server.
 func (e Engine) finish(ctx context.Context, current *entry, result Result) error {
 	result.ID = current.Offer.ID
+	if !retryable(current.Offer) {
+		result.RetryDisposition = ""
+	}
 	if result.State == "unknown" {
 		h := Hold{Schema: 1, Code: HoldOutcomeUnknown, Since: e.Now().UnixMilli(), Job: result.ID, Detail: result.Message}
 		if result.Code == HoldRestart {

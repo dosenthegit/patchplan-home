@@ -436,6 +436,21 @@ function Get-JobVersions($Offer) {
     if ($null -ne $given) { foreach ($entry in $given.PSObject.Properties) { $versions[$entry.Name] = [string]$entry.Value } }
     return $versions
 }
+# What identifies an update: UpdateID and revision. KB and title stay the same when Microsoft publishes other
+# content under them. '' when Windows Update gives no usable answer.
+function Get-UpdateIdentity($Update) {
+    try { $id = $Update.Identity.UpdateID; $revision = $Update.Identity.RevisionNumber } catch { return '' }
+    if ($id -isnot [string] -or $id -cnotmatch '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z' -or ($revision -isnot [int] -and $revision -isnot [long]) -or $revision -lt 1) { return '' }
+    return $id.ToLowerInvariant() + '.' + $revision
+}
+# One text for several updates: '' if one of them is not identified or appears twice.
+function Join-Identities($Identities) {
+    $list = [string[]]@($Identities)
+    if (-not $list.Count -or $list -contains '' -or @($list | Select-Object -Unique).Count -ne $list.Count) { return '' }
+    [Array]::Sort($list,[StringComparer]::Ordinal)
+    return $list -join "`n"
+}
+function New-UnclearResult([string]$Message) { return New-Result 'action' ($Message + ' Nothing was started.') -Code 'CANDIDATE_UNCLEAR' }
 function New-ChangedResult { return New-Result 'action' 'This computer no longer offers the versions that the job is for. Nothing was started.' -Code 'CANDIDATE_CHANGED' }
 function Get-HttpStatus($Exception) {
     while ($Exception) {
@@ -458,31 +473,41 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
         return New-Result 'failed' ("Windows Update search returned code {0}." -f $search.ResultCode)
     }
     $selected = [Collections.Generic.List[object]]::new()
-    $matchesKb = @{}; $titles = @{}
+    $matchesKb = @{}; $identities = @{}
     for ($i=0; $i -lt $search.Updates.Count; $i++) {
         $update = $search.Updates.Item($i)
         $ids = @(foreach ($number in $update.KBArticleIDs) { 'KB' + $number })
         if (@($ids | Where-Object { $_ -in $Excluded }).Count) { continue }
         if (@($Packages).Count -eq 0 -or @($ids | Where-Object { $_ -in $Packages }).Count -gt 0) {
-            $selected.Add(@{update=$update; label=("$($ids -join ', ') $($update.Title)").Trim()})
-            foreach ($kb in $ids) { $matchesKb[$kb] = $true; $titles[$kb] = @($titles[$kb] | Where-Object { $_ }) + ([string]$update.Title).Trim() }
+            $identity = Get-UpdateIdentity $update
+            $selected.Add(@{update=$update; identity=$identity; label=("$($ids -join ', ') $($update.Title)").Trim()})
+            foreach ($kb in $ids) {
+                if (-not $matchesKb.ContainsKey($kb)) { $matchesKb[$kb] = $true; $identities[$kb] = [Collections.Generic.List[string]]::new() }
+                $identities[$kb].Add($identity)
+            }
         }
     }
-    # A KB can be offered again with other content; the title then names another version (inventory: 360 characters).
+    # The job is for certain updates: exactly these are offered, no other one under the same KB.
     $versions = Get-JobVersions $Offer
     foreach ($kb in $versions.Keys) {
         if (-not $matchesKb.ContainsKey($kb)) { continue } # installed or withdrawn: below
-        $now = [string[]]@($titles[$kb] | ForEach-Object { $_.Substring(0,[Math]::Min(360,$_.Length)) }); [Array]::Sort($now,[StringComparer]::Ordinal)
-        if (($now -join "`n") -cne $versions[$kb]) { return New-ChangedResult }
+        $now = Join-Identities $identities[$kb]
+        if (-not $now) { return New-UnclearResult "Windows Update does not identify the updates of $kb." }
+        if ($now -cne $versions[$kb]) { return New-ChangedResult }
     }
     $missing = @($Packages | Where-Object { -not $matchesKb.ContainsKey($_) })
     if ($missing.Count -gt 0) {
-        $existing = @{}
+        $existing = @{}; $installedIdentities = @{}
         $installedSearch = $searcher.Search("IsInstalled=1 and Type='Software'")
         if ([int]$installedSearch.ResultCode -eq 2) {
             for ($i=0; $i -lt $installedSearch.Updates.Count; $i++) {
-                foreach ($number in $installedSearch.Updates.Item($i).KBArticleIDs) { $existing['KB' + $number] = $true }
+                $update = $installedSearch.Updates.Item($i); $identity = Get-UpdateIdentity $update
+                foreach ($number in $update.KBArticleIDs) { $existing['KB' + $number] = $true; if ($identity) { $installedIdentities['KB' + $number + ' ' + $identity] = $true } }
             }
+        }
+        # "Already installed" is said only about the updates that the job is for, not about their KB.
+        foreach ($kb in $missing) {
+            if ($versions.ContainsKey($kb) -and @($versions[$kb] -split "`n" | Where-Object { -not $installedIdentities.ContainsKey($kb + ' ' + $_) }).Count) { return New-ChangedResult }
         }
         $missing = @($missing | Where-Object { -not $existing.ContainsKey($_) })
     }
@@ -535,6 +560,7 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
                 if ($denial) { return New-Result 'action' ('Refused after the download: ' + $denial + '. Nothing was installed.') -Code $denial }
                 $installing = $true
             }
+            if ($row.identity -cne (Get-UpdateIdentity $update)) { throw 'The update is no longer the one that was checked. It was not installed.' }
         } catch {
             # The installer of this update was not called.
             $errors++
@@ -760,6 +786,20 @@ function Import-PatchplanWinGetModule {
     Import-Module -Name $manifest.FullName -Global -ErrorAction Stop
 }
 
+# The newest version that WinGet offers for an installed program.
+function Get-TargetVersion($Package) { return [string](@(Get-Field $Package 'AvailableVersions') | Select-Object -First 1) }
+# WinGet compares versions itself: 1.2 and 1.2.0 are equal, and installers register them in their own way.
+function Test-InstalledVersion($Package, [string]$Version) {
+    if (-not $Version) { return $false }
+    if ([string]$Package.InstalledVersion -ceq $Version) { return $true }
+    try { return ([string]$Package.CompareToVersion($Version) -ceq 'Equal') } catch { return $false }
+}
+# Can the installed module install a chosen version of a package object?
+function Test-WinGetVersionParameter {
+    try { return @((Get-Command Update-WinGetPackage).ParameterSets | Where-Object { $names = @($_.Parameters | ForEach-Object { $_.Name }); $names -ccontains 'PSCatalogPackage' -and $names -ccontains 'Version' }).Count -gt 0 }
+    catch { return $false }
+}
+
 function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Excluded = @()) {
     if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem -or
         -not $settings.PSObject.Properties['acceptWinget'] -or $settings.acceptWinget -ne $true) {
@@ -778,11 +818,18 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
     }
     $needsReboot = $false
     $failures = 0
+    $versions = Get-JobVersions $Offer
+    if ($versions.Count -and -not (Test-WinGetVersionParameter)) { return New-UnclearResult 'The installed Microsoft.WinGet.Client cannot install a chosen version.' }
+    foreach ($id in $versions.Keys) {
+        # One installed program with this ID, from the source of the order, with the ordered version as its newest or as the installed one.
+        $version,$source = $versions[$id] -split "`n"
+        $local = @($before | Where-Object { $_.Id -eq $id })
+        if ($local.Count -ne 1 -or -not $source) { return New-UnclearResult "WinGet does not identify $id." }
+        if ([string]$local[0].Source -cne $source) { return New-ChangedResult }
+        if ($local[0].IsUpdateAvailable) { if ((Get-TargetVersion $local[0]) -cne $version) { return New-ChangedResult } }
+        elseif (-not (Test-InstalledVersion $local[0] $version)) { return New-ChangedResult }
+    }
     if ($candidates.Count) {
-        $versions = Get-JobVersions $Offer
-        foreach ($pkg in $candidates) {
-            if ($versions.ContainsKey($pkg.Id) -and [string](@(Get-Field $pkg 'AvailableVersions') | Select-Object -First 1) -cne $versions[$pkg.Id]) { return New-ChangedResult }
-        }
         $refusal = Get-StartRefusal $Offer
         if ($refusal) { return $refusal }
     }
@@ -790,26 +837,33 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
     $notStarted = 'BlockedByPolicy','CatalogError','InvalidOptions','DownloadError','ManifestError','NoApplicableInstallers','NoApplicableUpgrade','PackageAgreementsNotAccepted'
     foreach ($pkg in $candidates) {
         if ($needsReboot) { $notes.Add('A restart is required before installing more applications.'); break }
-        $status = ''; $why = ''; $now = @()
+        $status = ''; $why = ''; $now = @(); $update = $null
+        $target = Get-TargetVersion $pkg
+        # The version comes from the package object of this host, never from the server.
+        $chosen = @{}; if ($versions.ContainsKey($pkg.Id)) { $chosen.Version = $target }
         try {
-            $update = Update-WinGetPackage -PSCatalogPackage $pkg -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
+            $update = Update-WinGetPackage -PSCatalogPackage $pkg @chosen -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
             $status = [string](Get-Field $update 'Status')
-            if ((Get-Field $update 'RebootRequired') -eq $true) { $needsReboot = $true }
-            $now = @(Get-WinGetPackage -Id $pkg.Id -MatchOption EqualsCaseInsensitive -AcceptSourceAgreements | Where-Object { $_.Source -eq $pkg.Source })
-        } catch { $status = ''; $why = ' ' + $_.Exception.Message }
+        } catch {
+            $why = ' ' + $_.Exception.Message
+            # The module throws these two before it starts anything.
+            if ($_.Exception.GetType().FullName -cin 'Microsoft.WinGet.Client.Engine.Exceptions.InvalidVersionException','Microsoft.WinGet.Client.Engine.Exceptions.PackageAgreementsNotAcceptedException') { $status = 'InvalidOptions' }
+        }
+        if ((Get-Field $update 'RebootRequired') -eq $true) { $needsReboot = $true }
+        try { $now = @(Get-WinGetPackage -Id $pkg.Id -MatchOption EqualsCaseInsensitive -AcceptSourceAgreements | Where-Object { $_.Source -eq $pkg.Source }) }
+        catch { $status = ''; $why += ' ' + $_.Exception.Message }
         $version = if ($now.Count -eq 1) { [string]$now[0].InstalledVersion } else { '' }
         $same = $version -and $version -ceq [string]$pkg.InstalledVersion
-        if ($status -ceq 'Ok') {
-            if ($version -and -not $same) {
-                $changed.Add("$($pkg.Id) $($pkg.InstalledVersion) -> $version")
-                if ($versions.ContainsKey($pkg.Id) -and $version -cne $versions[$pkg.Id]) { $notes.Add("$($pkg.Id): version $version is installed, the job was for $($versions[$pkg.Id]).") }
-            } else { $notes.Add("Could not confirm a version change for $($pkg.Id).") }
+        if ($status -ceq 'Ok' -and $now.Count -eq 1 -and -not $same -and (Test-InstalledVersion $now[0] $target)) {
+            $changed.Add("$($pkg.Id) $($pkg.InstalledVersion) -> $version")
         } elseif ($same -and ($status -cin $notStarted -or
             # The installer itself ended with an error, nothing changed, no restart is open and no installer runs.
             $status -ceq 'InstallError' -and (Get-Field $update 'InstallerErrorCode') -and (Get-Field $update 'RebootRequired') -eq $false -and -not (Get-InstallRefusal))) {
-            $failures++; $notes.Add("$($pkg.Id) returned status $status.")
+            $failures++; $notes.Add("$($pkg.Id) returned status $status.$why")
         } else {
-            $notes.Add("$($pkg.Id): the outcome of the installation is unknown ($(if ($status) {'status ' + $status} else {'no usable result'})).$why Nothing more was started.")
+            # Also "Ok" without the expected version: it does not say what is installed now.
+            $found = if ($version) { 'installed version ' + $version } else { 'no single installed version' }
+            $notes.Add("$($pkg.Id): the outcome is unknown ($(if ($status) {'status ' + $status} else {'no usable result'}), $found, expected $target).$why Nothing more was started.")
             return New-UnknownResult $notes $changed $needsReboot
         }
     }
@@ -915,7 +969,7 @@ try {
     # With the restricted profile a local signature is bound to one job ID that is known beforehand. Such a
     # host keeps one ID for the job and gets no automatic retry.
     $attempts = -not ($settings.PSObject.Properties['profile'] -and $settings.profile -ceq 'restricted')
-    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts}
+    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true}
     if ($null -eq $reply.job -and -not $reply.PSObject.Properties['removal'] -and $reply.PSObject.Properties['inventoryDue'] -and $reply.inventoryDue) {
         $attempt = if ($reply.PSObject.Properties['inventoryAttempt']) { $reply.inventoryAttempt } else { $null }
         if ($attempt) {
@@ -938,7 +992,7 @@ try {
             if ($scanFailure.Length -gt 900) { $scanFailure = $scanFailure.Substring(0,900) }
             Write-RunnerLog 'inventory-failed' @{message=$scanFailure}
         }
-        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;trivyEvidence=$windowsEvidence}
+        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true;trivyEvidence=$windowsEvidence}
         if ($attempt) { $inventoryPayload.inventoryAttempt = $attempt }
         if ($scanFailure) { $inventoryPayload.inventoryFailure = $scanFailure }
         else { $inventoryPayload.inventory = $snapshot }

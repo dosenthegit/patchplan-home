@@ -99,6 +99,17 @@ func TestReadyAsksBothChannelsAndTheInstaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("M04: hold of the other channel", second, job.Unsettled)
+	if err := os.Rename(filepath.Join(wu, "hold.json"), filepath.Join(winget, "hold.json")); err != nil {
+		t.Fatal(err)
+	}
+	expect("X-07: and in the other direction", first, job.Unsettled)
+	if err := os.WriteFile(filepath.Join(winget, "hold.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect("X-07: hold that cannot be read", first, job.Unsettled)
+	if err := os.Rename(filepath.Join(winget, "hold.json"), filepath.Join(wu, "hold.json")); err != nil {
+		t.Fatal(err)
+	}
 	if active, why := executorActive(winget); active {
 		t.Fatal("M04: a hold of the other channel is no running installation", why)
 	}

@@ -172,3 +172,24 @@ func TestVersionsBelongToPackagesOfTheJob(t *testing.T) {
 		}
 	}
 }
+
+// X-03: until native evidence exists, a named WinGet package is tried once.
+func TestANamedWinGetPackageIsNotRetried(t *testing.T) {
+	for _, c := range []struct {
+		packages []string
+		want     bool
+	}{{[]string{"App.One"}, false}, {[]string{}, true}} {
+		for _, inWorker := range []bool{false, true} {
+			e, f, o := attempt(t, "winget")
+			e.Channel, o.Packages = "winget", c.packages
+			if inWorker {
+				f.executeResult = &Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "busy", RetryDisposition: SafeBusy}
+			} else {
+				f.ready = Busy
+			}
+			if err := e.Run(context.Background(), o); err != nil || f.reports[0].Code != "PACKAGE_MANAGER_BUSY" || (f.reports[0].RetryDisposition == SafeBusy) != c.want || holdCode(t, e) != "" {
+				t.Fatalf("%v %v: %v %+v", c.packages, inWorker, err, f.reports)
+			}
+		}
+	}
+}
