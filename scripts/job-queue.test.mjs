@@ -1186,6 +1186,37 @@ test('K10: the output of a package manager that has run is kept, cleaned, and ne
   assert.match(noOutput({ code: 'PACKAGE_MANAGER_BUSY' }), /was not started/); assert.match(noOutput(denied.report), /not shown here/); assert.match(noOutput({}), /No package manager output/);
 });
 
+test('A03 A04: only real dates and the offered recurrences make a schedule', t => {
+  const f = setup(t), make = (wall, repeat = 'once') => refused(() => f.order('linux', ['one'], { wall, repeat }));
+  for (const bad of ['2027-02-29T10:00', '2027-02-30T10:00', '2027-04-31T10:00', '2027-01-01T24:00', '2027-01-01T10:60', '2027-01-01', '', null, 5, '2026-11-30T10:00']) assert.equal(make(bad), 400, String(bad));
+  for (const good of ['2028-02-29T00:00', '2027-01-01T00:00', '2026-12-31T23:59']) assert.equal(make(good), 200, good);
+  for (const repeat of ['once', 'daily', 'weekly']) assert.equal(make('2027-01-04T02:00', repeat), 200); for (const repeat of ['monthly', 'hourly', '', null]) assert.equal(make('2027-01-04T02:00', repeat), 400);
+  const g = setup(t), day = 24 * 60 * minute, start = g.now; const daily = g.order('linux', ['one'], { repeat: 'daily' }), weekly = g.order('linux', ['one'], { repeat: 'weekly' }); g.due();
+  for (let i = 0; i < 15 * 24; i++) { g.advance(60 * minute); g.get(''); }
+  const dues = plan => g.db.prepare('SELECT due FROM schedule_run WHERE plan_id=? ORDER BY due').all(plan).map(r => (r.due - start - minute) / day);
+  assert.deepEqual(dues(daily), Array.from({ length: 16 }, (_, i) => i)); assert.deepEqual(dues(weekly), [0, 7, 14]);
+});
+
+test('A07: an edit changes later starts, never a job that already waits', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two'); a.updates = b.updates = [offer('openssl'), offer('curl')]; a.poll(); b.poll();
+  const plan = f.order('linux', ['one'], { repeat: 'daily' }); f.due(); const offered = a.poll(), before = f.db.prepare('SELECT packages,deadline,due FROM schedule_run').all();
+  const p = f.get('/plan', { id: plan }), edit = { id: plan, name: 'other', action: 'linux', packages: 'curl', scope: 'selected', targets: ['two'], wall: wallTime(f.now + 60 * minute), repeat: 'daily', window: 30, parallel: 1, all: true };
+  f.api('/edit', { ...edit, revision: p.revision }); assert.equal(refused(() => f.api('/edit', { ...edit, revision: p.revision })), 409, 'an old page');
+  assert.deepEqual(f.db.prepare('SELECT packages,deadline,due FROM schedule_run').all(), before); assert.equal(b.poll(), null); assert.equal(a.claim(offered), true); assert.deepEqual([offered.packages, offered.versions], [['openssl'], { openssl: '2' }]);
+  a.report(offered, DONE); f.advance(60 * minute); f.get(''); assert.deepEqual(b.take().versions, { curl: '2' }); assert.equal(a.poll(), null);
+});
+
+test('A21: a server clock that is set back or forward repeats no start and prolongs no offer', t => {
+  const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one'], { repeat: 'daily', window: 60 }); f.due(); const runs = () => f.db.prepare('SELECT due FROM schedule_run').all().length, at = f.now;
+  const job = a.poll(), deadline = job.deadline; assert.ok(job);
+  f.now = at - 120 * minute; f.get(''); assert.equal(runs(), 1); assert.equal(f.row(plan).state, 'waiting');
+  f.now = at + sec; f.get(''); assert.equal(runs(), 1); const again = a.poll() ?? job; assert.equal(again.deadline, deadline); assert.equal(a.claim(again), true); a.report(again, DONE);
+  f.now = at + 90 * minute; f.get(''); assert.equal(runs(), 1); f.now = at - 30 * minute; f.get(''); assert.equal(runs(), 1);
+  // Forward past the window: a job that waited is missed and stays so when the clock is right again.
+  const late = f.order('linux', ['one'], { wall: wallTime(f.now + minute) }); f.now += minute; f.get(''); f.now += 61 * minute; f.get(''); assert.equal(f.row(late).state, 'missed'); f.now -= 61 * minute; assert.equal(a.poll(), null); assert.equal(f.row(late).state, 'missed');
+  f.now = at + 24 * 60 * minute; f.get(''); f.get(''); assert.equal(f.db.prepare('SELECT count(*) AS n FROM schedule_run WHERE plan_id=?').get(plan).n, 2);
+});
+
 // --- Every kind of order, host, answer and interruption together, against a model of the hosts ---------------
 // The model knows what is really installed. After every step the rules hold that the matrix of the review names.
 test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in random order keep every rule', t => {
