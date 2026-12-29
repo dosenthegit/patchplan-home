@@ -323,12 +323,12 @@ func TestHoursAreThoseOfGuard(t *testing.T) {
 	}
 }
 
-func TestOnlyAJobWithAFixedVersionIsRetried(t *testing.T) {
+func TestOnlyAJobWithAnExactVersionIsRetried(t *testing.T) {
 	old := managerName
 	t.Cleanup(func() { managerName = old })
 	stubActivity(t, false, false, true)
 	named, all := job{Packages: []string{"curl"}}, job{Packages: []string{}}
-	for manager, retried := range map[string]bool{"apt-get": true, "zypper": true, "apk": true, "dnf": false, "dnf5": false} {
+	for manager, retried := range map[string]bool{"apt-get": true, "zypper": true, "apk": false, "dnf": false, "dnf5": false} {
 		managerName = func() string { return manager }
 		if r := refusalFor(named); r == nil || r.Code != "PACKAGE_MANAGER_BUSY" || (r.RetryDisposition == safeBusy) != retried {
 			t.Fatalf("%s: %+v", manager, r)
@@ -509,6 +509,103 @@ func TestZypperOffers(t *testing.T) {
 	for _, bad := range []string{"", "<stream></stream>", "<stream><update-status/></stream>", "not xml"} {
 		if _, ok := zypperOffers(bad); ok {
 			t.Fatalf("%q is no list", bad)
+		}
+	}
+}
+
+// K01: the package manager itself gets the version, from the offers of this host.
+func TestAJobForAVersionNamesItToThePackageManager(t *testing.T) {
+	deb := func(id, arch, v string) update { return update{ID: id, Name: id + " (" + arch + ")", Candidate: v} }
+	rpm := func(id, v string) update { return update{ID: id, Name: id, Candidate: v} }
+	zyp := func(name, arch, v, repo string) update {
+		return update{ID: name, Name: name + "." + arch, Candidate: v, Source: repo}
+	}
+	have := map[string]string{"openssl-libs.x86_64": "1", "tzdata.noarch": "1", "glibc.x86_64": "1", "glibc.i686": "1"}
+	for _, c := range []struct {
+		what, manager string
+		offers        []update
+		want          []string // nil: refused
+	}{
+		{"apt", "apt-get", []update{deb("curl", "amd64", "8.5.0-2ubuntu10.6")}, []string{"curl:amd64=8.5.0-2ubuntu10.6"}},
+		{"apt, all architectures", "apt-get", []update{deb("tzdata", "all", "1:2026a~rc1-1+deb13")}, []string{"tzdata=1:2026a~rc1-1+deb13"}},
+		{"apt, two architectures", "apt-get", []update{deb("libc6", "amd64", "2.39"), deb("libc6", "i386", "2.39")}, []string{"libc6:amd64=2.39", "libc6:i386=2.39"}},
+		{"apt, two versions", "apt-get", []update{deb("libc6", "amd64", "2.39"), deb("libc6", "i386", "2.40")}, nil},
+		{"apt, no architecture", "apt-get", []update{{ID: "curl", Name: "curl", Candidate: "2"}}, nil},
+		{"apt, unknown architecture", "apt-get", []update{deb("curl", "x86", "2")}, nil},
+		{"apt, a version that ends as a modifier", "apt-get", []update{deb("curl", "all", "2-")}, nil},
+		{"apt, a pattern", "apt-get", []update{deb("curl", "all", "2*")}, nil},
+		{"dnf", "dnf", []update{rpm("openssl-libs.x86_64", "3.2.2-6.el9_5")}, []string{"openssl-libs-0:3.2.2-6.el9_5.x86_64"}},
+		{"dnf5, epoch", "dnf5", []update{rpm("tzdata.noarch", "1:2026a^git5~rc-1.fc43")}, []string{"tzdata-1:2026a^git5~rc-1.fc43.noarch"}},
+		{"dnf, not installed", "dnf", []update{rpm("vim.x86_64", "2-1")}, nil},
+		{"dnf, no release", "dnf", []update{rpm("tzdata.noarch", "2")}, nil},
+		{"dnf, a pattern", "dnf", []update{rpm("tzdata.noarch", "[2]-1")}, nil},
+		{"zypper", "zypper", []update{zyp("tzdata", "noarch", "2026a-1.1", "openSUSE:repo-oss")}, []string{"openSUSE:repo-oss:tzdata.noarch=0:2026a-1.1"}},
+		{"zypper, two architectures", "zypper", []update{zyp("glibc", "x86_64", "2-1", "oss"), zyp("glibc", "i686", "2-1", "oss")}, []string{"oss:glibc.x86_64=0:2-1", "oss:glibc.i686=0:2-1"}},
+		{"zypper, no repository", "zypper", []update{zyp("tzdata", "noarch", "2-1", "")}, nil},
+		{"zypper, an unusual repository", "zypper", []update{zyp("tzdata", "noarch", "2-1", "my repo")}, nil},
+		{"zypper, an option as repository", "zypper", []update{zyp("tzdata", "noarch", "2-1", "--from")}, nil},
+		{"zypper, not installed", "zypper", []update{zyp("vim", "noarch", "2-1", "oss")}, nil},
+		{"apk", "apk", []update{{ID: "curl", Name: "curl", Candidate: "8.9.1-r1"}}, nil},
+	} {
+		name := c.offers[0].ID
+		got := exactArgs(c.manager, c.offers, have, []string{name}, map[string]string{name: c.offers[0].Candidate})
+		if strings.Join(got, " ") != strings.Join(c.want, " ") || (got == nil) != (c.want == nil) {
+			t.Errorf("%s: %q", c.what, got)
+		}
+	}
+	if bindsVersions("apk") || bindsVersions("") || !bindsVersions("apt-get") || !bindsVersions("dnf") || !bindsVersions("dnf5") || !bindsVersions("zypper") {
+		t.Error("which package managers take an exact version")
+	}
+	// The order says another version than the host offers, or a package that it does not offer.
+	if exactArgs("apt-get", []update{deb("curl", "all", "3")}, have, []string{"curl"}, map[string]string{"curl": "2"}) != nil ||
+		exactArgs("apt-get", []update{deb("curl", "all", "2")}, have, []string{"curl", "bash"}, map[string]string{"curl": "2", "bash": "5"}) != nil {
+		t.Error("only what this host offers itself")
+	}
+}
+
+func TestOnlyExactVersionsPassTheCommandBoundary(t *testing.T) {
+	apt := []string{"apt-get", "-y", "-o", "Dpkg::Options::=--force-confold", "--no-remove", "--only-upgrade", "install", "--"}
+	dnf, zypper := []string{"dnf", "-y", "--refresh", "upgrade"}, []string{"zypper", "--non-interactive", "--no-refresh", "install", "--name", "--"}
+	for _, c := range []struct {
+		command []string
+		arg     string
+		want    bool
+	}{
+		{apt, "curl=2", true}, {apt, "curl:amd64=1:2-3", true}, {apt, "curl=", false}, {apt, "curl=2-", false}, {apt, "curl=2+", false}, {apt, "curl=*", false}, {apt, "curl/stable", false},
+		{apt, "./curl=2", false}, {apt, "--curl=2", false}, {apt, "curl=2 vim", false}, {apt, "curl=2\n", false}, {apt, "curl:x86=2", false}, {apt, "curl==2", false},
+		{dnf, "curl-0:2-1.x86_64", true}, {dnf, "curl-0:2-1", false}, {dnf, "curl-0:*-1.x86_64", false}, {dnf, "--curl-0:2-1.x86_64", false}, {dnf, "curl-0:2-1.x86_64,vim", false},
+		{zypper, "oss:curl.x86_64=0:2-1", true}, {zypper, "curl", false}, {zypper, "curl.x86_64=0:2-1", false}, {zypper, "oss:curl.x86_64=2-1", false}, {zypper, "oss:curl.x86_64>0:2-1", false},
+		{zypper, "/tmp/curl.rpm", false}, {zypper, "-f:curl.x86_64=0:2-1", false}, {zypper, "https://x.invalid/curl.rpm", false},
+	} {
+		if authorizedCommand(append(append([]string{}, c.command...), c.arg)) != c.want {
+			t.Errorf("%v %q", c.command, c.arg)
+		}
+	}
+	for _, command := range [][]string{apt, zypper, append(append([]string{}, apt...), "curl=2", "vim"), append(append([]string{}, dnf...), "curl-0:2-1.x86_64", "vim"),
+		{"zypper", "--non-interactive", "--no-refresh", "install", "oss:curl.x86_64=0:2-1"}, {"zypper", "--non-interactive", "--no-refresh", "install", "--name", "--oldpackage", "--", "oss:curl.x86_64=0:2-1"},
+		{"apk", "add", "curl=2"}, {"apk", "upgrade", "--", "curl=2"}, {"dnf", "-y", "--refresh", "install", "curl-0:2-1.x86_64"}} {
+		if authorizedCommand(command) {
+			t.Errorf("%q", command)
+		}
+	}
+}
+
+func TestWhatCannotBeBoundIsRefusedBeforeAnything(t *testing.T) {
+	old := managerName
+	t.Cleanup(func() { managerName = old })
+	for _, c := range []struct {
+		what, manager string
+		j             job
+	}{
+		{"APK", "apk", job{Packages: []string{"curl"}, Versions: map[string]string{"curl": "2"}}},
+		{"no known package manager", "", job{Packages: []string{"curl"}, Versions: map[string]string{"curl": "2"}}},
+		{"a version for one of two", "apt-get", job{Packages: []string{"curl", "bash"}, Versions: map[string]string{"curl": "2"}}},
+		{"an excluded package", "apt-get", job{Packages: []string{"curl"}, Excluded: []string{"curl"}, Versions: map[string]string{"curl": "2"}}},
+	} {
+		managerName = func() string { return c.manager }
+		// Without a scan: this machine is not asked for anything.
+		if r := applyUpdates(c.j); r.State != "action" || r.Code != "CANDIDATE_UNCLEAR" || r.RetryDisposition != "" || r.PackageOutput != "" {
+			t.Errorf("%s: %+v", c.what, r)
 		}
 	}
 }

@@ -547,11 +547,12 @@ func refusal() *result {
 	return nil
 }
 
-// refusalFor is the refusal of one job. DNF refreshes its metadata inside the installation, so nobody can say
-// before it which version of a named package it will install. Such a job is never offered for another attempt.
+// refusalFor is the refusal of one job. Named packages are tried again only where the exact version is given to the
+// package manager. APK cannot take one. DNF can since 3.4.1, but retries stay off for it: they are a decision of
+// their own, after a test on Fedora and RHEL.
 func refusalFor(j job) *result {
 	r := refusal()
-	if m := managerName(); r != nil && r.RetryDisposition != "" && len(j.Packages) > 0 && (m == "dnf" || m == "dnf5") {
+	if m := managerName(); r != nil && r.RetryDisposition != "" && len(j.Packages) > 0 && (m == "dnf" || m == "dnf5" || m == "apk") {
 		r.RetryDisposition = ""
 	}
 	return r

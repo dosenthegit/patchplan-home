@@ -997,6 +997,11 @@ func packageArgs(args []string,limit int,patch bool)bool{
  for _,name:=range args{if patch&&!safePatchPackage(name)||!patch&&!packageRE.MatchString(name){return false}}
  return true
 }
+func exactPackages(manager string,args []string)bool{
+ if len(args)==0||len(args)>100{return false}
+ for _,arg:=range args{if !exactArg(manager,arg){return false}}
+ return true
+}
 func authorizedCommand(argv []string)bool{
  if len(argv)==0{return false}
  n,a:=argv[0],argv[1:]
@@ -1022,13 +1027,14 @@ func authorizedCommand(argv []string)bool{
   if eq("-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=0","update")||eq("-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"){return true}
   if len(a)>=2&&a[0]=="-o"&&regexp.MustCompile(`^Dir::Etc::preferences=/tmp/patchplan-apt-pins-[0-9]+$`).MatchString(a[1]){a=a[2:]}
   if !prefix("-y","-o","Dpkg::Options::=--force-confold","--no-remove"){return false};a=a[4:]
-  return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&packageArgs(a[3:],50,true)
+  return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
  case "apk":
   if eq("update")||eq("--no-network","version","-v")||eq("info","-e","apk-tools"){return true}
   return eq("upgrade")||prefix("upgrade","--")&&len(a)>2&&packageArgs(a[2:],50,true)||prefix("upgrade","--no-self-upgrade","--ignore","--")&&len(a)>4&&packageArgs(a[4:],20000,true)
  case "zypper":
   return eq("--non-interactive","refresh")||eq("--non-interactive","--no-refresh","--xmlout","list-updates")||eq("--non-interactive","--no-refresh","--xmlout","repos","--uri")||
-   prefix("--non-interactive","--no-refresh","update")&&packageArgs(a[3:],50,true)
+   prefix("--non-interactive","--no-refresh","update")&&packageArgs(a[3:],50,true)||
+   prefix("--non-interactive","--no-refresh","install","--name","--")&&exactPackages(n,a[5:])
  case "dnf","dnf5":
   if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh","makecache")||eq("-q","repolist","--all")||eq("-q","repo","list","--all"){return true}
   check:="check-update";if n=="dnf5"{check="check-upgrade"}
@@ -1036,7 +1042,7 @@ func authorizedCommand(argv []string)bool{
   if prefix("-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}"){return len(a)>6&&packageArgs(a[6:],200,false)}
   filters:=0
   for len(a)>0&&strings.HasPrefix(a[0],"--exclude="){if !safePatchPackage(strings.TrimPrefix(a[0],"--exclude=")){return false};a=a[1:];filters++}
-  return filters<=2500&&prefix("-y","--refresh","upgrade")&&packageArgs(a[3:],50,true)
+  return filters<=2500&&prefix("-y","--refresh","upgrade")&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
  }
  return false
 }
@@ -1159,10 +1165,77 @@ func offersExactly(offers []update,versions map[string]string) bool {
 	return true
 }
 
+// The grammar of a package with one exact version, as each package manager takes it. Nothing here can be an option,
+// a pattern, a path or the name of another package.
+var (
+	debExact=regexp.MustCompile(`^([a-z0-9][a-z0-9.+-]*(?::[a-z0-9]+)?)=((?:[0-9]{1,9}:)?[0-9A-Za-z](?:[0-9A-Za-z.+~-]*[0-9A-Za-z])?)$`)
+	rpmExact=regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._+-]*)-([0-9]{1,9}:[0-9A-Za-z][0-9A-Za-z._+~^]*-[0-9A-Za-z][0-9A-Za-z._+~^]*)\.([a-z0-9_]{2,16})$`)
+	zyppExact=regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._:+@-]{0,199}):([A-Za-z0-9][A-Za-z0-9._+-]*)\.([a-z0-9_]{2,16})=([0-9]{1,9}:[0-9A-Za-z][0-9A-Za-z._+~^]*-[0-9A-Za-z][0-9A-Za-z._+~^]*)$`)
+	aptArch=regexp.MustCompile(` \(([a-z0-9]+)\)$`)
+	epoch=regexp.MustCompile(`^[0-9]+:`)
+)
+
+// exactArg: s names one version of one package for this package manager.
+func exactArg(manager,s string) bool {
+	if len(s)>480 { return false }
+	switch manager {
+	case "apt-get": m:=debExact.FindStringSubmatch(s); return m!=nil&&safePatchPackage(m[1])
+	case "dnf","dnf5": m:=rpmExact.FindStringSubmatch(s); return m!=nil&&safePatchPackage(m[1])
+	case "zypper": m:=zyppExact.FindStringSubmatch(s); return m!=nil&&safePatchPackage(m[2])
+	}
+	return false
+}
+
+// bindsVersions: this package manager can be told to install one version or nothing, checked with the real programs.
+//   apt-get  name[:arch]=version           another version is an error, also when the index has changed
+//   dnf(5)   name-epoch:version-release.arch   the same, although DNF reads the repositories again
+//   zypper   repository:name.arch=edition  with "install --name". "update" would take any package that provides the
+//            name, and without the repository the same version of another vendor
+// "apk upgrade" takes names only, and "apk add name=version" would write a permanent pin to the host's own list of
+// wanted packages. A job for certain versions is therefore refused there before anything starts.
+func bindsVersions(manager string) bool { return manager=="apt-get"||manager=="dnf"||manager=="dnf5"||manager=="zypper" }
+
+// exactArgs writes the packages of a job with their versions for the package manager. Everything comes from the
+// offers that this host has just found itself; the job only said which of them it is for. nil: not possible.
+func exactArgs(manager string,offers []update,installed map[string]string,names []string,versions map[string]string) []string {
+	args:=[]string{}
+	for _,name:=range names {
+		found:=false
+		for _,u:=range offers {
+			if u.ID!=name&&u.Name!=name { continue }
+			if u.Candidate==""||u.Candidate!=versions[name] { return nil }
+			arg,edition:="",u.Candidate
+			if manager!="apt-get"&&!epoch.MatchString(edition) { edition="0:"+edition } // otherwise any epoch would do
+			switch manager {
+			case "apt-get":
+				arg=u.ID
+				m:=aptArch.FindStringSubmatch(u.Name); if m==nil||strings.Contains(arg,":") { return nil }
+				if m[1]!="all" { arg+=":"+m[1] }
+				arg+="="+edition
+			case "dnf","dnf5","zypper":
+				i:=strings.LastIndex(u.Name,"."); if i<=0||installed[u.Name]=="" { return nil }
+				if manager=="zypper" { arg=u.Source+":"+u.Name+"="+edition } else { arg=u.Name[:i]+"-"+edition+u.Name[i:] }
+			}
+			if !exactArg(manager,arg) { return nil }
+			if !slices.Contains(args,arg) { args=append(args,arg) }
+			found=true
+		}
+		if !found { return nil }
+	}
+	return args
+}
+
 func applyUpdates(offered job) result {
 	names,excluded:=offered.Packages,offered.Excluded
+	unclear:=func(why string) result { return result{State:"action",Code:"CANDIDATE_UNCLEAR",Message:why+" Nothing was started."} }
 	if names==nil || len(names)>50 || len(excluded)>2500 { return result{State:"failed",Message:"The server sent too many package names."} }
 	for _,n:=range append(append([]string{},names...),excluded...) { if !safePatchPackage(n) { return result{State:"failed",Message:"The server sent an invalid or ambiguous package name."} } }
+	bound:=len(offered.Versions)>0
+	if bound {
+		if !bindsVersions(managerName()) { return unclear("The package manager of this host cannot be told to install only one version of a package.") }
+		for _,n:=range names { if offered.Versions[n]=="" { return unclear("The job does not say which version of every package it is for.") }; if slices.Contains(excluded,n) { return unclear("The job excludes a package that it is for.") } }
+	}
+	var offers []update
 	if len(names)>0{
   snap,scanErr:=collectInventoryAsScanUser()
   if scanErr!=nil||snap.UpdateState!="ok"{return orBusy(offered,result{State:"action",Message:"Local update inventory unavailable."})}
@@ -1172,6 +1245,7 @@ func applyUpdates(offered job) result {
    if !found{return result{State:"action",Message:"No matching local update offer."}}
   }
   if !offersExactly(snap.Updates,offered.Versions){return result{State:"action",Code:"CANDIDATE_CHANGED",Message:"This host no longer offers the versions that the job is for. Nothing was started."}}
+  offers=snap.Updates
  }
  manager:=detectManager(); if manager=="" { return result{State:"failed",Message:"This Linux distribution or package manager is unsupported."} }
 	installed,err:=installedVersions(manager); if err!=nil || len(installed)==0 { return result{State:"failed",Message:"Could not read the installed package database."} }
@@ -1179,7 +1253,10 @@ func applyUpdates(offered job) result {
 	var missing []string; for _,n:=range names { if !known[n] { missing=append(missing,n) } }; if len(missing)>0 { return result{State:"action",Message:"Packages are not installed or could not be identified: "+strings.Join(missing,", ")} }
 	// The scan above has just refreshed the indexes and compared their versions with the job. Another refresh
 	// could bring other versions, so these same indexes are installed from.
-	refresh:=manager; if len(offered.Versions)>0 { refresh="" }
+	refresh:=manager; if bound { refresh="" }
+	// With versions, the package manager gets them too. Other programs refresh indexes as well, so a comparison
+	// alone does not keep a later version out.
+	if bound { if names=exactArgs(manager,offers,installed,names,offered.Versions); names==nil { return unclear("A package of the job cannot be named with its exact version.") } }
 	switch refresh {
 	case "apt-get":
 		if refreshOutput, refreshErr := runCommand([]string{"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"},90*time.Second); refreshErr!=nil { return orBusy(offered,result{State:"failed",Message:"APT could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)}) }
@@ -1199,7 +1276,9 @@ func applyUpdates(offered job) result {
 	case "apk":
 		args=[]string{"apk","upgrade"}; if len(names)>0 { args=append(args,"--"); args=append(args,names...) }
 	case "dnf","dnf5": args=[]string{manager,"-y","--refresh","upgrade"}; if len(names)>0 { args=append(args,names...) }
-	case "zypper": args=[]string{"zypper","--non-interactive","--no-refresh","update"}; if len(names)>0 { args=append(args,names...) }
+	case "zypper":
+		args=[]string{"zypper","--non-interactive","--no-refresh","update"}; if bound { args=append(args[:3],"install","--name","--") }
+		args=append(args,names...)
 	}
 	if len(excluded)>0 {
 		switch manager {
@@ -1248,7 +1327,7 @@ func applyUpdates(offered job) result {
 	updated,err:=installedVersions(manager); if err!=nil { return result{State:"unknown",Code:"OUTCOME_UNKNOWN",Message:"Updates ran, but installed package versions could not be re-read.",PackageOutput:packageOutput,Reboot:rebootRequired(manager)} }
 	changes:=[]string{}
 	requested:=map[string]bool{}
-	for _,name:=range names { requested[name]=true }
+	for _,name:=range offered.Packages { requested[name]=true }
 	otherChanges:=0
 	for name,newVersion:=range updated {
 		oldVersion:=installed[name]
@@ -1262,7 +1341,7 @@ func applyUpdates(offered job) result {
 	}
 	sort.Strings(changes)
 	reboot:=rebootRequired(manager)||zypperReboot
-	if len(offered.Versions)>0 && !hasVersions(manager,updated,offered.Versions) {
+	if bound && !hasVersions(manager,updated,offered.Versions) {
 		return result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot}
 	}
 	if manager=="apk" { for n,v:=range updated { if strings.HasPrefix(n,"linux-")&&installed[n]!=v { reboot=true } } }
