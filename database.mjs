@@ -29,6 +29,10 @@ export function databaseState(db, target = schemaVersion) {
   if (version > target || version < 1)
     throw Error('PPH_DATABASE_NEWER: The database has schema '+version+', this release supports up to '+target+'. It was not changed. '+
       'Use the newer release, or restore a snapshot that was taken before the upgrade.');
+  // Schema 2 of an unpublished test build (0d99b22) had another ops_expected. It is refused like any unknown one.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='schedule_attempt'").get() && !db.prepare("SELECT 1 FROM pragma_table_info('ops_expected') WHERE name='ordered'").get())
+    throw Error('PPH_DATABASE_UNSUPPORTED: The database was written by an unpublished test build of 3.4.1. It was not changed. '+
+      'Restore the copy from before that build, or start with an empty data volume.');
   return version === target ? 'current' : 'older';
 }
 

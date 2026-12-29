@@ -164,6 +164,17 @@ test('a later release migrates step by step after a verified copy; a failed step
   assert.throws(()=>openDatabase(file,{steps,target:5}),/Missing database migration to schema 5|to schema 4/);
 });
 
+test('X-10: the schema 2 of an unpublished test build is refused unchanged',t=>{
+  const dir=folder(t),file=join(dir,'patchplan-home.sqlite');
+  const sql=migrations[0].sql,column=/^ALTER TABLE ops_expected ADD COLUMN ordered .*$/m;
+  assert.match(sql,column);
+  openDatabase(file,{steps:[{to:2,sql:sql.replace(column,'')}],target:2}).close();
+  const before=readFileSync(file);
+  assert.throws(()=>openDatabase(file),/PPH_DATABASE_UNSUPPORTED: .*unpublished test build/);
+  assert.deepEqual(readFileSync(file),before);
+  assert.deepEqual(readdirSync(dir),['patchplan-home.sqlite']);
+});
+
 test('a snapshot of an unsupported database is not restored',async t=>{
   const dir=folder(t),name='patchplan-1700000000000-12345678-1234-1234-1234-123456789012.sqlite';
   const {mkdirSync}=await import('node:fs');mkdirSync(join(dir,'backups'));
