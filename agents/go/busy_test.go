@@ -61,6 +61,21 @@ func TestOnlyRealActivityIsConfirmed(t *testing.T) {
 	expect(t, pmConfirmed, "unattended-upgrades at work")
 	cmdline("/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown")
 	expect(t, pmConfirmed, "unattended-upgrades at work during a shutdown")
+	for _, args := range [][]string{
+		{"/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal", "--debug"},
+		{"/usr/bin/python3", "-v", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal"},
+		{"/usr/bin/python3", "/tmp/unattended-upgrade-shutdown", "--wait-for-signal"},
+		{"/tmp/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal"},
+		{"/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal"},
+		{"/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal"},
+	} {
+		cmdline(args...)
+		expect(t, pmConfirmed, "M05: not the exact command line of the service: "+strings.Join(args, " "))
+	}
+	cmdline("/usr/bin/python3.12", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal")
+	expect(t, pmIdle, "the service, with the version of Python in its name")
+	_ = os.Remove(filepath.Join(procRoot, "13", "cmdline"))
+	expect(t, pmConfirmed, "M05: no command line to read")
 	cmdline("/usr/bin/python3", "/usr/bin/unattended-upgrade", "--wait-for-signal")
 	expect(t, pmConfirmed, "another program with the same option")
 	cmdline("/usr/bin/python3", "/usr/share/unattended-upgrades/unattended-upgrade-shutdown", "--wait-for-signal")
@@ -94,7 +109,7 @@ func TestWhatCannotBeReadIsNotBusy(t *testing.T) {
 	if r := refusal(); r == nil || r.Code != "PACKAGE_STATE_UNREADABLE" || r.RetryDisposition != "" || r.State != "action" {
 		t.Fatalf("%+v", r)
 	}
-	if r := orBusy(result{State: "failed", Message: "x"}); r.State != "failed" {
+	if r := orBusy(job{}, result{State: "failed", Message: "x"}); r.State != "failed" {
 		t.Fatal("an unreadable host does not explain a failure")
 	}
 }
@@ -219,14 +234,134 @@ func TestDenialsAndUnreadableHostsAreFinal(t *testing.T) {
 }
 
 func TestLastLookIsRightBeforeThePackageManager(t *testing.T) {
+	old := startDenial
+	t.Cleanup(func() { startDenial = old })
+	startDenial = func(job) string { return "" }
+	named := job{ID: testID, Action: "linux", Packages: []string{"curl"}, Deadline: time.Now().Add(time.Hour).UnixMilli()}
 	stubActivity(t, false, false, true)
-	if _, _, started, _, r := startTransaction([]string{"apt-get", "--version"}, nil); started || r == nil || r.RetryDisposition != safeBusy {
+	if _, _, started, _, r := startTransaction(named, []string{"apt-get", "--version"}, nil); started || r == nil || r.RetryDisposition != safeBusy {
 		t.Fatal("L-05: started beside another operation")
 	}
 	stubActivity(t, false, false, false)
 	// Not on the allowlist, so nothing runs here. The point is that the package manager was asked for.
-	if _, _, started, err, r := startTransaction([]string{"apt-get", "--version"}, nil); started || err == nil || r != nil {
+	if _, _, started, err, r := startTransaction(named, []string{"apt-get", "--version"}, nil); started || err == nil || r != nil {
 		t.Fatal("an idle host was refused")
+	}
+	// M03: the window closed, or a right went away, while the indexes were read.
+	refused := func(j job, code string) {
+		t.Helper()
+		if _, _, started, err, r := startTransaction(j, []string{"apt-get", "--version"}, nil); started || err != nil || r == nil || r.State != "action" || r.Code != code || r.RetryDisposition != "" {
+			t.Fatalf("%s: %+v", code, r)
+		}
+	}
+	late := named
+	late.Deadline = time.Now().UnixMilli()
+	refused(late, "START_WINDOW_EXPIRED")
+	startDenial = func(job) string { return "PATCH_NOT_ALLOWED" }
+	stubActivity(t, false, false, true)
+	refused(named, "PATCH_NOT_ALLOWED") // policy before busy: a denial is never retried
+}
+
+func TestStartDenialAsksTheHostAgain(t *testing.T) {
+	oldConfig, oldRefusal, oldPolicy := configPath, guardRefusal, guardPolicy
+	t.Cleanup(func() { configPath, guardRefusal, guardPolicy = oldConfig, oldRefusal, oldPolicy })
+	dir := t.TempDir()
+	configPath, guardPolicy = filepath.Join(dir, "runner.json"), filepath.Join(dir, "linux.json")
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := func(patch string) {
+		write(configPath, `{"url":"https://example.test","token":"`+strings.Repeat("a", 64)+`","profile":"managed","allowPatch":`+patch+`,"allowPatchAll":true}`)
+	}
+	asked, code := 0, ""
+	guardRefusal = func(config, job) string { asked++; return code }
+	j := job{ID: testID, Action: "linux", Packages: []string{"curl"}, Deadline: time.Now().Add(time.Hour).UnixMilli()}
+	want := func(what, denial string) {
+		t.Helper()
+		if got := startDenial(j); got != denial {
+			t.Fatalf("%s: got %q, want %q", what, got, denial)
+		}
+	}
+	settings("true")
+	write(guardPolicy, `{"profile":"managed","startUTC":0,"endUTC":1440}`)
+	want("nothing changed", "")
+	code = "INTEGRITY_CHECK_FAILED"
+	want("Guard", code)
+	code = ""
+	write(guardPolicy, `{"startUTC":0,"endUTC":0}`)
+	want("the maintenance hours of Guard are over", "OUTSIDE_MAINTENANCE_WINDOW")
+	write(guardPolicy, `{"startUTC":0}`)
+	want("hours that cannot be read", "GUARD_POLICY_INVALID")
+	_ = os.Remove(guardPolicy)
+	want("no policy", "GUARD_POLICY_INVALID")
+	asked = 0
+	settings("false")
+	want("the right was withdrawn on the host", "PATCH_NOT_ALLOWED")
+	settings("true")
+	j.Deadline = time.Now().UnixMilli()
+	want("the start window closed", "START_WINDOW_EXPIRED")
+	_ = os.Remove(configPath)
+	want("no settings", "LOCAL_POLICY_DENIED")
+	if asked != 0 {
+		t.Fatal("Guard was asked for a job that the agent refuses itself")
+	}
+}
+
+func TestHoursAreThoseOfGuard(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 29, h, m, 59, 0, time.FixedZone("x", 3600)) } // 1 h ahead of UTC
+	policy := []byte(`{"startUTC":60,"endUTC":120}`)
+	for _, c := range []struct {
+		now  time.Time
+		want string
+	}{{at(1, 59), "OUTSIDE_MAINTENANCE_WINDOW"}, {at(2, 0), ""}, {at(2, 59), ""}, {at(3, 0), "OUTSIDE_MAINTENANCE_WINDOW"}} {
+		if got := hoursDenial(policy, c.now); got != c.want {
+			t.Fatalf("%s: %q", c.now, got)
+		}
+	}
+}
+
+func TestOnlyAJobWithAFixedVersionIsRetried(t *testing.T) {
+	old := managerName
+	t.Cleanup(func() { managerName = old })
+	stubActivity(t, false, false, true)
+	named, all := job{Packages: []string{"curl"}}, job{Packages: []string{}}
+	for manager, retried := range map[string]bool{"apt-get": true, "zypper": true, "apk": true, "dnf": false, "dnf5": false} {
+		managerName = func() string { return manager }
+		if r := refusalFor(named); r == nil || r.Code != "PACKAGE_MANAGER_BUSY" || (r.RetryDisposition == safeBusy) != retried {
+			t.Fatalf("%s: %+v", manager, r)
+		}
+		if r := refusalFor(all); r == nil || r.RetryDisposition != safeBusy {
+			t.Fatalf("%s, everything: %+v", manager, r)
+		}
+		if r := orBusy(named, result{State: "failed", Message: "x"}); r.Code != "PACKAGE_MANAGER_BUSY" || (r.RetryDisposition == safeBusy) != retried {
+			t.Fatalf("%s, preparation: %+v", manager, r)
+		}
+	}
+}
+
+func TestOffersExactly(t *testing.T) {
+	offers := []update{{ID: "curl", Name: "curl (amd64)", Candidate: "2"}, {Name: "bash.x86_64", Candidate: "5"}, {ID: "libc6", Candidate: "3"}, {ID: "libc6", Candidate: "4"}}
+	for _, c := range []struct {
+		versions map[string]string
+		want     bool
+	}{{nil, true}, {map[string]string{"curl": "2"}, true}, {map[string]string{"curl": "2", "bash.x86_64": "5"}, true},
+		{map[string]string{"curl": "3"}, false}, {map[string]string{"curl": "2", "vim": "1"}, false}, {map[string]string{"libc6": "3"}, false}, {map[string]string{"libc6": "4"}, false}} {
+		if offersExactly(offers, c.versions) != c.want {
+			t.Fatalf("%v", c.versions)
+		}
+	}
+	j := job{Action: "linux", Packages: []string{"curl"}}
+	for _, c := range []struct {
+		versions map[string]string
+		want     bool
+	}{{nil, true}, {map[string]string{"curl": "2"}, true}, {map[string]string{"curl": ""}, false}, {map[string]string{"vim": "2"}, false}, {map[string]string{"curl": strings.Repeat("x", 361)}, false}} {
+		j.Versions = c.versions
+		if validOffer(j) != c.want {
+			t.Fatalf("%v", c.versions)
+		}
 	}
 }
 

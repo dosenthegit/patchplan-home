@@ -27,7 +27,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -501,7 +500,10 @@ func gone(err error) bool { return errors.Is(err, os.ErrNotExist) || errors.Is(e
 
 // waitsForShutdown reports the service of the package unattended-upgrades. It runs all the time on a host with
 // that package, has the same short name as a running update, and only waits for the computer to shut down. What
-// it starts then has a command line of its own. Until 3.4.0 it made such a host busy forever.
+// it starts then has a command line of its own. Only the exact command line of the service counts, which is the
+// same in Debian 12 and 13 and in Ubuntu 20.04 to 26.04; anything else with that name is an update. The locks of
+// the package manager are asked first and count for every process. Until 3.4.0 the service made such a host busy
+// forever.
 func waitsForShutdown(pid, name string) bool {
 	if name != "unattended-upgr" {
 		return false
@@ -510,10 +512,12 @@ func waitsForShutdown(pid, name string) bool {
 	if err != nil {
 		return false
 	}
-	args := strings.Split(string(b), "\x00")
-	return slices.Contains(args, "--wait-for-signal") &&
-		slices.ContainsFunc(args, func(a string) bool { return filepath.Base(a) == "unattended-upgrade-shutdown" })
+	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	return len(args) == 3 && pythonPath.MatchString(args[0]) &&
+		args[1] == "/usr/share/unattended-upgrades/unattended-upgrade-shutdown" && args[2] == "--wait-for-signal"
 }
+
+var pythonPath = regexp.MustCompile(`^/usr/bin/python3(\.[0-9]{1,3})?$`)
 
 // ended reports a process that has exited and only waits for its parent. Any doubt means that it runs.
 func ended(pid string) bool {
@@ -543,10 +547,22 @@ func refusal() *result {
 	return nil
 }
 
+// refusalFor is the refusal of one job. DNF refreshes its metadata inside the installation, so nobody can say
+// before it which version of a named package it will install. Such a job is never offered for another attempt.
+func refusalFor(j job) *result {
+	r := refusal()
+	if m := managerName(); r != nil && r.RetryDisposition != "" && len(j.Packages) > 0 && (m == "dnf" || m == "dnf5") {
+		r.RetryDisposition = ""
+	}
+	return r
+}
+
+var managerName = detectManager
+
 // orBusy is for a preparation that failed before the package manager was started: when another operation is
 // confirmed that is the reason, otherwise the failure stands.
-func orBusy(failed result) result {
-	if r := refusal(); r != nil && r.RetryDisposition == safeBusy {
+func orBusy(j job, failed result) result {
+	if r := refusalFor(j); r != nil && r.Code == "PACKAGE_MANAGER_BUSY" {
 		return *r
 	}
 	return failed

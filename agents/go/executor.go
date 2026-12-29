@@ -131,27 +131,72 @@ func executeJob(dir, id string) result {
 	if err != nil || entry == nil || entry.ID != id || entry.Phase != "executing" || !entry.MutationStarted || entry.Job == nil || entry.Job.Action != "linux" {
 		return result{State: "action", Code: "LOCAL_POLICY_DENIED", Message: "The executor found no matching admitted job."}
 	}
-	cfg, err := readConfig(configPath)
-	if err != nil || !cfg.permitsJob(*entry.Job) {
-		return result{State: "action", Code: "LOCAL_POLICY_DENIED", Message: "Local policy no longer permits this job."}
-	}
-	// The authorization was consumed before the journal said executing. This is the last look at the
-	// local policy and at the integrity of the installed files, by the same Guard.
-	if code := guardRefusal(cfg, *entry.Job); code != "" {
-		return result{State: "action", Code: code, Message: "Guard check failed before execution."}
-	}
 	// The journal says "mutation started" since before this process existed. That is true only for the
 	// package manager, which applyUpdates starts after its own last look.
-	if r := refusal(); r != nil {
+	if r := startRefusal(*entry.Job); r != nil {
 		return *r
 	}
-	return applyUpdates(entry.Job.Packages, entry.Job.Excluded)
+	return applyUpdates(*entry.Job)
 }
 
-// startTransaction takes the last look and starts the package manager. Until here only indexes were read.
-// Once runPackageManager has been called nothing is ever "safely busy", whatever it returns.
-func startTransaction(args []string, extra map[string]string) (string, *exec.ExitError, bool, error, *result) {
-	if r := refusal(); r != nil {
+// startDenial asks again for everything on this host that allowed the job: the start window of the job, the
+// settings of the agent, Guard's policy, rights and integrity check, and Guard's maintenance hours. It asks for
+// no admission: that was consumed before the journal said executing. Any doubt is a denial.
+var startDenial = func(j job) string {
+	cfg, err := readConfig(configPath)
+	if err != nil {
+		return "LOCAL_POLICY_DENIED"
+	}
+	if code := cfg.localDenial(j, time.Now().UnixMilli()); code != "" {
+		return code
+	}
+	if code := guardRefusal(cfg, j); code != "" {
+		return code
+	}
+	// Guard has just accepted this file and its protection. Its status does not say whether the hours are open.
+	b, err := os.ReadFile(guardPolicy)
+	if err != nil {
+		return "GUARD_POLICY_INVALID"
+	}
+	return hoursDenial(b, time.Now())
+}
+
+var guardPolicy = "/etc/patchplan-home-guard/linux.json"
+
+// hoursDenial applies startUTC and endUTC (minutes of the UTC day) as Guard does.
+func hoursDenial(policy []byte, now time.Time) string {
+	var hours struct {
+		Start *int `json:"startUTC"`
+		End   *int `json:"endUTC"`
+	}
+	if tolerantDecode(policy, &hours, 524288) != nil || hours.Start == nil || hours.End == nil {
+		return "GUARD_POLICY_INVALID"
+	}
+	if m := now.UTC().Hour()*60 + now.UTC().Minute(); m < *hours.Start || m >= *hours.End {
+		return "OUTSIDE_MAINTENANCE_WINDOW"
+	}
+	return ""
+}
+
+// startRefusal is nil when the job may change this host now.
+func startRefusal(j job) *result {
+	if code := startDenial(j); code != "" {
+		return &result{State: "action", Code: code, Message: "Refused right before the start: " + code + ". Nothing was started."}
+	}
+	if r := refusalFor(j); r != nil {
+		return r
+	}
+	if time.Now().UnixMilli() >= j.Deadline { // the questions above take time too
+		return &result{State: "action", Code: "START_WINDOW_EXPIRED", Message: "The start window expired before the package operation could start. Nothing was started."}
+	}
+	return nil
+}
+
+// startTransaction takes the last look and starts the package manager. Until here only indexes were read, which
+// can take minutes. Once runPackageManager has been called nothing is ever "safely busy", whatever it returns,
+// and nothing here ends it: a deadline that passes then has no effect.
+func startTransaction(j job, args []string, extra map[string]string) (string, *exec.ExitError, bool, error, *result) {
+	if r := startRefusal(j); r != nil {
 		return "", nil, false, nil, r
 	}
 	text, exit, started, err := runPackageManager(args, extra)
