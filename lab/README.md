@@ -8,7 +8,7 @@ driver.py       Proxmox, QEMU, or your own commands: reset to snapshot, start, p
 switchboard.py  one HTTPS address for the guests: real server, hostile server or no server
 releases.py     controlled newer and foreign releases, signed with new lab keys
 linux/          prepare.sh for the guest, cases.py (apt, dnf, zypper, apk; systemd and OpenRC)
-windows/        prepare.ps1 for the guest, cases.py (over OpenSSH)
+windows/        prepare.ps1 for the guest, cases.py (over OpenSSH), native-check.ps1 (facts and evidence)
 server/         upgrade.py: the server upgraded to a controlled newer release
 ```
 
@@ -54,5 +54,9 @@ python3 -I lab/lab.py summary --evidence /lab/evidence
 One lab runs one machine at a time, because the switchboard has one role. For speed, start a second controller with its own state directory, port and guests.
 
 A case ends with 0 (whole criterion shown), 1 (failed), 3 (not implemented) or 4 (partial). Only 0 becomes a PASS. `run` stops at the first failure of a platform and keeps the log; move a failed attempt aside before you repeat it.
+
+`busy-queue` (Linux) is not in the catalogue: run it with `try`. It orders packages while another program uses apt, dnf, zypper or apk.
+
+`windows/native-check.ps1` runs on the guest. `-Operation Probe` only reads and shows what Windows Update and Microsoft.WinGet.Client really answer (UpdateID, revision, `IsBusy`, versions, sources); `OtherUpdate` keeps Windows Update busy with one named KB; `Evidence` collects histories and events with masked tokens. With `-AsSystem` it runs in the account of the agent.
 
 `slowness` stretches all time limits, for emulated guests. `long_seconds` must be at least 5400 for evidence.
