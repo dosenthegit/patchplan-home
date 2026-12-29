@@ -450,6 +450,9 @@ func TestCapabilityIsOfferedOnlyWithoutLocalSignatures(t *testing.T) {
 		if err := a.work(); err != nil {
 			t.Fatal(err)
 		}
+		if f.polls[0]["jobVersionsV1"] != true {
+			t.Fatalf("%s: versions are compared with every profile", profile)
+		}
 		if f.polls[0]["jobAttemptsV1"] != want {
 			t.Fatalf("%s: %v", profile, f.polls[0]["jobAttemptsV1"])
 		}
@@ -473,5 +476,39 @@ func TestReservationIsNotLogged(t *testing.T) {
 	n, _ := r.Read(b)
 	if n == 0 || strings.Contains(string(b[:n]), reservation) {
 		t.Fatalf("S-11: %q", b[:n])
+	}
+}
+
+func TestOnlyTheOrderedVersionConfirmsAJob(t *testing.T) {
+	apt := map[string]string{"curl:amd64": "2", "bash": "5"}
+	for _, c := range []struct {
+		versions map[string]string
+		want     bool
+	}{{map[string]string{"curl": "2"}, true}, {map[string]string{"curl:amd64": "2", "bash": "5"}, true}, {map[string]string{"curl": "3"}, false}, {map[string]string{"curl": "2", "vim": "1"}, false}} {
+		if hasVersions("apt-get", apt, c.versions) != c.want {
+			t.Fatalf("%v", c.versions)
+		}
+	}
+	if packageBase("dnf", "openssl-libs.x86_64") != "openssl-libs" || packageBase("apk", "libssl3.1") != "libssl3.1" {
+		t.Fatal("name without the architecture")
+	}
+}
+
+// The output of zypper 1.14.68. Until 3.4.0 the agent looked for the list in the wrong place and reported a
+// complete inventory without updates.
+func TestZypperOffers(t *testing.T) {
+	const real = "<?xml version='1.0'?>\n<stream>\n<message type=\"info\">Loading repository data...</message>\n<update-status version=\"0.6\">\n<update-list>\n%s</update-list>\n</update-status>\n</stream>\n"
+	const update = `<update kind="package" name="lab-b" edition="1:2.0-1" arch="noarch" edition-old="1:1.0-1"><summary>lab</summary><license/><source url="dir:/opt/r" alias="lab"/></update>`
+	offers, ok := zypperOffers(strings.Replace(real, "%s", update, 1))
+	if !ok || len(offers) != 1 || offers[0].Name != "lab-b" || offers[0].Edition != "1:2.0-1" || offers[0].Old != "1:1.0-1" || offers[0].Arch != "noarch" || offers[0].Source.Alias != "lab" {
+		t.Fatalf("%v %+v", ok, offers)
+	}
+	if offers, ok := zypperOffers(strings.Replace(real, "%s", "", 1)); !ok || len(offers) != 0 {
+		t.Fatal("a host without updates")
+	}
+	for _, bad := range []string{"", "<stream></stream>", "<stream><update-status/></stream>", "not xml"} {
+		if _, ok := zypperOffers(bad); ok {
+			t.Fatalf("%q is no list", bad)
+		}
 	}
 }

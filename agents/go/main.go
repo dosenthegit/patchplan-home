@@ -454,6 +454,7 @@ func (a *agent) work() error {
 	// With the restricted profile a local signature is bound to one job ID that is known beforehand. Such a
 	// host keeps one ID for the job and gets no automatic retry.
 	if a.cfg.Profile!="restricted" { payload["jobAttemptsV1"]=true }
+	payload["jobVersionsV1"]=true // this agent compares the versions of a job with its own scan
 	// Home releases are chosen and installed exclusively by a local administrator.
 	if state.journalInvalid { payload["agentRecovery"]=map[string]bool{"journalInvalid":true} }
 	payload["localHold"]=state.holdStatus()
@@ -1252,10 +1253,7 @@ func applyUpdates(offered job) result {
 	for name,newVersion:=range updated {
 		oldVersion:=installed[name]
 		if oldVersion==newVersion { continue }
-		base:=strings.SplitN(name,":",2)[0]
-		if manager=="dnf" || manager=="dnf5" || manager=="zypper" {
-			if i:=strings.LastIndex(base,"."); i>0 { base=base[:i] }
-		}
+		base:=packageBase(manager,name)
 		if len(requested)>0 && (oldVersion=="" || !requested[name] && !requested[base]) {
 			otherChanges++
 			continue
@@ -1264,6 +1262,9 @@ func applyUpdates(offered job) result {
 	}
 	sort.Strings(changes)
 	reboot:=rebootRequired(manager)||zypperReboot
+	if len(offered.Versions)>0 && !hasVersions(manager,updated,offered.Versions) {
+		return result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot}
+	}
 	if manager=="apk" { for n,v:=range updated { if strings.HasPrefix(n,"linux-")&&installed[n]!=v { reboot=true } } }
 	if len(names)>0 && len(changes)==0 && otherChanges>0 {
 		return result{State:"action",Message:fmt.Sprintf("No selected package changed version. %d other packages changed.",otherChanges),PackageOutput:packageOutput,Reboot:reboot}
@@ -1273,6 +1274,29 @@ func applyUpdates(offered job) result {
 		if otherChanges>0 { message=fmt.Sprintf("Selected package versions changed. %d other packages also changed.",otherChanges) }
 		return result{State:"installed",Message:message,Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot} }
 	return result{State:"noop",Message:"No package versions changed.",PackageOutput:packageOutput,Reboot:reboot}
+}
+
+// packageBase is the name of an installed package without its architecture.
+func packageBase(manager,name string) string {
+	base:=strings.SplitN(name,":",2)[0]
+	if manager=="dnf" || manager=="dnf5" || manager=="zypper" {
+		if i:=strings.LastIndex(base,"."); i>0 { base=base[:i] }
+	}
+	return base
+}
+
+// hasVersions: every package of the job is installed in the version that the job is for. An RPM system can hold
+// several versions of one package (kernels), so there every installed one counts.
+var hasVersions = func(manager string,installed,versions map[string]string) bool {
+	pairs:=map[[2]string]bool{}
+	add:=func(name,version string) { pairs[[2]string{name,version}]=true; pairs[[2]string{packageBase(manager,name),version}]=true }
+	for name,version:=range installed { add(name,version) }
+	if manager!="apt-get" && manager!="apk" {
+		out,err:=runCommand([]string{"rpm","-qa","--qf","%{NAME}.%{ARCH}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{VENDOR}\n"},45*time.Second); if err!=nil { return false }
+		for _,line:=range strings.Split(out,"\n") { if f:=strings.Split(line,"\t"); len(f)>=2 { add(f[0],strings.TrimPrefix(f[1],"0:")) } }
+	}
+	for name,version:=range versions { if !pairs[[2]string{name,version}] { return false } }
+	return true
 }
 
 func sameVersions(a,b map[string]string) bool {
@@ -1416,9 +1440,8 @@ func collectInventory() (inventory,error) {
 	case "zypper":
 		fresh:=os.Getenv("PATCHPLAN_INDEX_FRESH")=="true"
 		out,e:=runCommand([]string{"zypper","--non-interactive","--no-refresh","--xmlout","list-updates"},90*time.Second); snap.UpdateState="ok"; snap.RepoState="partial"
-		var doc struct { Updates []struct { Name string `xml:"name,attr"`; Edition string `xml:"edition,attr"`; Arch string `xml:"arch,attr"`; Old string `xml:"edition-old,attr"`; Source struct { Alias string `xml:"alias,attr"` } `xml:"source"` } `xml:"update-list>update"` }
 		validExit:=e==nil; if e!=nil { var ee *exec.ExitError; validExit=errors.As(e,&ee)&&(ee.ExitCode()==100||ee.ExitCode()==101) }
-		if validExit { if xml.Unmarshal([]byte(out),&doc)!=nil { snap.UpdateState="partial" } else if fresh { for _,u:=range doc.Updates { id:=u.Name+"."+u.Arch; latest[id]=update{ID:u.Name,Name:id,Current:u.Old,Candidate:u.Edition,Source:u.Source.Alias}; packageLatest[id]=u.Edition } } else { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"Zypper could not verify current repository metadata.") } } else { snap.UpdateState="error"; snap.Notes=append(snap.Notes,"Zypper could not check for updates.") }
+		if validExit { if offers,ok:=zypperOffers(out); !ok { snap.UpdateState="partial" } else if fresh { for _,u:=range offers { id:=u.Name+"."+u.Arch; latest[id]=update{ID:u.Name,Name:id,Current:u.Old,Candidate:u.Edition,Source:u.Source.Alias}; packageLatest[id]=u.Edition } } else { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"Zypper could not verify current repository metadata.") } } else { snap.UpdateState="error"; snap.Notes=append(snap.Notes,"Zypper could not check for updates.") }
 		if repos,reposErr:=zypperRepositories(); reposErr==nil&&len(repos)>0 { snap.Repos=repos; snap.RepoState="ok" } else { snap.RepoState="error"; snap.Notes=append(snap.Notes,"Zypper repositories could not be read.") }
 	}
 	if installedErr!=nil { snap.UpdateState="error"; snap.PackageComparison=false }
@@ -1429,6 +1452,16 @@ func collectInventory() (inventory,error) {
 	snap.InstalledPackages=map[string]any{"state":state,"total":len(installed),"rows":rows}; snap.PackageComparison=installedErr==nil
 	if len(snap.Notes)>12 { snap.Notes=snap.Notes[:12] }
 	return snap,nil
+}
+
+type zypperOffer struct { Name string `xml:"name,attr"`; Edition string `xml:"edition,attr"`; Arch string `xml:"arch,attr"`; Old string `xml:"edition-old,attr"`; Source struct { Alias string `xml:"alias,attr"` } `xml:"source"` }
+
+// zypperOffers reads "zypper --xmlout list-updates": <stream><update-status><update-list><update .../>. Without the
+// list the answer is not usable. That is no host without updates.
+func zypperOffers(out string) ([]zypperOffer,bool) {
+	var doc struct { Status []struct { List []struct { Updates []zypperOffer `xml:"update"` } `xml:"update-list"` } `xml:"update-status"` }
+	if xml.Unmarshal([]byte(out),&doc)!=nil || len(doc.Status)!=1 || len(doc.Status[0].List)!=1 { return nil,false }
+	return doc.Status[0].List[0].Updates,true
 }
 
 func dnfInventory(snap *inventory,installed map[string]string,updates map[string]update,packageLatest map[string]string,manager string,fresh bool) {
