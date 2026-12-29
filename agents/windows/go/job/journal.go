@@ -79,3 +79,21 @@ func RestartPending(dir, boot string) (bool, string) {
 	}
 	return false, ""
 }
+
+// NotSettled reports a job of this agent directory that may have changed the host and that nobody has verified:
+// its local hold, an interrupted installation, or a state that cannot be read. The other channel changes the
+// same computer, so it waits as well. An open restart is RestartPending.
+func NotSettled(dir, boot string) (bool, string) {
+	// A hold that cannot be read is one, with its own code.
+	if h, _ := ReadHold(dir); h != nil && !(h.Code == HoldRestart && NewBootObserved(h.Boot, boot)) {
+		return true, "local hold " + h.Code
+	}
+	current, err := load(statePath(dir, "pending-go.json"))
+	switch {
+	case err != nil:
+		return true, "its job journal is unreadable"
+	case current != nil && (current.Phase == "executing" && current.MutationStarted || current.Phase == "result" && current.Result.State == "unknown"):
+		return true, "an installation without a verified outcome"
+	}
+	return false, ""
+}

@@ -50,7 +50,7 @@ func TestBusyBeforeTheWorkerIsSafe(t *testing.T) {
 }
 
 func TestOpenRestartAndUnreadableHostAreNotBusy(t *testing.T) {
-	for ready, code := range map[Activity]string{RestartOpen: "RESTART_PENDING", Unreadable: "PACKAGE_STATE_UNREADABLE", Activity(9): "PACKAGE_STATE_UNREADABLE"} {
+	for ready, code := range map[Activity]string{RestartOpen: "RESTART_PENDING", Unsettled: "HOST_HELD", Unreadable: "PACKAGE_STATE_UNREADABLE", Activity(9): "PACKAGE_STATE_UNREADABLE"} {
 		for _, action := range []string{"windows-update", "reboot"} {
 			e, f, o := attempt(t, action)
 			f.ready = ready
@@ -127,6 +127,48 @@ func TestInterruptedAttemptIsNeverSafe(t *testing.T) {
 		o.Attempt = n
 		if err := e.Run(context.Background(), o); !errors.Is(err, ErrInvalidOffer) || f.claims != 0 {
 			t.Fatalf("attempt %d: %v", n, err)
+		}
+	}
+}
+
+func TestNotSettled(t *testing.T) {
+	const old, now = "bootid=1;tick=1000", "bootid=2;tick=10"
+	offer := `"offer":{"id":"12345678-1234-1234-1234-123456789012","reservation":"0123456789abcdef0123456789abcdef","action":"winget","packages":[],"excluded":null,"deadline":1}`
+	journal := func(rest string) string { return `{"schema":2,` + offer + `,` + rest + `}` }
+	none := `"result":{"id":"","state":"","message":""}`
+	for name, c := range map[string]struct {
+		file, text string
+		held       bool
+	}{
+		"nothing":                        {"", "", false},
+		"M04: hold after an outcome":     {"hold.json", `{"schema":1,"code":"OUTCOME_UNKNOWN","since":1}`, true},
+		"M04: hold that nobody can read": {"hold.json", `{`, true},
+		"restart that came":              {"hold.json", `{"schema":1,"code":"RESTART_NOT_OBSERVED","since":1,"boot":"` + old + `"}`, false},
+		"restart that did not come":      {"hold.json", `{"schema":1,"code":"RESTART_NOT_OBSERVED","since":1,"boot":"` + now + `"}`, true},
+		"M04: interrupted installation":  {"pending-go.json", journal(`"phase":"executing","mutationStarted":true,` + none), true},
+		"M04: damaged journal":           {"pending-go.json", `{"schema":2`, true},
+		"claimed, nothing started":       {"pending-go.json", journal(`"phase":"claiming",` + none), false},
+		"finished, not yet delivered":    {"pending-go.json", journal(`"phase":"result","mutationStarted":true,"result":{"id":"12345678-1234-1234-1234-123456789012","state":"installed","message":"x"}`), false},
+		"F-03: unknown, not delivered":   {"pending-go.json", journal(`"phase":"result","mutationStarted":true,"result":{"id":"12345678-1234-1234-1234-123456789012","state":"unknown","message":"x"}`), true},
+	} {
+		dir := t.TempDir()
+		if c.file != "" {
+			if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if held, why := NotSettled(dir, now); held != c.held {
+			t.Fatalf("%s: %v %s", name, held, why)
+		}
+	}
+}
+
+func TestVersionsBelongToPackagesOfTheJob(t *testing.T) {
+	for want, versions := range map[bool]map[string]string{true: {"KB5000001": "A\nB"}, false: {"KB5000002": "A"}} {
+		e, f, o := attempt(t, "windows-update")
+		o.Packages, o.Versions = []string{"KB5000001"}, versions
+		if err := e.Run(context.Background(), o); (err == nil) != want || (f.installs == 1) != want {
+			t.Fatalf("%v: %v", versions, err)
 		}
 	}
 }

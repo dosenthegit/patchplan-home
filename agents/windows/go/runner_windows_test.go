@@ -91,4 +91,15 @@ func TestReadyAsksBothChannelsAndTheInstaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("W-08: restart of the other channel", second, job.RestartOpen)
+	if err := os.Remove(filepath.Join(wu, "pending-go.json")); err != nil {
+		t.Fatal(err)
+	}
+	expect("after the restart was settled", second, job.Idle)
+	if err := os.WriteFile(filepath.Join(wu, "hold.json"), []byte(`{"schema":1,"code":"OUTCOME_UNKNOWN","since":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expect("M04: hold of the other channel", second, job.Unsettled)
+	if active, why := executorActive(winget); active {
+		t.Fatal("M04: a hold of the other channel is no running installation", why)
+	}
 }

@@ -306,6 +306,31 @@ function Get-MaintenanceDenial($Offer) {
     return (Get-GuardDenial $Offer)
 }
 
+# The last look before the first change: the start window of the job, the settings of this agent, Guard's rights
+# and integrity check, and Guard's maintenance hours, all read again. The search before it can take many minutes.
+# No admission is asked for: Get-MaintenanceDenial has consumed it. Any doubt is a denial.
+function Get-StartDenial($Offer) {
+    try {
+        if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$Offer.deadline) { return 'START_WINDOW_EXPIRED' }
+        $settings = Get-CurrentSettings # the functions called below see this one
+        if (-not (Test-LocalAction $Offer.action)) { return 'PATCH_NOT_ALLOWED' }
+        if (-not (Test-LocalJob $Offer)) { return 'BULK_PATCH_NOT_ALLOWED' }
+        $status = Get-GuardStatus
+        if ($status -is [string]) { return $status }
+        if (-not $status.patch) { return 'PATCH_NOT_ALLOWED' }
+        if (-not $Offer.packages.Count -and -not $status.bulk) { return 'BULK_PATCH_NOT_ALLOWED' }
+        $hours = Get-GuardHours
+        foreach ($edge in $hours.startUTC,$hours.endUTC) { if ($edge -isnot [int] -and $edge -isnot [long]) { return 'GUARD_POLICY_INVALID' } }
+        $now = [DateTime]::UtcNow; $minute = $now.Hour*60 + $now.Minute
+        if ($minute -lt $hours.startUTC -or $minute -ge $hours.endUTC) { return 'OUTSIDE_MAINTENANCE_WINDOW' }
+        if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge [long]$Offer.deadline) { return 'START_WINDOW_EXPIRED' }
+        return ''
+    } catch { return 'LOCAL_POLICY_DENIED' }
+}
+function Get-CurrentSettings { return (Get-Content -LiteralPath $Config -Raw -Encoding UTF8 | ConvertFrom-Json) }
+# Guard has just accepted this file and its protection. Its status does not say whether the hours are open.
+function Get-GuardHours { return (Get-Content -LiteralPath (Join-Path 'C:\Program Files\Patchplan Home Guard' ($settings.channel+'.json')) -Raw -Encoding UTF8 | ConvertFrom-Json) }
+
 # Persistent local mutation hold (same file format as the Linux agent and the Go engine).
 function Get-LocalHold {
     $path = Join-Path $directory 'hold.json'
@@ -375,7 +400,7 @@ function Test-InstallerTransaction {
     if ($mutex) { $mutex.Dispose() }
     return $active
 }
-# The last look before the first change of a job. $null: it may start. IsBusy is the documented answer of the
+# Is another installation running? $null: no. IsBusy is the documented answer of the
 # Windows Update Agent for the whole computer. Other installers (EXE, MSIX) have no such signal: when one of
 # them is in the way the installation itself fails, and that is never retried.
 function Get-InstallRefusal($UpdateInstaller) {
@@ -389,6 +414,29 @@ function Get-InstallRefusal($UpdateInstaller) {
     if ($busy) { return New-BusyResult 'Another installation is running on this computer. Nothing was started.' }
     return $null
 }
+# $null when the job may make its first change now.
+function Get-StartRefusal($Offer, $UpdateInstaller) {
+    $denial = Get-StartDenial $Offer
+    if ($denial) { return New-Result 'action' ('Refused right before the start: ' + $denial + '. Nothing was started.') -Code $denial }
+    return Get-InstallRefusal $UpdateInstaller
+}
+# An installer may have changed the computer and nobody knows how it ended. The rest of the job is not started,
+# and the engine closes the host until a local administrator has checked it. What was installed stays visible.
+function New-UnknownResult($Notes, $Installed, [bool]$Reboot) {
+    return New-Result 'unknown' (@($Notes) -join "`n") (@($Installed) -join "`n") $Reboot -Code 'OUTCOME_UNKNOWN'
+}
+function Get-Field($Object, [string]$Name) {
+    if ($null -ne $Object -and $Object.PSObject.Properties[$Name]) { return $Object.$Name }
+    return $null
+}
+# The versions of a job by package. Empty: the order names packages only, or everything.
+function Get-JobVersions($Offer) {
+    $versions = @{}
+    $given = Get-Field $Offer 'versions'
+    if ($null -ne $given) { foreach ($entry in $given.PSObject.Properties) { $versions[$entry.Name] = [string]$entry.Value } }
+    return $versions
+}
+function New-ChangedResult { return New-Result 'action' 'This computer no longer offers the versions that the job is for. Nothing was started.' -Code 'CANDIDATE_CHANGED' }
 function Get-HttpStatus($Exception) {
     while ($Exception) {
         if ($Exception.Data -and $Exception.Data.Contains('patchplanHttpStatus')) { return [int]$Exception.Data['patchplanHttpStatus'] }
@@ -398,7 +446,7 @@ function Get-HttpStatus($Exception) {
     return 0
 }
 
-function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
+function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded = @()) {
     if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'windows-update' $_) }).Count -gt 0) {
         return New-Result 'failed' 'Invalid KB number.' -Code 'GUARD_PACKAGE_INVALID'
     }
@@ -410,15 +458,22 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
         return New-Result 'failed' ("Windows Update search returned code {0}." -f $search.ResultCode)
     }
     $selected = [Collections.Generic.List[object]]::new()
-    $matchesKb = @{}
+    $matchesKb = @{}; $titles = @{}
     for ($i=0; $i -lt $search.Updates.Count; $i++) {
         $update = $search.Updates.Item($i)
         $ids = @(foreach ($number in $update.KBArticleIDs) { 'KB' + $number })
         if (@($ids | Where-Object { $_ -in $Excluded }).Count) { continue }
         if (@($Packages).Count -eq 0 -or @($ids | Where-Object { $_ -in $Packages }).Count -gt 0) {
             $selected.Add(@{update=$update; label=("$($ids -join ', ') $($update.Title)").Trim()})
-            foreach ($kb in $ids) { $matchesKb[$kb] = $true }
+            foreach ($kb in $ids) { $matchesKb[$kb] = $true; $titles[$kb] = @($titles[$kb] | Where-Object { $_ }) + ([string]$update.Title).Trim() }
         }
+    }
+    # A KB can be offered again with other content; the title then names another version (inventory: 360 characters).
+    $versions = Get-JobVersions $Offer
+    foreach ($kb in $versions.Keys) {
+        if (-not $matchesKb.ContainsKey($kb)) { continue } # installed or withdrawn: below
+        $now = [string[]]@($titles[$kb] | ForEach-Object { $_.Substring(0,[Math]::Min(360,$_.Length)) }); [Array]::Sort($now,[StringComparer]::Ordinal)
+        if (($now -join "`n") -cne $versions[$kb]) { return New-ChangedResult }
     }
     $missing = @($Packages | Where-Object { -not $matchesKb.ContainsKey($_) })
     if ($missing.Count -gt 0) {
@@ -437,6 +492,7 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
     $systemInfo = New-Object -ComObject Microsoft.Update.SystemInfo
     $requiresReboot = [bool]$systemInfo.RebootRequired
     $errors = 0
+    $installing = $false
     $started = $false # a license, a download or an installation: from then on nothing is "safely busy"
     foreach ($row in $selected) {
         if ($requiresReboot) { $notes.Add('A restart is required before installing more updates.'); break }
@@ -447,7 +503,7 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
                 continue
             }
             if (-not $started) {
-                $refusal = Get-InstallRefusal $session.CreateUpdateInstaller()
+                $refusal = Get-StartRefusal $Offer $session.CreateUpdateInstaller()
                 if ($refusal) { return $refusal }
                 $started = $true
             }
@@ -473,14 +529,34 @@ function Invoke-WindowsUpdates([string[]]$Packages, [string[]]$Excluded = @()) {
                 $notes.Add('Windows Update requires a restart before it can continue.')
                 break
             }
-            $install = $installer.Install()
-            $detail = $install.GetUpdateResult(0)
-            $requiresReboot = [bool]$install.RebootRequired
-            if ([int]$detail.ResultCode -ne 2) { throw ('Installation failed, HRESULT 0x{0:X8}' -f $detail.HResult) }
-            $installed.Add($row.label)
+            if (-not $installing) {
+                # A download can take hours. It installs nothing, so the start window still applies.
+                $denial = Get-StartDenial $Offer
+                if ($denial) { return New-Result 'action' ('Refused after the download: ' + $denial + '. Nothing was installed.') -Code $denial }
+                $installing = $true
+            }
         } catch {
+            # The installer of this update was not called.
             $errors++
             $notes.Add($row.label + ': ' + $_.Exception.Message)
+            continue
+        }
+        $code = $null; $reboot = $null; $why = 'no usable result'
+        try {
+            $install = $installer.Install()
+            $detail = $install.GetUpdateResult(0)
+            $code = $detail.ResultCode; $reboot = $install.RebootRequired
+            $why = 'result code {0}, HRESULT 0x{1:X8}' -f $code,$detail.HResult
+        } catch { $code = $null; $why = $_.Exception.Message }
+        if ($reboot -is [bool] -and $reboot) { $requiresReboot = $true }
+        # Only two answers of Windows Update are final: 2 installed, and 4 failed without an open restart.
+        if ($reboot -is [bool] -and $null -ne $code -and [int]$code -eq 2) { $installed.Add($row.label) }
+        elseif ($reboot -is [bool] -and -not $reboot -and $null -ne $code -and [int]$code -eq 4) {
+            $errors++
+            $notes.Add($row.label + ': Installation failed, HRESULT 0x{0:X8}' -f $detail.HResult)
+        } else {
+            $notes.Add($row.label + ': the outcome of the installation is unknown (' + $why + '). Nothing more was started.')
+            return New-UnknownResult $notes $installed $requiresReboot
         }
     }
     $state = if ($errors -and -not $installed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($installed.Count) {'installed'} else {'noop'}
@@ -666,9 +742,9 @@ function Invoke-GoOperation([string]$Operation, $request) {
                 $excluded = @()
                 if ($request.PSObject.Properties['excluded'] -and $null -ne $request.excluded) { $excluded = [string[]]@($request.excluded) }
                 if ($settings.channel -eq 'windows-update') {
-                    Invoke-WindowsUpdates -Packages $packages -Excluded $excluded
+                    Invoke-WindowsUpdates -Offer $request -Packages $packages -Excluded $excluded
                 } else {
-                    Update-SystemWinGetPackages -Packages $packages -Excluded $excluded
+                    Update-SystemWinGetPackages -Offer $request -Packages $packages -Excluded $excluded
                 }
             } finally { foreach ($lock in $executorLock) { $lock.Dispose() } }
         }
@@ -684,7 +760,7 @@ function Import-PatchplanWinGetModule {
     Import-Module -Name $manifest.FullName -Global -ErrorAction Stop
 }
 
-function Update-SystemWinGetPackages([string[]]$Packages, [string[]]$Excluded = @()) {
+function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Excluded = @()) {
     if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem -or
         -not $settings.PSObject.Properties['acceptWinget'] -or $settings.acceptWinget -ne $true) {
         return New-Result 'failed' 'SYSTEM and locally accepted WinGet agreements are required.'
@@ -703,22 +779,39 @@ function Update-SystemWinGetPackages([string[]]$Packages, [string[]]$Excluded = 
     $needsReboot = $false
     $failures = 0
     if ($candidates.Count) {
-        $refusal = Get-InstallRefusal
+        $versions = Get-JobVersions $Offer
+        foreach ($pkg in $candidates) {
+            if ($versions.ContainsKey($pkg.Id) -and [string](@(Get-Field $pkg 'AvailableVersions') | Select-Object -First 1) -cne $versions[$pkg.Id]) { return New-ChangedResult }
+        }
+        $refusal = Get-StartRefusal $Offer
         if ($refusal) { return $refusal }
     }
+    # The answers of WinGet that come before an installer is started.
+    $notStarted = 'BlockedByPolicy','CatalogError','InvalidOptions','DownloadError','ManifestError','NoApplicableInstallers','NoApplicableUpgrade','PackageAgreementsNotAccepted'
     foreach ($pkg in $candidates) {
+        if ($needsReboot) { $notes.Add('A restart is required before installing more applications.'); break }
+        $status = ''; $why = ''; $now = @()
         try {
             $update = Update-WinGetPackage -PSCatalogPackage $pkg -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
-            if ($null -ne $update -and $update.PSObject.Properties['RebootRequired'] -and $update.RebootRequired) { $needsReboot = $true }
-            if ($null -ne $update -and $update.PSObject.Properties['Status'] -and [string]$update.Status -ne 'Ok') {
-                $notes.Add("$($pkg.Id) returned status $($update.Status).")
-            }
-            $after = @(Get-WinGetPackage -Id $pkg.Id -MatchOption EqualsCaseInsensitive -AcceptSourceAgreements |
-                Where-Object { $_.Source -eq $pkg.Source })
-            if ($after.Count -eq 1 -and $after[0].InstalledVersion -and $after[0].InstalledVersion -ne $pkg.InstalledVersion) {
-                $changed.Add("$($pkg.Id) $($pkg.InstalledVersion) -> $($after[0].InstalledVersion)")
+            $status = [string](Get-Field $update 'Status')
+            if ((Get-Field $update 'RebootRequired') -eq $true) { $needsReboot = $true }
+            $now = @(Get-WinGetPackage -Id $pkg.Id -MatchOption EqualsCaseInsensitive -AcceptSourceAgreements | Where-Object { $_.Source -eq $pkg.Source })
+        } catch { $status = ''; $why = ' ' + $_.Exception.Message }
+        $version = if ($now.Count -eq 1) { [string]$now[0].InstalledVersion } else { '' }
+        $same = $version -and $version -ceq [string]$pkg.InstalledVersion
+        if ($status -ceq 'Ok') {
+            if ($version -and -not $same) {
+                $changed.Add("$($pkg.Id) $($pkg.InstalledVersion) -> $version")
+                if ($versions.ContainsKey($pkg.Id) -and $version -cne $versions[$pkg.Id]) { $notes.Add("$($pkg.Id): version $version is installed, the job was for $($versions[$pkg.Id]).") }
             } else { $notes.Add("Could not confirm a version change for $($pkg.Id).") }
-        } catch { $failures++; $notes.Add("$($pkg.Id): " + $_.Exception.Message) }
+        } elseif ($same -and ($status -cin $notStarted -or
+            # The installer itself ended with an error, nothing changed, no restart is open and no installer runs.
+            $status -ceq 'InstallError' -and (Get-Field $update 'InstallerErrorCode') -and (Get-Field $update 'RebootRequired') -eq $false -and -not (Get-InstallRefusal))) {
+            $failures++; $notes.Add("$($pkg.Id) returned status $status.")
+        } else {
+            $notes.Add("$($pkg.Id): the outcome of the installation is unknown ($(if ($status) {'status ' + $status} else {'no usable result'})).$why Nothing more was started.")
+            return New-UnknownResult $notes $changed $needsReboot
+        }
     }
     $state = if ($failures -and -not $changed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($changed.Count) {'installed'} else {'noop'}
     $message = if ($notes.Count) {$notes -join "`n"} elseif ($changed.Count) {'WinGet reported version changes for system-installed applications.'} else {'No applicable system-wide upgrades were found.'}

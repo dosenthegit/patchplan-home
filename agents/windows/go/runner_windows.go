@@ -140,6 +140,9 @@ func (w worker) Ready() (job.Activity, string) {
 				return job.Unreadable, name + " of the other Windows channel unreadable"
 			}
 		}
+		if held, why := job.NotSettled(other, bootIdentity()); held {
+			return job.Unsettled, why
+		}
 	}
 	return job.Idle, ""
 }

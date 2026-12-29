@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 # 3.4.1: when the Windows worker says that a job may be tried again, and when never. The production functions
 # of Runner.ps1 run with a simulated Windows Update Agent, WinGet module and Guard. The file locks and the
-# installer mutex are real. Nothing is installed.
+# installer mutex are real. Nothing is installed. Also: the last look before the first change (M03), what
+# counts as an unknown outcome (M04) and the versions that a job is for (M01).
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $source = Join-Path (Join-Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'agents') 'windows') 'Runner.ps1'
@@ -9,7 +10,7 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor',
-    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
+    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     $text = $fn.Extent.Text
@@ -20,12 +21,18 @@ foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJo
 $script:log = [Collections.Generic.List[string]]::new()
 function Write-RunnerLog([string]$Event,$Details) { $script:log.Add($Event + ' ' + ($Details | ConvertTo-Json -Compress)) }
 function Get-GuardDenial($Offer) { $script:calls.Add('guard'); return $script:guard }
+# What the last look reads again on the host.
+function Get-GuardStatus { $script:asked++; if ($script:onStatus) { & $script:onStatus }; return $script:status }
+function Get-GuardHours { return $script:hours }
+function Get-CurrentSettings { if ($null -eq $script:current) { throw 'No settings.' }; return $script:current }
 function Assert-HomePrivatePath([string]$Path) { if ($script:unsafe) { throw 'Unsafe Home owner.' } }
 function Import-PatchplanWinGetModule { }
 
 # --- simulated Windows Update Agent and WinGet ---------------------------------------------------
 $script:calls = [Collections.Generic.List[string]]::new()
-$script:busy = @($false); $script:fail = @{}; $script:guard = ''; $script:unsafe = $false
+$script:busy = @($false); $script:fail = @{}; $script:guard = ''; $script:unsafe = $false; $script:download = $null
+function Reset-Host { $script:asked = 0; $script:onStatus = $null; $script:late = $false; $script:status = [pscustomobject]@{patch=$true;bulk=$true;restart=$true}; $script:hours = [pscustomobject]@{startUTC=0;endUTC=1440} }
+$script:keepSettings = $false; Reset-Host
 function Add-Method($Object,[string]$Name,[scriptblock]$Body) { $Object | Add-Member -MemberType ScriptMethod -Name $Name -Value $Body -PassThru | Out-Null }
 function New-List([object[]]$Items) { $list = [pscustomobject]@{Count=$Items.Count;Items=$Items}; Add-Method $list 'Item' { param($i) $this.Items[$i] }; return $list }
 function New-Update([string]$Kb,[bool]$Eula=$true) {
@@ -40,8 +47,10 @@ function New-Installer {
         if ($now -is [string]) { throw $now }; return $now }
     Add-Method $i 'Install' {
         $kb = 'KB' + $this.Updates.Items[0].KBArticleIDs[0]; $script:calls.Add('install ' + $kb)
-        $code = if ($script:fail.ContainsKey($kb)) { 4 } else { 2 }
-        $r = [pscustomobject]@{RebootRequired=$false;Code=$code}
+        $how = if ($script:fail.ContainsKey($kb)) { $script:fail[$kb] } else { 2 }
+        if ($how -is [string] -and $how -eq 'throw') { throw 'RPC server unavailable' }
+        $r = [pscustomobject]@{RebootRequired=$false;Code=$how}
+        if ($how -is [string]) { $r.Code = 4; $r.RebootRequired = if ($how -eq 'reboot') { $true } else { $null } }
         Add-Method $r 'GetUpdateResult' { param($n) [pscustomobject]@{ResultCode=$this.Code;HResult=-2145124330} } # 0x80240016 WU_E_INSTALL_NOT_ALLOWED
         return $r }
     return $i
@@ -53,6 +62,8 @@ function New-Object {
             $s = [pscustomobject]@{ClientApplicationID=''}
             Add-Method $s 'CreateUpdateSearcher' { $x = [pscustomobject]@{}; Add-Method $x 'Search' { param($q) [pscustomobject]@{ResultCode=2;Updates=(New-List $script:offers)} }; $x }
             Add-Method $s 'CreateUpdateInstaller' { New-Installer }
+            Add-Method $s 'CreateUpdateDownloader' { $d = [pscustomobject]@{Updates=$null}
+                Add-Method $d 'Download' { $script:calls.Add('download'); & $script:download; $x = [pscustomobject]@{}; Add-Method $x 'GetUpdateResult' { param($n) [pscustomobject]@{ResultCode=2;HResult=0} }; $x }; $d }
             return $s }
         'Microsoft.Update.SystemInfo' { return [pscustomobject]@{RebootRequired=$false} }
         'Microsoft.Update.UpdateColl' { $c = [pscustomobject]@{Items=[Collections.Generic.List[object]]::new()}; Add-Method $c 'Add' { param($u) $this.Items.Add($u); 0 }; return $c }
@@ -62,12 +73,19 @@ function New-Object {
 $script:versions = @{}
 function Get-WinGetPackage {
     param([string]$Id,[string]$MatchOption,[switch]$AcceptSourceAgreements)
-    foreach ($k in ($script:versions.Keys | Sort-Object)) { if (-not $Id -or $k -eq $Id) { [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=$true;Source='winget'} } }
+    foreach ($k in ($script:versions.Keys | Sort-Object)) { if (-not $Id -or $k -eq $Id) { [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=$true;Source='winget';AvailableVersions=@('2','1')} } }
 }
 function Update-WinGetPackage {
     param($PSCatalogPackage,$Mode,$Scope,[switch]$AcceptPackageAgreements,[switch]$Confirm)
     $script:calls.Add('winget ' + $PSCatalogPackage.Id)
-    if ($script:fail.ContainsKey($PSCatalogPackage.Id)) { throw 'Installer failed: another installation is in progress (1618)' }
+    $how = if ($script:fail.ContainsKey($PSCatalogPackage.Id)) { $script:fail[$PSCatalogPackage.Id] } else { '' }
+    if ($how -eq 'throw') { throw 'Installer failed: another installation is in progress (1618)' }
+    if ($how -eq 'nothing') { return }
+    if ($how -eq 'other version') { $script:versions[$PSCatalogPackage.Id] = '3'; return [pscustomobject]@{Status='Ok';RebootRequired=$false} }
+    if ($how -eq 'half') { $script:versions[$PSCatalogPackage.Id] = '1.5'; $how = 'InstallError' }
+    if ($how -eq 'done, restart') { $script:versions[$PSCatalogPackage.Id] = '2'; return [pscustomobject]@{Status='Ok';RebootRequired=$true} }
+    if ($how -eq 'restart') { return [pscustomobject]@{Status='InstallError';RebootRequired=$true;InstallerErrorCode=3010} }
+    if ($how) { return [pscustomobject]@{Status=$how;RebootRequired=$false;InstallerErrorCode=1603} }
     $script:versions[$PSCatalogPackage.Id] = '2'
     return [pscustomobject]@{Status='Ok';RebootRequired=$false}
 }
@@ -76,13 +94,15 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('patchplan-busy-' + [guid]::NewGui
 $wu = Join-Path $root 'PatchplanHomeAgent - Windows Update'; $winget = Join-Path $root 'PatchplanHomeAgent - WinGet System'
 $null = New-Item -ItemType Directory -Path $wu,$winget
 $uri = [uri]'https://example.test'
-function Invoke-Worker([string]$Channel,[string[]]$Packages) {
+function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null) {
     $script:calls.Clear()
     $script:directory = if ($Channel -eq 'winget') { $winget } else { $wu }
     $script:settings = [pscustomobject]@{channel=$Channel;profile='managed';allowPatch=$true;allowPatchAll=$true;allowReboot=$true;acceptWinget=$true;acceptEulas=$true;token='t'}
-    $offer = @{id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$null;attempt=2
+    if (-not $script:keepSettings) { $script:current = $script:settings }
+    $offer = @{versions=$Versions;id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$null;attempt=2
         deadline=[DateTimeOffset]::UtcNow.AddSeconds(60).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress
-    return (Invoke-GoOperation 'execute' (ConvertFrom-Json -InputObject $offer))
+    $offer = ConvertFrom-Json -InputObject $offer
+    return (Invoke-GoOperation 'execute' $offer)
 }
 function Assert-Result([string]$What,$Result,[string]$State,[string]$Code,[bool]$Safe,[string]$Calls) {
     $isSafe = $Result.ContainsKey('retryDisposition') -and $Result.retryDisposition -ceq 'SAFE_PRE_MUTATION_BUSY'
@@ -108,12 +128,62 @@ try {
     $script:busy = @($false); $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
     Assert-Result 'WUA free' (Invoke-Worker 'windows-update' @()) 'installed' '' $false 'guard,isbusy,install KB5000001,install KB5000002'
     # W-05: the second update of a batch meets another installation. The batch is not repeated.
-    $script:busy = @($false,$true); $script:fail = @{KB5000002=1}
+    $script:busy = @($false,$true); $script:fail = @{KB5000002=4}
     $r = Invoke-Worker 'windows-update' @()
     Assert-Result 'partial batch' $r 'action' '' $false 'guard,isbusy,install KB5000001,install KB5000002'
     if ($r.installed -notmatch 'KB5000001') { throw 'The partial result was lost.' }
-    $script:fail = @{KB5000001=1;KB5000002=1}; $script:busy = @($false)
+    $script:fail = @{KB5000001=4;KB5000002=4}; $script:busy = @($false)
     Assert-Result 'HRESULT after the start' (Invoke-Worker 'windows-update' @()) 'failed' '' $false 'guard,isbusy,install KB5000001,install KB5000002'
+
+    # M04, W-05, F-03: an installation without a final answer ends the batch and is unknown, also after a success.
+    foreach ($how in 'throw','reboot','no restart answer',5,3,1,0) {
+        $script:fail = @{KB5000001=$how}
+        Assert-Result "Windows Update: $how" (Invoke-Worker 'windows-update' @()) 'unknown' 'OUTCOME_UNKNOWN' $false 'guard,isbusy,install KB5000001'
+    }
+    $script:fail = @{KB5000002='throw'}; $script:offers += New-Update 'KB5000003'
+    $r = Invoke-Worker 'windows-update' @()
+    Assert-Result 'unknown after a success' $r 'unknown' 'OUTCOME_UNKNOWN' $false 'guard,isbusy,install KB5000001,install KB5000002'
+    if ($r.installed -notmatch 'KB5000001' -or $r.installed -match 'KB5000002') { throw 'The partial result was lost.' }
+
+    # M03: what the host says right before the first change, after the search. Guard is not asked for an admission again.
+    $script:fail = @{}; $script:offers = @(New-Update 'KB5000001'); $script:versions = @{'App.One'='1'}
+    $past = [DateTimeOffset]::UtcNow.AddHours(-1)
+    foreach ($channel in 'windows-update','winget') {
+        $deny = { param([string]$What,[string]$Code,[string]$Calls='guard') Assert-Result "$channel $What" (Invoke-Worker $channel @()) 'action' $Code $false $Calls; Reset-Host }
+        $script:status = 'INTEGRITY_CHECK_FAILED'; & $deny 'Guard integrity' 'INTEGRITY_CHECK_FAILED'
+        $script:status.patch = $false; & $deny 'Guard right' 'PATCH_NOT_ALLOWED'
+        $script:status.bulk = $false; & $deny 'Guard right for everything' 'BULK_PATCH_NOT_ALLOWED'
+        $script:hours.endUTC = 0; & $deny 'Guard hours' 'OUTSIDE_MAINTENANCE_WINDOW'
+        $script:hours.startUTC = $null; & $deny 'Guard hours unreadable' 'GUARD_POLICY_INVALID'
+        $script:onStatus = { $offer.deadline = $past.ToUnixTimeMilliseconds() }; & $deny 'start window' 'START_WINDOW_EXPIRED'
+        $script:keepSettings = $true
+        $script:current = [pscustomobject]@{channel=$channel;profile='managed';allowPatch=$false;allowPatchAll=$true}; & $deny 'right of the agent' 'PATCH_NOT_ALLOWED'
+        $script:current = [pscustomobject]@{channel=$channel;profile='managed';allowPatch=$true;allowPatchAll=$false}; & $deny 'right for everything' 'BULK_PATCH_NOT_ALLOWED'
+        $script:current = $null; & $deny 'settings' 'LOCAL_POLICY_DENIED'
+        $script:keepSettings = $false
+        $script:busy = @($true); $script:hours.endUTC = 0; & $deny 'closed and busy: never retried' 'OUTSIDE_MAINTENANCE_WINDOW'; $script:busy = @($false)
+    }
+    # A long download ends after the window: nothing is installed. An installation that has started goes on.
+    $script:offers[0].IsDownloaded = $false; $script:download = { $script:hours.endUTC = 0 }
+    Assert-Result 'window closed during the download' (Invoke-Worker 'windows-update' @()) 'action' 'OUTSIDE_MAINTENANCE_WINDOW' $false 'guard,isbusy,download'
+    Reset-Host
+    $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002')); $script:offers[1].IsDownloaded = $false
+    Assert-Result 'window closed after the first installation' (Invoke-Worker 'windows-update' @()) 'installed' '' $false 'guard,isbusy,install KB5000001,download,install KB5000002'
+    Reset-Host; $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
+
+    # M01: only the versions that the job is for.
+    Assert-Result 'KB as ordered' (Invoke-Worker 'windows-update' @('KB5000001') @{KB5000001='Update'}) 'installed' '' $false 'guard,isbusy,install KB5000001'
+    Assert-Result 'KB with other content' (Invoke-Worker 'windows-update' @('KB5000001') @{KB5000001='Update (Version 1)'}) 'action' 'CANDIDATE_CHANGED' $false 'guard'
+    $script:offers += New-Update 'KB5000001'; $script:offers[2].Title = 'Another'
+    Assert-Result 'KB with one more update' (Invoke-Worker 'windows-update' @('KB5000001') @{KB5000001='Update'}) 'action' 'CANDIDATE_CHANGED' $false 'guard'
+    Assert-Result 'KB with both updates' (Invoke-Worker 'windows-update' @('KB5000001') @{KB5000001="Another`nUpdate"}) 'installed' '' $false 'guard,isbusy,install KB5000001,install KB5000001'
+    Assert-Result 'WinGet other version' (Invoke-Worker 'winget' @('App.One') @{'App.One'='9'}) 'action' 'CANDIDATE_CHANGED' $false 'guard'
+    Assert-Result 'WinGet as ordered' (Invoke-Worker 'winget' @('App.One') @{'App.One'='2'}) 'installed' '' $false 'guard,winget App.One'
+    $script:versions = @{'App.One'='1'}; $script:fail = @{'App.One'='other version'}
+    $r = Invoke-Worker 'winget' @('App.One') @{'App.One'='2'}
+    Assert-Result 'WinGet installed another one' $r 'action' '' $false 'guard,winget App.One'
+    if ($r.message -notmatch 'version 3 is installed') { throw $r.message }
+    $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
 
     # W-02: a Windows Installer transaction, with the real mutex.
     $script:fail = @{}; $script:versions = @{'App.One'='1';'App.Two'='1'}
@@ -124,11 +194,25 @@ try {
         Assert-Result 'MSI busy, Windows Update' (Invoke-Worker 'windows-update' @()) 'action' 'PACKAGE_MANAGER_BUSY' $true 'guard,isbusy'
     } finally { $mutex.Dispose() }
     # W-06, W-04: one of two programs changed; and an installer that fails with "in progress" after its start.
-    $script:fail = @{'App.Two'=1}
+    $script:fail = @{'App.Two'='InstallError'}
     $r = Invoke-Worker 'winget' @()
     Assert-Result 'partial WinGet' $r 'action' '' $false 'guard,winget App.One,winget App.Two'
     if ($r.installed -cne 'App.One 1 -> 2') { throw 'The partial result was lost.' }
-    Assert-Result 'WinGet text after the start' (Invoke-Worker 'winget' @('App.Two')) 'failed' '' $false 'guard,winget App.Two'
+    Assert-Result 'WinGet: the installer ended with an error and changed nothing' (Invoke-Worker 'winget' @('App.Two')) 'failed' '' $false 'guard,winget App.Two'
+    $script:fail = @{'App.Two'='DownloadError'}
+    Assert-Result 'WinGet: no installer started' (Invoke-Worker 'winget' @('App.Two')) 'failed' '' $false 'guard,winget App.Two'
+    $script:versions = @{'App.One'='1';'App.Two'='1'}; $script:fail = @{'App.One'='done, restart'}
+    $r = Invoke-Worker 'winget' @()
+    Assert-Result 'WinGet: a restart comes first' $r 'action' '' $false 'guard,winget App.One'
+    if ($r.installed -cne 'App.One 1 -> 2' -or $r.reboot -ne $true) { throw 'The result before the restart was lost.' }
+    # M04, W-06: everything else after the call is unknown, and the next program is not started.
+    foreach ($how in 'throw','nothing','half','restart','InternalError','SomethingNew') {
+        $script:versions = @{'App.One'='1';'App.Two'='1';'App.Zed'='1'}; $script:fail = @{'App.Two'=$how}
+        $r = Invoke-Worker 'winget' @()
+        Assert-Result "WinGet: $how" $r 'unknown' 'OUTCOME_UNKNOWN' $false 'guard,winget App.One,winget App.Two'
+        if ($r.installed -cne 'App.One 1 -> 2') { throw 'The partial result was lost.' }
+    }
+    $script:versions = @{'App.One'='1';'App.Two'='1'}
     $script:fail = @{}
     Assert-Result 'WinGet free' (Invoke-Worker 'winget' @('App.Two')) 'installed' '' $false 'guard,winget App.Two'
 
@@ -161,5 +245,5 @@ try {
     if ($script:sent.reservation -cne ('b'*32) -or $script:sent.retryDisposition -cne 'SAFE_PRE_MUTATION_BUSY' -or $script:sent.mutationStarted -isnot [bool] -or $script:sent.mutationStarted -or
         $script:sent.packageOutput -cne '' -or $script:sent.message -match 'busy') { throw ($script:sent | ConvertTo-Json) }
     if (($script:log -join "`n") -match 'b{32}') { throw 'The reservation was logged.' }
-    Write-Output 'PASS: Windows busy worker: confirmed, unreadable and free hosts, partial batches, both channel locks, one-channel hosts and the report.'
+    Write-Output 'PASS: Windows busy worker: confirmed, unreadable and free hosts, unknown outcomes, the last look, ordered versions, partial batches, both channel locks, one-channel hosts and the report.'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }

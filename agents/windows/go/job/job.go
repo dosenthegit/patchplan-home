@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,9 @@ type Offer struct {
 	Deadline    int64    `json:"deadline"`
 	// Set by a server that gives every attempt its own ID (jobAttemptsV1). Fixed for the life of the job.
 	Attempt int `json:"attempt,omitempty"`
+	// What this job is for, by package: a WinGet version, or the titles of the updates of a KB. Only compared
+	// with the offers of this host, by the worker.
+	Versions map[string]string `json:"versions,omitempty"`
 }
 
 type Result struct {
@@ -69,6 +73,7 @@ const (
 	Idle        Activity = iota
 	Busy                 // another installation is confirmed
 	RestartOpen          // a requested restart of the host may still happen
+	Unsettled            // the other channel has an outcome that nobody has verified, or a local hold
 	Unreadable           // cannot be determined: nothing is started, and nobody is told that the host is merely busy
 )
 
@@ -198,6 +203,11 @@ func (e Engine) validOffer(o Offer) bool {
 		len(o.Packages) > 50 || len(o.Excluded) > 2500 || o.Attempt < 0 || o.Attempt > 6 {
 		return false
 	}
+	for name, version := range o.Versions {
+		if !slices.Contains(o.Packages, name) || version == "" || len(version) > 65536 {
+			return false
+		}
+	}
 	if o.Action == "reboot" {
 		return e.Channel == "windows-update" && len(o.Packages) == 0 && len(o.Excluded) == 0
 	}
@@ -246,6 +256,8 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 		return e.finish(ctx, current, busy)
 	case RestartOpen:
 		return e.finish(ctx, current, Result{State: "action", Code: "RESTART_PENDING", Message: "A restart of the host is open (" + why + "). Nothing was started."})
+	case Unsettled:
+		return e.finish(ctx, current, Result{State: "action", Code: "HOST_HELD", Message: "The other Windows channel is not settled (" + why + "). Nothing was started. Check the host and release the hold there."})
 	default:
 		return e.finish(ctx, current, Result{State: "action", Code: "PACKAGE_STATE_UNREADABLE",
 			Message: "Could not determine whether another installation is running (" + why + "). Nothing was started."})
