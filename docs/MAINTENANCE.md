@@ -13,7 +13,7 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 
 | Message | Meaning and action |
 |---|---|
-| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
+| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later, or by an unpublished test build of 3.4.1. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
 | `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or [go back](#go-back-over-a-database-schema). |
 | `PPH_DATABASE_UNREADABLE` | Damaged file. Nothing was changed. Restore a snapshot. |
 | `PPH_DATABASE_NOT_CHECKED` | After an unclean stop the check needs room for a temporary copy in the data folder. Nothing was changed. Make room or correct the permissions, then start again. |
@@ -63,7 +63,9 @@ What is different afterwards:
 - `PACKAGE_STATE_UNREADABLE`: the agent could not read the process table, the lock table or a lock file. That is no busy host: look at the protected log of the agent.
 - A Debian or Ubuntu host on which *every* job ended with `PACKAGE_MANAGER_BUSY` needs agent 3.4.1: older agents take the waiting service of unattended-upgrades for a running update. There is no need to stop that service.
 - `CANDIDATE_CHANGED`: the host no longer offers the version that was ordered in *Patches*, or that the first attempt was for. Look at the current updates and order again. For updates that change every day, use a schedule that names the package, or *Install all*. Orders placed before the upgrade name packages only.
-- `CANDIDATE_UNCLEAR`: the package manager was busy and the inventory names no single version, so the job was not tried again.
+- `CANDIDATE_UNCLEAR`: it cannot be shown which version the job would install, for example because the inventory names two or gives no revision. Request a new inventory and order again. It also ends a job whose package manager was busy when a retry could install something else.
+- `VERSION_NOT_CONFIRMED`: the package manager ended without an error, but the host does not have the ordered version. Compare *View host results* with the installed packages.
+- A WinGet job is *Outcome unknown* when the program does not show exactly the expected version afterwards, also when WinGet said *Ok*. Look at the program on the host, then release the hold. Programs that register another version number than their catalog entry can do this every time: exclude them and update them by hand.
 - `HOST_HELD`, or a job that waits with *An agent of this host reports a local hold*: the other Windows channel has an outcome that nobody has verified. Check the host, then release the hold of that channel there. A Windows installation that ends without a final answer now holds the host.
 - On a Docker host a package manager inside a container is visible to the agent and counts as busy.
 
@@ -210,7 +212,7 @@ If the tool itself is damaged, run setup from a verified package with `--resume`
 
 | Code | Cause | What to do on the host |
 |---|---|---|
-| `OUTCOME_UNKNOWN` | An operation may have run but left no verifiable result | Check the packages (`dpkg --audit`, `dnf check`, `zypper verify`, `apk fix --simulate`, Windows Update history). Repair if needed, then release. |
+| `OUTCOME_UNKNOWN` | An operation may have run but left no verifiable result. A restart does not end this hold | Check the packages (`dpkg --audit`, `dnf check`, `zypper verify`, `apk fix --simulate`, Windows Update history). Repair if needed, then release. |
 | `RESTART_NOT_OBSERVED` | A requested restart did not come within ten minutes and may still come | Restart the host; the hold then ends by itself. Or release it: the tool first cancels a restart that is still waiting. |
 | `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` | Damaged state file | Keep the quarantined file, check as above, then release. |
 | `UPGRADE_INCOMPLETE` | Interrupted upgrade | Repair as above. |

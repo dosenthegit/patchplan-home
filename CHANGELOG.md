@@ -11,12 +11,12 @@ Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchan
 - Every attempt has an ID of its own, so Guard admits it anew with everything that it checks. Guard, its replay protection and its limits are unchanged.
 - A retry installs the versions of its first attempt or nothing. It needs an inventory from after the busy answer. When the versions are already installed the job ends as *No changes needed*; when other ones are offered it ends as *Action required*. Exceptions of earlier attempts stay in force.
 - Hosts with the *restricted* profile get no automatic retry: their local signature is bound to one job ID.
-
-- A package that DNF is asked for by name is not retried: DNF refreshes its metadata inside the installation, so nobody can say beforehand which version it takes. Nor is a job for a package for which the inventory names no single version (`CANDIDATE_UNCLEAR`).
+- A job that names packages is not retried where the version cannot be fixed: with DNF, which refreshes its metadata inside the installation, and with WinGet until real Windows has confirmed it. Nor is a job for a package that the inventory does not identify with certainty (`CANDIDATE_UNCLEAR`).
 
 ### An order is for the version that was chosen
 
-- An order from *Patches* is for the version that the host offered when it was placed. If the host offers another one when the job starts, now or on a later day, nothing is installed and the job ends as *Action required* (`CANDIDATE_CHANGED`). Until 3.4.0 it took the newest. The server compares at the offer and at the claim, agent 3.4.1 again with its own fresh scan right before the installation. For Windows Update, which names no version, the titles of the updates of the KB count.
+- An order from *Patches* is for the version that the host offered when it was placed. If the host offers another one when the job starts, now or on a later day, nothing is installed and the job ends as *Action required* (`CANDIDATE_CHANGED`). Until 3.4.0 it took the newest. The server compares at the offer and at the claim, agent 3.4.1 again with its own fresh scan right before the installation. For Windows Update UpdateID and revision of every update under the KB count, never KB or title; for WinGet the version and the catalog source.
+- After the installation the installed version is compared as well. Another one is never reported as the ordered one (`VERSION_NOT_CONFIRMED`; on Windows *unknown*).
 - A schedule that names packages still takes the version offered at its first attempt, and *Install all* everything that is offered when it starts.
 
 ### One queue per host
@@ -37,7 +37,9 @@ Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchan
 - **A Debian or Ubuntu host with the package unattended-upgrades was busy forever**, so every job ended with `PACKAGE_MANAGER_BUSY`. The service of that package waits for a shutdown all the time, and the agent took it for a running update. Fixed in agent 3.4.1; a server upgrade alone does not help.
 - A package manager that cannot be examined is reported as such (`PACKAGE_STATE_UNREADABLE`) instead of as busy. An ended process that nobody collected no longer counts as activity.
 - Right before the first change both agents ask again for the start window of the job, their own settings, Guard's rights and integrity check and Guard's hours. The preparation can take many minutes; a job whose window has closed by then installs nothing. An installation that has started is never stopped.
-- Windows: an installation without a final answer (an error of the call, an aborted or partial result, a failure with an open restart) is *unknown*. The rest of the job is not started and the host holds itself until a local administrator has checked it. It used to end as *Failed* or *Action required*, and the next update was started.
+- Windows: an installation without a final answer (an error of the call, an aborted or partial result, a failure with an open restart, WinGet *Ok* without the expected version) is *unknown*. The rest of the job is not started and the host holds itself until a local administrator has checked it. It used to end as *Failed* or *Action required*, and the next update was started.
+- A new boot no longer settles an unknown Windows installation by its KB. The exact update has to be installed.
+- **openSUSE hosts never showed an update:** the agent looked for the list in the wrong place of Zypper's answer and reported a complete inventory without updates. An answer without the list now makes the inventory incomplete.
 - On Linux local policy, integrity and activity are checked before Guard uses up the job ID.
 
 ### Going back

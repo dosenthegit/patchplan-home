@@ -42,7 +42,7 @@ Guard checks the following in order:
 
 ## Commands per package manager
 
-Agents only execute the listed commands. Linux checks each command against an allowlist (`authorizedCommand` in `agents/go/main.go`) before startup; Runner.ps1 does the same for WinGet (`Invoke-WinGet`). Commands run without a shell and with `LC_ALL=C`. Package operations run in a separate transient systemd unit (`systemd-run`); Linux sets `DEBIAN_FRONTEND=noninteractive`. Once a transaction starts it is not interrupted by a time limit.
+Agents only execute the listed commands. Linux checks each command against an allowlist (`authorizedCommand` in `agents/go/main.go`) before startup; Runner.ps1 checks the package names of Windows Update and WinGet (`Test-PackageName`). Commands run without a shell and with `LC_ALL=C`. Package operations run in a separate transient systemd unit (`systemd-run`); Linux sets `DEBIAN_FRONTEND=noninteractive`. Once a transaction starts it is not interrupted by a time limit.
 
 ### Linux
 
@@ -65,7 +65,7 @@ Properties applying to all managers:
 | Channel | Mechanism | Arguments |
 |---|---|---|
 | Windows Update | Windows Update Agent (COM: `Microsoft.Update.Session`) in SYSTEM context, no command-line arguments | Search for uninstalled software updates. KB exclusions compared uppercase. Reboot only via separate `reboot` job with `allowReboot`. |
-| WinGet | `winget.exe` as SYSTEM. An administrator must accept the agreements locally (`acceptWinget`). | `upgrade --silent --disable-interactivity --id <id> --exact` per package. Without exclusions `--all`; with exclusions one command per installed ID that is not excluded. Inventory uses `export --output <file> --include-versions --disable-interactivity`. |
+| WinGet | The module Microsoft.WinGet.Client, installed for the machine, as SYSTEM. An administrator must accept the agreements locally (`acceptWinget`). | `Update-WinGetPackage -PSCatalogPackage <object of this host> -Mode Silent -Scope System -AcceptPackageAgreements`, for an order of one version also `-Version`, one program at a time. The inventory uses `Get-WinGetPackage` and `Get-WinGetSource`. |
 
 An installation holds `executor.lock` of both channels from before the last checks until the worker process ends, so Windows Update, WinGet and a restart exclude each other on the host. Right before the first license, download or installation the worker asks the Windows Update Agent (`IsBusy`) and looks for the documented Windows Installer mutex. EXE and MSIX installers have no such signal; if one of them is in the way the installation fails and is not repeated.
 
@@ -89,16 +89,22 @@ An order for a version and every retry of named packages are bound to that versi
 
 | | Between the comparison and the installation |
 |---|---|
-| APT, Zypper, APK | The same indexes are used, without another refresh. A package manager that somebody else starts in between makes the job busy. |
-| DNF | `--refresh` belongs to the command, so another version can arrive in these seconds. Named packages are therefore never retried automatically. |
-| WinGet | The package object that was compared is installed. Afterwards the installed version is compared as well; another one is reported. |
-| Windows Update | The update objects whose titles were compared are installed. |
+| APT, Zypper, APK | The indexes of the comparison are used, without another refresh by the agent. |
+| DNF | `--refresh` belongs to the command, so another version can arrive in these seconds. A job that names packages is therefore never retried automatically. |
+| WinGet | ID, catalog source and version. The object that was compared is given to the module together with `-Version`. A module without that parameter refuses the job. A job that names programs is not retried automatically until real Windows has shown that exactly this version is installed. |
+| Windows Update | UpdateID and revision of every update under the KB. The compared objects are installed, and each is compared again right before its installation. KB and title prove nothing: both stay the same when other content is published. |
+
+After the installation the installed version is compared with the order. On Linux another version ends the job as *Action required* (`VERSION_NOT_CONFIRMED`); this also covers an index that something else changed in those seconds. On Windows it is *unknown*. What cannot be identified (no revision, no source, two entries, an incomplete inventory) is never treated as the same or as installed: `CANDIDATE_UNCLEAR`.
+
+An agent older than 3.4.1 does not compare. The server does, at the offer and at the claim. Its Windows Update inventory has no revisions, so an order for such a host names the KB only, as before, and is never retried.
 
 The values come from the server and are only compared. They are never part of a command, and Guard does not see them.
 
 ### What counts as unknown on Windows
 
-Only two answers of Windows Update are final: succeeded, and failed without an open restart. For WinGet: succeeded; an answer from before any installer was started; and an installer that ended with an error code while the version is unchanged, no restart is open and no installer runs. Everything else after the call is unknown: the rest of the job is not started, and the host is held for both channels.
+Only two answers of Windows Update are final: succeeded, and failed without an open restart. For WinGet: succeeded with exactly the expected version in one installed entry of the same source; an answer from before any installer was started; and an installer that ended with an error code while the version is unchanged, no restart is open and no installer runs. Everything else after the call is unknown, also *Ok* without the expected version: the rest of the job is not started, and the host is held for both channels.
+
+A restart settles nothing by itself. The server closes an unknown job after a new boot only when a complete inventory shows exactly the ordered updates or versions as installed and nothing else is offered. The local hold stays until an administrator of the host releases it. No job is run again.
 
 What remains: an agent with a compromised host can lie about its own host, as before. A package manager inside a container of the host is seen as activity of the host. An operation that starts between the last look and the start of the package manager makes the package manager itself fail or wait; that result is judged as every other one and never retried.
 

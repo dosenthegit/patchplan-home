@@ -51,7 +51,15 @@ An agent that can prove that a refused job started nothing sends `jobAttemptsV1:
 
 Only this result is tried again: `state: "action"`, `code: "PACKAGE_MANAGER_BUSY"`, `retryDisposition: "SAFE_PRE_MUTATION_BUSY"`, `mutationStarted: false`, no `installed`, no `packageOutput`, no `reboot`, for a claimed attempt of a package job. The server alone decides about the next attempt: 60, 120, 240, 300 and 300 seconds plus up to ten percent, at most 330, at most six claimed attempts, thirty minutes after the first busy result, never past the start window, never after a cancellation. With `mutationStarted` other than `false` the result is unknown.
 
-**Versions.** An offer to such an agent can have `versions`, an object with one entry for every package of the job. It is there when the version was chosen in the order, and at every later attempt of a job that names packages. The agent compares it with its own fresh scan and ends the job with `CANDIDATE_CHANGED` before anything is started when the host offers something else. The values are never used in a command. For Windows Update the value is the titles of the updates of that KB, sorted and separated by line feeds.
+**Versions.** An agent that sends `jobVersionsV1: true` can get `versions` in an offer, with or without attempts: an object with one text for every package of the job. It is there when the version was chosen in the order, and at every later attempt of a job that names packages. The agent compares it with its own fresh scan and ends the job with `CANDIDATE_CHANGED` or `CANDIDATE_UNCLEAR` before anything is started when the host offers something else or cannot say. The values are never used in a command.
+
+| Channel | Value |
+|---|---|
+| `linux` | The version |
+| `winget` | Version, line feed, name of the catalog source |
+| `windows-update` | `<UpdateID>.<revision>` of every offered update with that KB, sorted, separated by line feeds |
+
+The Windows Update inventory has `updateIdentities: true` and `identity` for every offered and installed update; it is left empty when Windows Update does not give one.
 
 Before every offer and again at every claim the server checks the inventory of hosts, removal, a hold of any agent of the host, reported rights, maintenance window, the ordered versions, exceptions, pilot, limits and a complete inventory from after the busy result.
 
