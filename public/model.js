@@ -192,8 +192,8 @@ const waitTexts = {
   queue:['Queued','Jobs of a host run one at a time, the oldest first.'],
   pause:['Queued','The local Guard admits one job per minute and channel.'],
   parallel:['Queued','The concurrency limit of this run is reached.'],
-  delay:['Queued','The previous host of this run has to start first, then the delay between hosts passes.'],
-  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet.'],
+  delay:['Queued','The delay between hosts runs from when the previous host started its job, or when the job ended there without a start.'],
+  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet. That takes a complete inventory after their jobs that shows what was ordered as installed.'],
   window:['Waiting for maintenance window','No maintenance window is open for this host.'],
   inventory:['Waiting for inventory','A complete and current inventory of the host is needed first.'],
   permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Action required at the next contact.']
@@ -202,10 +202,16 @@ export const waitReasons = Object.keys(waitTexts);
 /** {label, text} for a waiting result, or null. "time" formats an instant. Texts are plain; the page escapes them. */
 export function jobWait(row, time) {
   if (row.state !== 'waiting' || !row.wait) return null;
-  const {reason, position, behind, until} = row.wait;
+  const {reason, position, behind, until, detail} = row.wait;
   const [label,text] = Object.hasOwn(waitTexts,reason) ? waitTexts[reason] : ['Waiting','The reason is not known to this page.'];
-  return {label, text:[text, behind ? 'Next on this host: '+behind+'.' : '', position ? 'Position '+position+' on this host.' : '',
+  return {label, text:[text, detail, behind ? 'Next on this host: '+behind+'.' : '', position ? 'Position '+position+' on this host.' : '',
     until ? 'Not before '+time(until)+'.' : ''].filter(Boolean).join(' ')};
+}
+/** Why a result shows no output of the package manager. */
+export function noOutput(report) {
+  return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
+    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
+      'The package manager was not started for this job, so there is no output.' : 'No package manager output was reported for this run.';
 }
 const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};
 /** One line about the attempts of a result, and one for each of them. */

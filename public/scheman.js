@@ -1,7 +1,7 @@
 import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { isDemoMode, jobAttempts, jobStates as states, jobWait } from './model.js?v=3.4.1';
+import { isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput } from './model.js?v=3.4.1';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -11,7 +11,7 @@ const planStates = {
   paused:['Pilot rollout paused','amber'], pilot:['Awaiting pilot verification','amber'], active:['Active','green'], waiting:['Waiting','amber'], running:['Running','blue'],
   issues:['Completed with issues','amber'], finished:['Completed','neutral'], cancelled:['Cancelled','neutral']
 };
-const runStates = {...planStates, retrying:['Waiting for package manager','amber']};
+const runStates = {...planStates, skipped:['Skipped · no eligible hosts','amber'], retrying:['Waiting for package manager','amber']};
 const channel = h => h.os === 'Linux' ? ['linux'] : ['windows-update','winget'];
 const dialog = $('#schedule-dialog');
 let hostsById, registeredChannels, info, submit, focused, currentRun = '', resultPage = 0, messageTimer;
@@ -159,7 +159,7 @@ function render() {
       '</td><td><div class="actions">'+controls+'</div></td></tr>';
   }).join('');
   const runs = selection.runs.map(r=>{
-    const state = r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.retrying?'retrying':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
+    const state = r.total===0?'skipped':r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.retrying?'retrying':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
     return '<tr><td><b>'+e(r.name)+'</b><small>'+e(actions[r.action])+(r.pilotCount?' · Pilot verification required':'')+(r.hostDelayMinutes?' · '+r.hostDelayMinutes+' min between host starts':'')+'</small></td><td>'+time(r.due)+'</td><td>'+time(r.deadline)+
     '</td><td>'+r.done+' / '+r.total+'</td><td>'+r.waiting+'</td><td>'+r.running+'</td><td>'+r.issues+
     '</td><td>'+tag(...runStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';
@@ -200,7 +200,7 @@ async function results(run, requestedPage, background = false) {
       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
         '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
-          '<p>No package manager output was reported for this run.</p>'):'')+'</details>' : wait || attempts ? '' : '—')+waiting+verification;
+          '<p>'+e(noOutput(r.report))+'</p>'):'')+'</details>' : wait || attempts ? '' : '—')+waiting+verification;
     return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(wait?.label ?? label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
       '</td><td>'+time(r.started)+'</td><td>'+time(r.finished)+'</td><td class="schedule-results">'+detail+
       (r.blocking_id?'<div class="schedule-action"><small>Blocked by '+e(r.blocking_name)+' · '+e(states[r.blocking_state][0])+'</small>'+

@@ -10,7 +10,7 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { openDatabase, prepareDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
-import { jobAttempts, jobWait, waitReasons } from '../public/model.js';
+import { jobAttempts, jobWait, noOutput, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
 const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -186,7 +186,7 @@ test('Q-07: delay between hosts and pilots count hosts, not attempts', t => {
   assert.equal(rest.poll(), null); assert.equal(g.view(rollout, 'two').wait.reason, 'pilot');
   g.toNext(rollout); const again = pilot.take(); g.advance(sec); pilot.report(again, DONE);
   assert.equal(rest.poll(), null, 'released only after a clean inventory of the pilot');
-  g.advance(sec); pilot.updates = []; pilot.poll();
+  g.advance(sec); pilot.updates = []; pilot.installed = listed('openssl', '2'); pilot.poll();
   assert.ok(rest.take());
 });
 
@@ -233,7 +233,8 @@ test('R-01 R-02: a safe busy result waits; the next attempt has a new ID and the
   f.advance(1);
   const second_ = a.take();
   assert.notEqual(second_.id, first.id); assert.notEqual(second_.reservation, first.reservation); assert.equal(second_.attempt, 2);
-  assert.deepEqual([second_.action, second_.packages, second_.deadline], [first.action, first.packages, deadline]);
+  assert.deepEqual([second_.action, second_.packages, second_.deadline], [first.action, first.packages, busyAt + busyPolicy.budget], 'K08: nothing starts after the half hour of the retries');
+  assert.equal(f.db.prepare('SELECT deadline FROM schedule_run').get().deadline, deadline);
   a.report(second_, DONE);
   row = f.row(plan);
   assert.deepEqual([row.state, row.attempt_count], ['installed', 2]);
@@ -276,7 +277,7 @@ test('R-04 R-05: neither the start window nor thirty minutes are exceeded, and t
   const first = g.now;
   g.advance(29 * minute); b.raw(); assert.equal(g.row(long).state, 'waiting', 'an agent that was away');
   g.now = first + busyPolicy.budget; assert.equal(b.poll(), null);
-  assert.deepEqual([g.row(long).state, JSON.parse(g.row(long).report).limit], ['action', 'time']);
+  assert.deepEqual([g.row(long).state, JSON.parse(g.row(long).report).code], ['action', 'RETRY_NOT_POSSIBLE']);
   // An offer from just before the end cannot be claimed after it.
   const h = setup(t), c = h.agent('one'); c.poll(); const last = h.order('linux', ['one'], { window: 720 }); h.due(); c.busy();
   h.advance(30 * minute - sec); const job = c.poll(); assert.ok(job); h.advance(sec);
@@ -968,3 +969,311 @@ test('K03-T3: the page says which hosts take an exact offer, and Alpine takes no
   assert.doesNotMatch(text, /install the version offered when the job runs/); assert.match(text, /orders exactly the offers shown here/); assert.match(text, /candidate:host\.candidateId/);
   assert.match(text, /An older agent cannot check this itself/); assert.match(text, /They do not change during the run/); assert.match(text, /All updates: whatever the host offers when it starts/);
 });
+
+// --- K04–K10: rollouts, limits and what the history says ----------------------------------------------------
+const gate = (f, plan) => f.db.prepare('SELECT state FROM pilot_gate WHERE run_id=?').get(f.run(plan))?.state;
+// The next complete contact of an agent, with a new inventory.
+const scanned = (f, a, updates, installed, more = {}) => { a.updates = updates; a.installed = installed; Object.assign(a, more); f.advance(sec); f.api('/inventory/rescan', { host: a.host, channel: a.channel }); a.poll(); };
+const rollout = (t, { channel = 'linux', updates = [offer('openssl')], packages = 'openssl', result = DONE, pilots = ['one'], hosts = ['one', 'two'], ...more } = {}) => {
+  const f = setup(t, { hosts, os: channel === 'linux' ? 'Linux' : 'Windows' }), all = hosts.map(h => f.agent(h, channel));
+  for (const a of all) { a.updates = updates; a.poll(); } more.before?.(f, all);
+  const plan = f.order(channel, hosts, { packages, pilots }); f.due();
+  const jobs = pilots.map((p, i) => { const job = all[i].take(); assert.ok(job); f.advance(sec); all[i].report(job, result); return job; });
+  return { f, plan, all, one: all[0], rest: all.at(-1), jobs };
+};
+const held = (r, why) => { assert.equal(r.rest.poll(), null, 'no other host gets the job'); assert.equal(gate(r.f, r.plan), 'pending');
+  if (why) assert.match(r.f.view(r.plan, r.rest.host).wait.detail, why); };
+const closed = r => { r.f.advance(60 * minute); r.f.get(''); assert.equal(gate(r.f, r.plan), 'paused'); assert.equal(r.f.row(r.plan, r.rest.host).state, 'action');
+  assert.match(JSON.parse(r.f.row(r.plan, r.rest.host).report).message, /^Rollout paused\. Pilot host one was not verified before the start window closed: .+\. Review pilot results/); };
+const freed = r => { assert.equal(gate(r.f, r.plan), 'released'); assert.ok(r.rest.take()); assert.equal(r.f.events('pilot verified').length, 1); };
+
+test('K04: a pilot is verified by what is installed, never by an offer that has gone (S03)', t => {
+  for (const [what, installed, why] of [['the old version', listed('openssl', '1'), /does not show openssl 2 as installed/], ['nothing', [], /does not show/], ['a later version', listed('openssl', '3'), /does not show/],
+    ['another package', listed('openssl-libs', '2'), /does not show/], ['one of two architectures', [...listed('openssl:amd64', '2'), ...listed('openssl:i386', '1')], /does not show/]]) {
+    const r = rollout(t); scanned(r.f, r.one, [], installed); held(r, why); closed(r); assert.equal(r.rest.poll(), null, what);
+  }
+  for (const installed of [listed('openssl', '2'), [...listed('openssl:amd64', '2'), ...listed('openssl:i386', '2')], listed('openssl.x86_64', '2')]) { const r = rollout(t); held(r); scanned(r.f, r.one, [], installed); freed(r); }
+  // Still offered, although the version is there; and a job that says that there was nothing to do.
+  { const r = rollout(t); scanned(r.f, r.one, [offer('openssl', '3', '2')], listed('openssl', '2')); held(r, /still offers openssl/); }
+  for (const [version, ok] of [['2', true], ['1', false]]) { const r = rollout(t, { result: { state: 'noop', message: 'No package versions changed.' } }); scanned(r.f, r.one, [], listed('openssl', version)); if (ok) freed(r); else held(r); }
+});
+
+test('K04: a Windows pilot needs every UpdateID and revision, under whatever label (S03-WU, S03-WG)', t => {
+  const both = (rev, more = {}) => ({ ...offer('KB5000001', rev), id: 'KB5000001, KB5000002', name: 'Combined', ...more }), row = (id, identity) => ({ id, name: id, installed: id, identity });
+  const wu = updates => rollout(t, { channel: 'windows-update', packages: 'KB5000001', updates });
+  { const r = wu([both('5')]); scanned(r.f, r.one, [both('5')], []); held(r, /still offers KB5000001, KB5000002/); closed(r); }
+  { const r = wu([both('5')]); scanned(r.f, r.one, [], [row('KB5000001', guid('KB5000001') + '.4')]); held(r, /does not show/); }
+  { const r = wu([both('5')]); scanned(r.f, r.one, [], []); held(r, /does not show/); }
+  { const r = wu([both('5')]); scanned(r.f, r.one, [], [row('KB5000001, KB5000002', guid('KB5000001') + '.5')]); freed(r); }
+  const second_ = offer('KB5000001', '1'); second_.identity = guid('KB99') + '.1'; const two = [offer('KB5000001', '5'), second_];
+  { const r = wu(two); scanned(r.f, r.one, [], [row('KB5000001', two[0].identity)]); held(r, /does not show/); scanned(r.f, r.one, [], two.map(u => row('KB5000001', u.identity))); freed(r); }
+  const app = installed => { const r = rollout(t, { channel: 'winget', packages: 'App.One', updates: [offer('App.One')] }); scanned(r.f, r.one, [], installed); return r; };
+  for (const bad of [listed('App.One', '1'), listed('App.One', '2', { latestSource: 'private' }), listed('App.One', '2', { latestSource: '' }), [...listed('App.One', '2'), ...listed('App.One', '2')]]) held(app(bad), /does not show/);
+  freed(app(listed('App.One', '2')));
+});
+
+test('K04: only a complete inventory from after the job counts, and nothing may be open on the pilot', t => {
+  const good = listed('openssl', '2');
+  { const r = rollout(t); r.one.failScan = true; scanned(r.f, r.one, [], good); held(r, /no complete inventory from after/); r.one.failScan = false; r.f.advance(minute); scanned(r.f, r.one, [], good); freed(r); }
+  for (const part of ["'$.truncated',json('true')", "'$.installedPackages.total',9", "'$.installedPackages.state','partial'"]) {
+    const r = rollout(t); r.f.db.exec("CREATE TRIGGER part AFTER UPDATE OF payload ON runner_inventory WHEN new.host='one' AND json_array_length(new.payload,'$.updates')=0 BEGIN UPDATE runner_inventory SET payload=json_set(new.payload," + part + ") WHERE host='one'; END"); scanned(r.f, r.one, [], good); held(r); }
+  { const r = rollout(t); r.one.hold = { code: 'OUTCOME_UNKNOWN', since: 1 }; scanned(r.f, r.one, [], good); held(r, /local hold/); r.one.hold = null; r.one.raw(); r.f.get(''); freed(r); }
+  // A restart that the job needs has to come after it.
+  { const r = rollout(t, { result: { ...DONE, reboot: true } }); scanned(r.f, r.one, [], good); held(r, /has not restarted/);
+    r.f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.system.boot',?) WHERE host='one'").run(r.f.row(r.plan).finished - 1); r.f.get(''); held(r);
+    r.f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.system.boot',?) WHERE host='one'").run(r.f.row(r.plan).finished + 1); r.f.get(''); freed(r); }
+  // In the same instant is not after it.
+  { const r = rollout(t); scanned(r.f, r.one, [], good); r.f.db.prepare("UPDATE pilot_gate SET state='pending'").run(); r.f.db.prepare("UPDATE runner_inventory SET received=? WHERE host='one'").run(r.f.row(r.plan).finished); r.f.get(''); held(r, /no complete inventory/); }
+  // What nobody wrote down cannot be verified: no silent exception for an older agent or an older database.
+  { const r = rollout(t); r.f.db.exec("UPDATE ops_expected SET payload='{}'"); scanned(r.f, r.one, [], good); held(r, /not known exactly/); }
+  { const r = rollout(t); r.f.db.exec('DELETE FROM ops_expected'); scanned(r.f, r.one, [], good); held(r, /not known exactly/); closed(r); }
+});
+
+test('K04: the intention of a pilot outlives other jobs and a restart, and goes when the gate has closed', t => {
+  const r = rollout(t, { updates: [offer('openssl'), offer('curl')] }), kept = () => r.f.schedule.ops.expected('one', r.f.run(r.plan));
+  scanned(r.f, r.one, [offer('curl')], listed('openssl', '1')); r.f.advance(66 * sec);
+  const other = r.f.order('linux', ['one'], { packages: 'curl' }); r.f.due(); const job = r.one.take(); assert.deepEqual(job.versions, { curl: '2' }); r.f.restart();
+  assert.deepEqual(kept(), { openssl: '2' }); r.f.advance(sec); r.one.report(job, DONE); held(r, /no complete inventory/);
+  scanned(r.f, r.one, [], [...listed('openssl', '2'), ...listed('curl', '2')]); freed(r); assert.equal(r.f.row(other).state, 'installed');
+  r.f.advance(66 * sec); scanned(r.f, r.one, [offer('vim')], []); r.f.order('linux', ['one'], { packages: 'vim' }); r.f.due(); assert.ok(r.one.take()); assert.equal(kept(), null);
+  // Several pilots: the last one decides, and once.
+  const m = rollout(t, { hosts: ['one', 'two', 'three'], pilots: ['one', 'two'] }); scanned(m.f, m.all[0], [], listed('openssl', '2')); held(m, /Pilot host two/);
+  scanned(m.f, m.all[1], [], listed('openssl', '2')); assert.equal(gate(m.f, m.plan), 'released'); m.f.get(''); m.f.restart(); m.f.get(''); assert.equal(m.f.events('pilot verified').length, 2); assert.ok(m.rest.take());
+  // A failed one stops the rest at once, whatever the others prove.
+  const b = setup(t, { hosts: ['one', 'two', 'three'] }), agents = b.hosts.map(h => b.agent(h.id)); agents.forEach(a => a.poll()); const plan = b.order('linux', ['one', 'two', 'three'], { pilots: ['one', 'two'] }); b.due();
+  const jobs = [agents[0].take(), agents[1].take()]; b.advance(sec); agents[0].report(jobs[0], DONE); agents[1].report(jobs[1], { state: 'failed', message: 'x' }); scanned(b, agents[0], [], listed('openssl', '2'));
+  assert.equal(gate(b, plan), 'paused'); assert.equal(agents[2].poll(), null); assert.match(JSON.parse(b.row(plan, 'three').report).message, /pilot host two failed/);
+});
+
+test('K07: a pilot for everything leaves only what was excepted when it started (S04)', t => {
+  const except = (f, pkg, channel = 'linux', expires = f.now + 5 * minute) => f.api('/exceptions', { channel, package: pkg, group: 'QA', reason: 'x', expires });
+  const bulk = (more = {}) => rollout(t, { packages: '', updates: [offer('openssl'), offer('curl')], before: f => except(f, 'openssl'), ...more });
+  const curl = listed('curl', '2');
+  { const r = bulk(); assert.deepEqual(r.jobs[0].excluded, ['openssl']); assert.deepEqual(r.f.schedule.ops.expected('one', r.f.run(r.plan)), [['curl', '2']]);
+    r.f.advance(6 * minute); scanned(r.f, r.one, [offer('openssl')], curl); freed(r); } // the exception has ended since; it was in force for this job
+  { const r = bulk(); scanned(r.f, r.one, [offer('openssl'), offer('curl')], curl); held(r, /still offers curl/); } // held by the package manager, or not installed
+  { const r = bulk(); scanned(r.f, r.one, [offer('openssl'), offer('new')], curl); held(r, /still offers new/); }
+  { const r = bulk(); except(r.f, 'new'); scanned(r.f, r.one, [offer('openssl'), offer('new')], curl); held(r, /still offers new/); } // a later exception widens nothing
+  { const r = bulk(); scanned(r.f, r.one, [offer('openssl')], listed('curl', '1')); held(r, /does not show curl 2/); closed(r); } // withdrawn, or only in part
+  { const r = bulk({ result: { state: 'noop', message: 'x' } }); scanned(r.f, r.one, [offer('openssl')], []); held(r); scanned(r.f, r.one, [offer('openssl')], curl); freed(r); }
+  // The job met a later version than the inventory before it: the agent and the inventory have to say the same.
+  for (const [said, ok] of [['curl 1 → 3', true], ['curl 1 → 4', false], ['', false]]) { const r = bulk({ result: { ...DONE, installed: said } }); scanned(r.f, r.one, [offer('openssl')], listed('curl', '3')); if (ok) freed(r); else held(r); }
+  // Nothing was due, and offers that nobody can identify.
+  { const r = rollout(t, { packages: '', updates: [], result: { state: 'noop', message: 'x' } }); scanned(r.f, r.one, [], []); freed(r); }
+  { const r = rollout(t, { packages: '', updates: [offer('curl', '')] }); scanned(r.f, r.one, [], curl); held(r, /not known exactly/); }
+  // Windows: one excepted KB of an update keeps the whole update out, as on the host. An agent without attempts too.
+  const multi = { ...offer('KB5000001', '5'), id: 'KB5000001, KB5000002' }, other = offer('KB5000003', '1'), row = u => ({ id: u.id, name: u.id, installed: u.id, identity: u.identity });
+  for (const restricted of [false, true]) { const r = rollout(t, { channel: 'windows-update', packages: '', updates: [multi, other], before: (f, all) => { except(f, 'KB5000002', 'windows-update'); all[0].restricted = restricted; } });
+    scanned(r.f, r.one, [multi], [row(other)]); freed(r); }
+  // Each attempt of a pilot takes what is offered then, but nothing that was excepted before.
+  { const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two'); a.updates = [offer('openssl'), offer('curl')]; a.poll(); b.poll(); except(f, 'openssl', 'linux', f.now + 100 * sec);
+    const plan = f.order('linux', ['one', 'two'], { packages: '', pilots: ['one'] }); f.due(); a.busy(); f.toNext(plan); f.advance(2 * minute); a.updates = [offer('openssl'), offer('curl', '3')];
+    const job = a.take(); assert.deepEqual(job.excluded, ['openssl']); assert.deepEqual(f.schedule.ops.expected('one', f.run(plan)), [['curl', '3']]); f.advance(sec); a.report(job, DONE); scanned(f, a, [offer('openssl')], listed('curl', '3')); assert.ok(b.take()); }
+});
+
+test('K05: a host never has more than a hundred waiting jobs, whatever makes them (S01)', t => {
+  const waiting = (f, host = 'one') => f.db.prepare("SELECT count(*) AS n FROM schedule_result WHERE state='waiting' AND host=?").get(host).n;
+  for (const [n, extra] of [[99, 0], [100, 0], [101, 1], [103, 3]]) {
+    const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two'); a.poll(); b.poll();
+    const plans = Array.from({ length: n }, (_, i) => f.order('linux', i === n - 1 ? ['one', 'two'] : ['one'], { packages: 'p' + i })); f.due();
+    assert.equal(waiting(f), Math.min(n, 100)); assert.equal(waiting(f, 'two'), 1, 'another host goes on');
+    assert.deepEqual(plans.map(p => f.row(p).state), [...Array(n - extra).fill('waiting'), ...Array(extra).fill('action')], 'the oldest stay');
+    if (extra) { const row = f.row(plans.at(-1)); assert.equal(JSON.parse(row.report).code, 'QUEUE_LIMIT'); assert.equal(row.attempt_count, 0); assert.equal(f.events('queue full').length, extra); assert.match(f.view(plans.at(-1)).report.message, /already had 100 waiting jobs/); }
+    f.restart(); f.get(''); assert.equal(waiting(f), Math.min(n, 100));
+  }
+  // Recurring, dynamic, edited and immediate orders, both channels of one computer, and a scan that only reads.
+  const f = setup(t, { os: 'Windows' }); f.agent('one', 'windows-update'); f.agent('one', 'winget');
+  const group = { scope: 'group', dynamic: true, group: 'QA', site: '', env: '' }, day = 24 * 60 * minute;
+  for (let i = 0; i < 60; i++) { f.order('windows-update', ['one'], { packages: 'KB500000' + i % 10, repeat: 'daily', window: 720 }); f.order('winget', ['one'], { packages: 'p' + i, repeat: 'daily', window: 720, ...group }); }
+  const moved = f.order('winget', ['one'], { packages: 'moved', wall: wallTime(f.now + 30 * minute) }), p = f.get('/plan', { id: moved });
+  f.api('/edit', { id: moved, revision: p.revision, name: p.name, action: 'winget', packages: 'moved', scope: 'selected', targets: ['one'], wall: wallTime(f.now + minute), repeat: 'once', window: 60, parallel: 1, all: true });
+  f.due(); assert.equal(waiting(f), 100); assert.equal(f.row(moved).state, 'action');
+  assert.equal(refused(() => f.api('/install-all', { host: 'one', channel: 'winget', confirmed: true })), 409);
+  f.now += 3 * day; f.get(''); assert.ok(waiting(f) <= 100, 'after three days without the server');
+  // Room is made by an end, not by a reservation.
+  const g = setup(t), a = g.agent('one'); a.updates = Array.from({ length: 100 }, (_, i) => offer('p' + i)); a.poll();
+  for (let i = 0; i < 100; i++) g.order('linux', ['one'], { packages: 'p' + i, window: 720 }); g.due(); const job = a.poll(); assert.ok(job);
+  assert.equal(refused(() => g.order('linux', ['one'])), 409); assert.equal(a.claim(job), true); g.order('linux', ['one']); assert.equal(refused(() => g.order('linux', ['one'])), 200);
+}, { timeout: 60000 });
+
+test('K05: a pilot that finds a full queue pauses the rollout', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), b = f.agent('two'); f.agent('one'); b.poll();
+  for (let i = 0; i < 100; i++) f.order('linux', ['one'], { packages: 'p' + i, window: 720 });
+  const plan = f.order('linux', ['one', 'two'], { pilots: ['one'] }); f.due(); f.get('');
+  assert.equal(gate(f, plan), 'paused'); assert.equal(b.poll(), null); assert.equal(f.row(plan, 'two').state, 'action');
+});
+
+test('K06: a host that ends without a start passes its turn, and one that still waits does not (S02)', t => {
+  const start = (more = {}) => { const f = setup(t, { hosts: ['one', 'two', 'three'] }), all = f.hosts.map(h => f.agent(h.id)); all.forEach(a => a.poll()); more.before?.(f, all);
+    const plan = f.order('linux', ['one', 'two', 'three'], { hostDelay: 5, ...more }); f.due(); return { f, plan, all }; };
+  const next = ({ f, plan, all }, ended) => { assert.equal(all[1].poll(), null); assert.equal(f.view(plan, 'two').wait.until, ended + 5 * minute); f.now = ended + 5 * minute - 1; assert.equal(all[1].poll(), null); f.now = ended + 5 * minute; assert.ok(all[1].take()); };
+  { const r = start(); r.all[0].permissions = { account: 'root', patch: false, bulk: false, reboot: false }; assert.equal(r.all[0].poll(), null); assert.equal(r.f.row(r.plan).state, 'action'); next(r, r.f.now); } // denied by the local policy
+  { const r = start(); scanned(r.f, r.all[0], [], []); assert.equal(r.f.row(r.plan).state, 'action'); next(r, r.f.now); } // no update
+  { const r = start(); const { id } = r.f.api('/host-removal', { host: 'one', confirmed: true }); assert.ok(id); assert.equal(r.f.row(r.plan).state, 'cancelled'); next(r, r.f.now); }
+  { const r = start({ before: f => f.db.exec("INSERT INTO agent_uninstalled(host,channel,uninstalled_at) VALUES('one','linux',1)") }); assert.equal(r.f.row(r.plan).state, 'cancelled'); next(r, r.f.now); }
+  // A reservation is no start; an agent without contact keeps the others waiting, and the page says for whom.
+  { const r = start(); assert.ok(r.all[0].poll()); assert.equal(r.all[1].poll(), null); assert.match(r.f.view(r.plan, 'two').wait.detail, /^one has not started yet\.$/); r.f.advance(59 * minute); assert.equal(r.all[1].poll(), null); r.f.advance(minute); r.f.get(''); assert.equal(r.f.row(r.plan, 'two').state, 'missed'); }
+  // The first claim counts, not the end; two in a row; and a restart of the server changes nothing.
+  { const r = start(); const job = r.all[0].take(), at = r.f.now; r.f.advance(minute); r.all[0].report(job, { state: 'failed', message: 'x' }); r.f.restart(); next(r, at); assert.equal(r.f.view(r.plan, 'three').wait.until, r.f.now + 5 * minute); }
+  // An outcome that nobody knows has had its turn on its host, and only there everything stops.
+  { const r = start(); const at = r.f.now; r.all[0].report(r.all[0].take(), { state: 'unknown', code: 'OUTCOME_UNKNOWN', message: 'x' }); next(r, at); assert.equal(r.all[0].poll(), null); }
+  // A pilot that ended without a start is no turn but a stop.
+  { const r = start({ pilots: ['one'] }); r.all[0].permissions = { account: 'root', patch: false, bulk: false, reboot: false }; r.all[0].poll(); r.f.get(''); assert.equal(gate(r.f, r.plan), 'paused'); r.f.advance(6 * minute); assert.equal(r.all[1].poll(), null); }
+});
+
+test('K08: a retry gets another scan for whatever keeps it from starting, every five minutes and within its half hour (S05)', t => {
+  for (const [what, broken] of [['truncated', { total: 2, truncated: true }], ['partial', { updateState: 'partial' }], ['more offers than rows', { total: 9 }]]) for (const recovers of [true, false]) {
+    const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); const busyAt = f.now; f.toNext(plan);
+    let scans = 0, last = 0;
+    const cycle = more => { const reply = a.raw(); if (!reply.inventoryDue) return reply.job; if (f.row(plan).state === 'waiting') assert.ok(!last || f.now - last >= 5 * minute, 'no storm of scans'); last = f.now; scans++;
+      f.call('poll', { inventoryStart: reply.inventoryAttempt }, a.token); return a.raw({ inventoryAttempt: reply.inventoryAttempt, inventory: { ...scan(), ...more } }).job; };
+    f.advance(sec); assert.equal(cycle(broken), null, what);
+    if (recovers) { f.advance(4 * minute); assert.equal(cycle({}), null); assert.equal(scans, 1); f.advance(minute); const job = cycle({}); assert.ok(job); assert.equal(job.deadline, busyAt + 30 * minute); assert.equal(a.claim(job), true); continue; }
+    assert.equal(f.view(plan).wait.reason, 'inventory');
+    while (f.row(plan).state === 'waiting') { f.advance(20 * sec); assert.equal(cycle(broken), null); }
+    assert.ok(f.now - busyAt >= 30 * minute && f.now - busyAt < 31 * minute); assert.ok(scans >= 4 && scans <= 7, what + ' ' + scans);
+    const report = JSON.parse(f.row(plan).report); assert.equal(report.code, 'RETRY_NOT_POSSIBLE'); assert.match(report.message, /no complete inventory after the busy answer/); assert.equal(f.row(plan).attempt_count, 1);
+  }
+});
+
+test('K08: the end of the retries says what kept them from starting', t => {
+  for (const [cause, reason] of [[() => {}, /not in contact/], [(f, a) => { a.hold = { code: 'OUTCOME_UNKNOWN', since: 1 }; }, /local hold/], [f => { f.db.prepare('INSERT OR REPLACE INTO ops_config VALUES(1,1,?)').run(JSON.stringify({ windows: [{ key: 'group', value: 'QA', start: '01:00', end: '01:01', days: [1] }] })); }, /no maintenance window/]]) {
+    const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); f.toNext(plan); cause(f, a);
+    if (!/contact/.test(String(reason))) { let scans = 0;
+      for (let i = 0; i < 28; i++) { f.advance(minute); const before = f.db.prepare('SELECT received FROM runner_inventory').get().received; assert.equal(a.poll(), null); scans += f.db.prepare('SELECT received FROM runner_inventory').get().received !== before; }
+      assert.equal(scans, a.hold ? 0 : 1, 'one complete inventory is enough'); } else f.advance(29 * minute);
+    f.advance(2 * minute); f.get(''); const report = JSON.parse(f.row(plan).report); assert.equal(report.code, 'RETRY_NOT_POSSIBLE'); assert.match(report.message, reason);
+  }
+});
+
+test('K09: a start without eligible hosts is part of the history (S06)', t => {
+  const move = (f, change) => f.db.prepare('UPDATE rollout_workspace SET payload=? WHERE id=1').run(JSON.stringify({ hosts: f.hosts.map(h => ({ ...h, ...change })) }));
+  const runs = f => f.db.prepare('SELECT * FROM schedule_run ORDER BY rowid').all(), day = 24 * 60 * minute;
+  for (const change of [{ group: 'Other' }, { os: 'Windows' }]) {
+    const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one'], { repeat: 'daily', scope: 'group', dynamic: true, group: 'QA', site: '', env: '' });
+    move(f, change); f.due();
+    const [run] = f.get('').runs; assert.deepEqual([run.plan_id, run.total, run.waiting, run.issues], [plan, 0, 0, 0]); assert.equal(f.get('/result', { id: run.id }).rows.length, 0); assert.equal(a.poll(), null);
+    move(f, {}); f.get(''); assert.equal(runs(f).length, 1); assert.equal(a.poll(), null, 'no job for a start that has passed');
+    f.advance(day); f.restart(); f.get(''); assert.equal(runs(f).length, 2); assert.equal(f.db.prepare('SELECT count(*) AS n FROM schedule_result').get().n, 1);
+  }
+  // Once and fixed, with a host that was removed; and a pilot that is gone stops the rollout.
+  const f = setup(t); f.agent('one'); const once = f.order('linux', ['one']), fixed = f.order('linux', ['one'], { repeat: 'daily' }); f.db.prepare('UPDATE rollout_workspace SET payload=? WHERE id=1').run('{"hosts":[]}'); f.due();
+  assert.deepEqual(runs(f).map(r => r.plan_id), [once, fixed]); assert.equal(f.get('').plans.find(p => p.id === once).status, 'finished');
+  // Days without the server: the missed start and the open one, no storm of the days between.
+  f.advance(5 * day); f.get(''); assert.ok(runs(f).length <= 4);
+  for (const gone of [['one'], ['one', 'two']]) { const g = setup(t, { hosts: ['one', 'two'] }), b = g.agent('two'); b.poll(); const plan = g.order('linux', ['one', 'two'], { pilots: ['one'], repeat: 'daily' });
+    g.db.prepare('UPDATE rollout_workspace SET payload=? WHERE id=1').run(JSON.stringify({ hosts: g.hosts.filter(h => !gone.includes(h.id)) })); g.due();
+    assert.equal(gate(g, plan), 'paused'); assert.equal(b.poll(), null); assert.equal(g.get('').plans.find(p => p.id === plan).next_due, null); }
+  const text = readFileSync(new URL('../public/scheman.js', import.meta.url), 'utf8'); assert.match(text, /r\.total===0\?'skipped'/); assert.match(text, /Skipped · no eligible hosts/);
+});
+
+test('K10: the output of a package manager that has run is kept, cleaned, and never makes a retry (S07)', t => {
+  const end = (result, take = a => a.take()) => { const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); const job = take(a); a.report(job, result); a.report(job, result); return { f, plan, report: JSON.parse(f.row(plan).report), state: f.row(plan).state }; };
+  for (const [state, code] of [['action', 'VERSION_NOT_CONFIRMED'], ['failed', 'PACKAGE_MANAGER_FAILED'], ['unknown', 'OUTCOME_UNKNOWN']]) {
+    const r = end({ state, code, message: 'x', packageOutput: 'E: Unable to correct problems <b>' }); assert.deepEqual([r.state, r.report.code, r.report.packageOutput], [state, code, 'E: Unable to correct problems <b>']); assert.notEqual(r.report.message, 'x', 'the text belongs to the code');
+    assert.equal(r.f.attempts(r.plan).length, 1); }
+  const secret = 'a'.repeat(64), dirty = 'Get https://user:pw@repo.invalid/x\nAuthorization: Bearer abcdefghijkl\nproxy_password=hunter2 next\n"api_key": "zzz zz"\ntoken: ' + secret + '\n\x1b[31mred\x1b[0m\u0007 end ' + secret;
+  const clean = end({ state: 'failed', code: 'PACKAGE_MANAGER_FAILED', message: 'x', packageOutput: dirty }).report.packageOutput;
+  for (const word of ['user:pw', 'repo.invalid', 'abcdefghijkl', 'hunter2', 'zzz', secret, '\x1b', '\u0007']) assert.ok(!clean.includes(word), word + ' in ' + clean); assert.match(clean, /red end/); assert.match(clean, / next\n/);
+  assert.equal(end({ state: 'failed', code: 'PACKAGE_MANAGER_FAILED', message: 'x', packageOutput: 'y'.repeat(90000) }).report.packageOutput.length, 16000);
+  assert.equal(end({ ...DONE, packageOutput: 'Setting up' }).report.packageOutput, 'Setting up');
+  // A refusal has no output. If an agent sends some, it is said that it is not shown.
+  const denied = end({ state: 'action', code: 'PATCH_NOT_ALLOWED', message: 'x', packageOutput: 'private' }); assert.deepEqual([denied.report.packageOutput, denied.report.outputWithheld], [undefined, true]);
+  // Busy without output is retried. With output it contradicts itself: unknown, kept as evidence, never retried.
+  { const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due(); a.busy(); assert.equal(f.row(plan).state, 'waiting'); }
+  { const r = end({ ...SAFE, packageOutput: 'Unpacking' }); assert.deepEqual([r.state, r.report.code, r.report.packageOutput], ['unknown', 'OUTCOME_UNKNOWN', 'Unpacking']); }
+  for (const part of [{ mutationStarted: undefined }, { retryDisposition: undefined }]) { const r = end({ ...SAFE, ...part }); assert.deepEqual([r.state, r.report.code], ['action', 'PACKAGE_MANAGER_BUSY'], 'a refusal that does not ask for a retry'); }
+  assert.match(noOutput({ code: 'PACKAGE_MANAGER_BUSY' }), /was not started/); assert.match(noOutput(denied.report), /not shown here/); assert.match(noOutput({}), /No package manager output/);
+});
+
+// --- Every kind of order, host, answer and interruption together, against a model of the hosts ---------------
+// The model knows what is really installed. After every step the rules hold that the matrix of the review names.
+test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in random order keep every rule', t => {
+  const pick = (random, list) => list[Math.floor(random() * list.length)], seen = new Set(), kinds = new Set(), codes = new Set();
+  // MODEL_SEEDS=1,2,3 repeats a failure or searches further.
+  for (const seed of (process.env.MODEL_SEEDS ?? '1,42,341,2026').split(',').map(Number)) {
+    let state = seed; const random = () => (state = (state * 48271) % 2147483647) / 2147483647, chance = p => random() < p, log = [];
+    const hosts = ['l1', 'l2', 'l3', 'w1', 'w2'], managed = { w1: 'Windows', w2: 'Windows' }, f = setup(t, { hosts, managed, jitter: random }), all = [];
+    const ids = { linux: ['pkg-a', 'pkg-b', 'pkg-c'], 'windows-update': ['KB5000001', 'KB5000002', 'KB5000003'], winget: ['App.A', 'App.B', 'App.C'] };
+    for (const h of hosts) for (const channel of managed[h] ? ['windows-update', 'winget'] : ['linux']) {
+      const a = f.agent(h, channel, { capable: !chance(0.15) }); if (chance(0.15)) a.restricted = true;
+      a.has = Object.fromEntries(ids[channel].map(id => [id, 1])); a.offers = Object.fromEntries(ids[channel].map(id => [id, 2])); all.push(a); }
+    // What the scan of an agent shows: the truth, or a report that is cut off, incomplete or missing.
+    const look = a => { const due = Object.keys(a.offers).filter(id => a.offers[id] > a.has[id]);
+      a.updates = due.map(id => offer(id, String(a.offers[id]), String(a.has[id])));
+      a.installed = Object.entries(a.has).flatMap(([id, v]) => a.channel === 'windows-update' ? (v > 1 ? [{ id, name: id, installed: id, identity: guid(id) + '.' + v }] : []) : listed(id, String(v)));
+      a.failScan = chance(0.05); };
+    const cut = a => { if (!chance(0.06)) return; f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.truncated',json('true')) WHERE host=? AND channel=?").run(a.host, a.channel); };
+    const working = new Map(), firstVersions = new Map(), firstExcluded = new Map(), guard = new Set(), ends = new Map(), group = { scope: 'group', dynamic: true, group: 'QA', site: '', env: '' };
+    const rows = () => f.db.prepare('SELECT q.*,r.packages,r.action,r.deadline FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id').all();
+    const rule = (ok, what) => assert.ok(ok, 'seed ' + seed + ': ' + what + '\n' + log.slice(-12).join('\n'));
+    const check = () => {
+      for (const r of active(f)) rule(r.n === 1, 'one change at a time on ' + r.host);
+      for (const r of f.db.prepare("SELECT host,count(*) AS n FROM schedule_result WHERE state='waiting' GROUP BY host").all()) rule(r.n <= 100, 'queue of ' + r.host);
+      for (const r of rows()) { const key = r.run_id + r.host; rule(r.attempt_count <= 6, 'six attempts');
+        if (ends.has(key)) rule(ends.get(key) === r.state, 'an end stays: ' + ends.get(key) + ' became ' + r.state); else if (!['waiting', 'running', 'unknown'].includes(r.state)) ends.set(key, r.state); }
+      // A released gate: every pilot really has what its job was for.
+      for (const g of f.db.prepare("SELECT p.*,r.packages FROM pilot_gate g JOIN schedule_pilot p ON p.run_id=g.run_id JOIN schedule_run r ON r.id=g.run_id WHERE g.state='released'").all()) if (!seen.has(seed + g.run_id + g.host)) {
+        seen.add(seed + g.run_id + g.host); const row = f.db.prepare('SELECT * FROM schedule_result WHERE run_id=? AND host=?').get(g.run_id, g.host), a = all.find(x => x.host === g.host && x.channel === row.channel), truth = a.intent?.[g.run_id];
+        rule(['installed', 'noop'].includes(row.state), 'a pilot with a good end'); for (const [id, v] of Object.entries(truth ?? {})) rule(a.has[id] === v, `pilot ${g.host} has ${id} ${a.has[id]}, not ${v}`); }
+    };
+    for (let step = 0; step < 600; step++) {
+      f.advance(pick(random, [5, 20, 60, 90]) * sec);
+      if (step < 480 && chance(0.12)) { const channel = pick(random, Object.keys(ids)), mine = all.filter(a => a.channel === channel).map(a => a.host), named = chance(0.65);
+        const packages = named ? ids[channel].filter(() => chance(0.5)).join('\n') || ids[channel][0] : '', many = mine.filter(() => chance(0.8)), targets = many.length ? many : mine;
+        const more = { packages, window: pick(random, [5, 30, 120]), parallel: pick(random, [1, 2, 100]), hostDelay: pick(random, [0, 0, 3]), repeat: pick(random, ['once', 'once', 'daily']) };
+        if (chance(0.3) && targets.length > 1) more.pilots = [targets[0]]; else if (chance(0.2)) Object.assign(more, group, { repeat: 'daily' });
+        try { f.order(channel, targets, more); log.push('order ' + channel + ' ' + JSON.stringify([targets, more])); } catch (e) { rule(e.status === 409, e.message); } }
+      if (chance(0.06)) { const a = pick(random, all), id = pick(random, ids[a.channel]); a.offers[id]++; } // published
+      if (chance(0.01)) { const a = pick(random, all), id = pick(random, ids[a.channel]); if (a.offers[id] > a.has[id]) a.offers[id] = a.has[id]; } // withdrawn
+      if (chance(0.01)) try { const channel = pick(random, Object.keys(ids)); f.api('/exceptions', { channel, package: pick(random, ids[channel]), group: 'QA', reason: 'x', expires: f.now + 20 * minute }); } catch (e) { rule(e.status === 400 || e.status === 409, e.message); }
+      if (chance(0.01)) { const plan = pick(random, f.get('').plans); if (plan && !plan.cancelled) { f.api('/cancel', { id: plan.id }); log.push('cancel'); } }
+      if (chance(0.01)) f.restart();
+      if (chance(0.02)) { const a = pick(random, all); a.hold = a.hold ? null : { code: 'OUTCOME_UNKNOWN', since: 1 }; }
+      if (chance(0.02)) pick(random, all).occupied = f.now + pick(random, [10, 60]) * minute; // another program uses the package manager
+      if (chance(0.004)) f.advance(3 * 60 * minute);
+      for (const a of all) {
+        if (chance(0.3)) continue; const busy = working.get(a);
+        if (busy) { if (busy.until > f.now) continue; a.report(busy.job, busy.result); if (chance(0.3)) a.report(busy.job, busy.result); if (chance(0.9)) working.delete(a); continue; }
+        if (chance(0.1)) f.api('/inventory/rescan', { host: a.host, channel: a.channel });
+        look(a); const job = a.poll(); cut(a); if (!job) continue;
+        const run = f.db.prepare("SELECT q.run_id,q.attempt_count,q.first_busy_at,r.deadline FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id WHERE q.host=? AND q.channel=? AND q.state IN ('waiting','running') AND (q.active_attempt_id=? OR q.run_id=?)").get(a.host, a.channel, job.id, job.id), key = run.run_id + a.host;
+        const pilots = f.db.prepare('SELECT host FROM schedule_pilot WHERE run_id=?').all(run.run_id).map(p => p.host);
+        if (pilots.length && !pilots.includes(a.host)) rule(f.db.prepare('SELECT state FROM pilot_gate WHERE run_id=?').get(run.run_id).state === 'released', 'nobody passes the gate');
+        rule(!f.db.prepare('SELECT 1 FROM schedule_runner WHERE host=? AND local_hold IS NOT NULL').get(a.host), 'no offer beside a local hold');
+        rule(job.deadline <= run.deadline && (run.first_busy_at === null || job.deadline <= run.first_busy_at + 30 * minute), 'both limits of the start');
+        if (job.packages.length && a.capable) { rule(job.packages.every(id => job.versions[id]) && Object.keys(job.versions).length === job.packages.length, 'every version'); const v = JSON.stringify(job.versions);
+          rule((firstVersions.get(key) ?? v) === v, 'the versions never change'); firstVersions.set(key, v); } else rule(job.versions === undefined, 'no versions');
+        rule((firstExcluded.get(key) ?? []).every(id => job.excluded?.includes(id)), 'an exception never ends within a run');
+        if (chance(0.1)) continue; // lost
+        if (chance(0.05)) f.advance(pick(random, [30, 125]) * sec);
+        const count = () => f.db.prepare('SELECT attempt_count FROM schedule_result WHERE run_id=? AND host=?').get(run.run_id, a.host).attempt_count, before = count(), ok = a.claim(job);
+        if (job.attempt) rule(count() === before + Number(ok), 'only a claim is an attempt'); if (!ok) continue; if (chance(0.1)) rule(a.claim(job), 'the lost answer to a claim again');
+        rule(!guard.has(a.host + job.id), 'no ID twice'); guard.add(a.host + job.id); firstExcluded.set(key, job.excluded ?? []); log.push(`${a.host} ${a.channel} claims ${job.packages} ${JSON.stringify(job.versions)}`);
+        // What the host does with it: the agent of 3.4.1 installs exactly the versions of the job or nothing.
+        const wanted = (job.packages.length ? job.packages : Object.keys(a.offers)).filter(id => a.offers[id] > a.has[id] && !job.excluded?.includes(id)), answer = a.occupied > f.now ? 0 : random(), until = f.now + random() * 4 * minute;
+        const version = id => a.capable && job.versions ? Number(job.versions[id].split('\n')[0].split('.').at(-1)) : a.offers[id];
+        const install = list => { const lines = []; for (const id of list) { lines.push(`${id} ${a.has[id]} ${a.channel === 'linux' ? '→' : '->'} ${version(id)}`); a.has[id] = version(id); } return lines.join('\n'); };
+        const intent = job.packages.length ? f.schedule.ops.expected(a.host, run.run_id) : Object.fromEntries(wanted.map(id => [id, a.offers[id]]));
+        (a.intent ??= {})[run.run_id] = intent && Object.fromEntries(Object.entries(intent).map(([id, v]) => [id, typeof v === 'number' ? v : Number(v.split('\n')[0].split('.').at(-1))]));
+        if (job.versions && job.packages.some(id => a.offers[id] <= a.has[id] || version(id) !== a.offers[id])) working.set(a, { job, until: f.now, result: { state: 'action', code: 'CANDIDATE_CHANGED', message: 'x' } });
+        else if (answer < 0.2) working.set(a, { job, until: f.now, result: SAFE });
+        else if (answer < 0.4) { install(wanted.slice(0, 1)); working.set(a, { job, until, result: { state: 'failed', code: 'PACKAGE_MANAGER_FAILED', message: 'x', packageOutput: 'E: ' + answer } }); }
+        else if (answer < 0.45) working.set(a, { job, until, result: { ...DONE, installed: '' } }); // says so, but nothing happened
+        else if (!wanted.length) working.set(a, { job, until, result: { state: 'noop', message: 'No package versions changed.' } });
+        else working.set(a, { job, until, result: { ...DONE, installed: install(wanted) } });
+      }
+      if (step % 4 === 0) check();
+    }
+    for (const a of all) a.hold = null;
+    for (const p of f.get('').plans) if (!p.cancelled) f.api('/cancel', { id: p.id });
+    for (let i = 0; i < 200; i++) { f.advance(minute); for (const a of all) { const w = working.get(a); if (w && w.until <= f.now) { a.report(w.job, w.result); working.delete(a); } else a.raw(); } } check();
+    rule(!rows().some(r => ['waiting', 'running'].includes(r.state)), 'every job has an end'); rule(rows().filter(r => r.state === 'action').every(r => JSON.parse(r.report).message), 'and a reason');
+    for (const r of rows()) { kinds.add(r.state); if (r.attempt_count > 1 && r.state === 'installed') codes.add('installed after a retry'); codes.add(JSON.parse(r.report ?? '{}').code); }
+  }
+  if (process.env.MODEL_SEEDS) console.log('verified pilots', seen.size, [...kinds], [...codes]);
+  if (process.env.MODEL_SEEDS) return;
+  for (const kind of ['installed', 'noop', 'failed', 'action', 'missed', 'cancelled']) assert.ok(kinds.has(kind), 'reached: ' + kind);
+  for (const code of ['CANDIDATE_CHANGED', 'PACKAGE_MANAGER_FAILED', 'RETRY_NOT_POSSIBLE', 'installed after a retry']) assert.ok(codes.has(code), 'reached: ' + code);
+  assert.ok(seen.size >= 3, 'pilots were verified: ' + seen.size);
+}, { timeout: 240000 });

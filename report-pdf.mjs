@@ -12,7 +12,7 @@ const dateFormat = new Intl.DateTimeFormat('en-GB',{ dateStyle:'medium',timeStyl
 const stamp = value => value ? dateFormat.format(value) : 'Unavailable';
 const scopeLabel = { os:'OS',site:'Site',env:'Environment',group:'Host group',team:'Team',system:'System',distribution:'Distribution' };
 const channelLabel = { linux:'Linux packages','windows-update':'Windows Update',winget:'WinGet',reboot:'Restart' };
-const outcomeLabel = {failed:'Failed',action:'Action required',unknown:'Verification pending',missed:'Missed start window'};
+const outcomeLabel = {failed:'Failed',action:'Action required',unknown:'Verification pending',missed:'Missed start window',skipped:'Skipped'};
 
 export async function makeReportPdf(definition, inventory, packages, failures, differences, vulnerability) {
   const winget=definition.kind==='winget';

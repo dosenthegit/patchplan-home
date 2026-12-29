@@ -105,13 +105,17 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
             AND json_extract(u.value,'$.id')=substr(json_extract(p.value,'$.name'),1,instr(json_extract(p.value,'$.name'),':')-1)))
       GROUP BY i.channel,name,installed,latest
     ) SELECT *,count(*) OVER () AS total FROM rows ORDER BY hosts DESC,name COLLATE NOCASE LIMIT ?`);
+  // A run without results had no host left when it was due. It belongs to no host, so only to a report on all.
   const issues = query(`
-    SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,
-      coalesce(json_extract(q.report,'$.message'),'') AS message,count(*) OVER () AS total
+    SELECT *,count(*) OVER () AS total FROM (SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,
+      coalesce(json_extract(q.report,'$.message'),'') AS message
     FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
     WHERE r.action<>'trivy' AND q.finished>=? AND q.state IN ('failed','action','unknown','missed')
       AND q.host IN (SELECT value FROM json_each(?)) AND (?=0 OR r.action='winget')
-    ORDER BY q.finished DESC,q.hostname LIMIT ?`);
+    UNION ALL SELECT 'No eligible hosts','skipped',r.due,r.name,r.action,r.packages,'The run was due, but none of its hosts was eligible. Nothing was started.'
+    FROM schedule_run r WHERE ? AND r.action<>'trivy' AND r.due>=? AND (?=0 OR r.action='winget')
+      AND NOT EXISTS (SELECT 1 FROM schedule_result q WHERE q.run_id=r.id))
+    ORDER BY finished DESC,hostname LIMIT ?`);
 
   const decode = row=>({...row,enabled:Boolean(row.enabled),recipients:JSON.parse(row.recipients),scope:JSON.parse(row.scope)});
   function definition(id) {
@@ -199,7 +203,8 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
     const relevant=inventory.details.filter(h=>h.status==='pending').map(({id,channels})=>({id,channels}));
     const pendingRows=packages.all(JSON.stringify(relevant),detailsLimit);
     const versionRows=winget?[]:differences.all(JSON.stringify(inventory.details.map(({id,channels})=>({id,channels}))),detailsLimit);
-    const failedRows=issues.all(inventory.serverTime-report.days*day,JSON.stringify(inventory.details.map(h=>h.id)),Number(winget),detailsLimit);
+    const since=inventory.serverTime-report.days*day, everything=scopeFields.every(key=>!report.scope[key] || winget && key==='os') && !report.scope.hosts?.length;
+    const failedRows=issues.all(since,JSON.stringify(inventory.details.map(h=>h.id)),Number(winget),Number(everything),since,Number(winget),detailsLimit);
     return makeReportPdf(report,inventory,{rows:pendingRows,total:pendingRows[0]?.total??0},
       {rows:failedRows.map(row=>({...row,packages:JSON.parse(row.packages)})),total:failedRows[0]?.total??0},
       {rows:versionRows,total:versionRows[0]?.total??0});

@@ -1,6 +1,6 @@
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.1';
+import { jobStatus, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.1';
 
 import {icon,renderNavigation,views} from './navigation.js?v=3.4.1';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -720,7 +720,7 @@ async function agentLogs(host){
       (report.installed ? '<h4>Reported package changes</h4><pre class="host-activity-output">'+esc(report.installed)+'</pre>' : '')+
       (key==='installation' ? '<h4>Package manager output</h4>'+
         (report.packageOutput ? '<pre class="host-activity-output" tabindex="0">'+esc(report.packageOutput)+'</pre>' :
-          '<p class="muted">No package manager output was reported for this run.</p>') : '')+
+          '<p class="muted">'+esc(noOutput(report))+'</p>') : '')+
       (report.reboot ? '<p>Agent reported that a restart is required.</p>' : '');
   }
 
