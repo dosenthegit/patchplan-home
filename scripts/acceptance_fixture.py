@@ -77,7 +77,7 @@ def server_image(commit, external_images, pubkey, build_args=None, platform='lin
                                   'Vulnerabilities': []},
                                  {'Target': 'Node.js', 'Class': 'lang-pkgs', 'Type': 'node-pkg', 'Packages': [{'Name': 'pdf-lib'}]},
                                  {'Target': 'usr/local/bin/trivy', 'Class': 'lang-pkgs', 'Type': 'gobinary',
-                                  'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}]}]})
+                                  'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}, *({'Name': 'go.opentelemetry.io/otel/exporters/otlp/' + n, 'Version': 'v1.48.0'} for n in ('otlptrace', 'otlptrace/otlptracegrpc', 'otlpmetric/otlpmetricgrpc'))]}]})
     files = {'build/server-image.metadata.json': metadata, 'image/manifest.json': manifest, 'image/index.json': index,
              'scan/server-image.trivy.json': report}
     build = {'dockerfile': 'Dockerfile', 'dockerfileSha256': None, 'sourceTree': None, 'target': None, 'platform': platform,

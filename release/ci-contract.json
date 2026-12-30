@@ -15,7 +15,7 @@
     "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 240},
     "node.database-root": {"kind": "component", "groups": ["R-SERVER"], "count": "tap", "minimum": 7},
     "npm-audit": {"kind": "static", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "npm audit fails for every vulnerability it knows"},
-    "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 7},
+    "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 8},
     "python.risk-release": {"kind": "regression", "groups": ["R-POLICY"], "count": "marks", "minimum": 6},
     "python.acceptance-catalogue": {"kind": "static", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},
     "python.lab-driver": {"kind": "simulated", "groups": ["R-POLICY"], "count": "marks", "minimum": 1},

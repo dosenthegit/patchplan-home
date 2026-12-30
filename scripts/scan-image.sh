@@ -27,7 +27,7 @@ trivy() {
 }
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 trivy --version > "$out/version.txt"
-printf 'Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, SHA256 %s\n' "$(sha256sum "$work/scanner/trivy" | cut -d' ' -f1)" >> "$out/version.txt"
+printf 'Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, OpenTelemetry v1.48.0, SHA256 %s\n' "$(sha256sum "$work/scanner/trivy" | cut -d' ' -f1)" >> "$out/version.txt"
 trivy image --cache-dir "$work/cache" --platform linux/amd64 --scanners vuln --list-all-pkgs --ignorefile /dev/null \
   --format json --exit-code 0 --output "$work/raw.json" "${source[@]}"
 # Software bill of materials of the same image, from the same scanner and database.

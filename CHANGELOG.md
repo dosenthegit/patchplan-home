@@ -75,6 +75,10 @@ Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchan
 - **DNF 4 could look at repository data up to two days old.** The account of the scan keeps its own copy, and only the one of root was refreshed. Every scan refreshes it now. It also lists every repository that has a version, not only the last one.
 - The newest versions of DNF 5 are recognized again: the list came in one line.
 
+### Security
+
+- The bundled Trivy v0.77.0 is built with the OpenTelemetry OTLP exporters v1.48.0 instead of v1.47.0 (CVE-2026-162186, CVE-2026-162188, CVE-2026-162195). The published image 3.4.0 has the older ones. The build, and the CVE rule of CI, gate and publication, refuse a scanner in which one of them is missing or older.
+
 ### Going back
 
 - **The copy from before a migration is no longer put in place by hand.** It would start old jobs and schedules again and accept revoked tokens. [The new procedure](docs/MAINTENANCE.md#go-back-over-a-database-schema) uses the restore of the older release.

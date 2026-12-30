@@ -12,7 +12,10 @@ mkdir /scanner-src /out
 cp -R "$(go env GOMODCACHE)/$module@v0.77.0/." /scanner-src/
 cd /scanner-src
 chmod u+w . go.mod go.sum
-go mod edit -require=golang.org/x/net@v0.64.0
+# Corrected versions of modules that Trivy v0.77.0 itself still has in an older one.
+otlp=go.opentelemetry.io/otel/exporters/otlp
+fixed="golang.org/x/net@v0.64.0 $otlp/otlptrace@v1.48.0 $otlp/otlptrace/otlptracegrpc@v1.48.0 $otlp/otlpmetric/otlpmetricgrpc@v1.48.0"
+for each in $fixed; do go mod edit -require="$each"; done
 # Resolve the graph, then verify every cached module before compilation.
 go list -mod=mod -deps ./cmd/trivy >/dev/null
 go mod verify
@@ -21,11 +24,13 @@ go build -p 2 -trimpath -buildvcs=false -mod=readonly \
   -ldflags="-s -w -buildid= -X main.version=0.77.0 -X main.ver=0.77.0 -X $module/pkg/version/app.ver=0.77.0" \
   -o /out/trivy ./cmd/trivy
 go version -m /out/trivy > /tmp/metadata
-awk 'NR==1 && $2=="go1.27.5"{ok=1}
+# What the finished program really contains: each of them once, in exactly this version and not replaced.
+awk -v fixed="$fixed" 'BEGIN{n=split(fixed,list," "); for(i=1;i<=n;i++){split(list[i],part,"@"); want[part[1]]=part[2]}}
+     NR==1 && $2=="go1.27.5"{ok=1}
      $1=="path" && $2=="github.com/aquasecurity/trivy/cmd/trivy"{cli=1}
-     $1=="=>" && last=="golang.org/x/net"{bad=1}
-     $1=="dep" && $2=="golang.org/x/net" && $3=="v0.64.0"{net++}
-     {last=$2} END{exit !(ok && cli && net==1 && !bad)}' /tmp/metadata
+     $1=="=>" && (last in want){bad=1}
+     $1=="dep" && ($2 in want){if($3==want[$2] && !seen[$2]++) good++; else bad=1}
+     {last=$2} END{exit !(ok && cli && good==n && !bad)}' /tmp/metadata
 /out/trivy --version
 /out/trivy sbom --help >/dev/null
 /out/trivy image --help >/dev/null

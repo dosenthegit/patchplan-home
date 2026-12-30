@@ -217,7 +217,7 @@ report = {'SchemaVersion': 2, 'CreatedAt': z(), 'ArtifactName': state.get('scanO
           'Metadata': {'ImageID': manifest['config']['digest'], 'RepoDigests': [ref], 'ImageConfig': {'config': {'Env': ['SIMULATED-PRIVATE']}}},
           'Results': [{'Target': 'simulated (alpine 3.25)', 'Class': 'os-pkgs', 'Type': 'alpine', 'Packages': [{'Name': 'musl'}], 'Vulnerabilities': state.get('findings', [])},
                       {'Target': 'Node.js', 'Class': 'lang-pkgs', 'Type': 'node-pkg', 'Packages': [{'Name': 'pdf-lib'}]},
-                      {'Target': 'usr/local/bin/trivy', 'Class': 'lang-pkgs', 'Type': 'gobinary', 'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}]}]}
+                      {'Target': 'usr/local/bin/trivy', 'Class': 'lang-pkgs', 'Type': 'gobinary', 'Packages': [{'Name': 'stdlib', 'Version': 'v1.27.5'}, {'Name': 'golang.org/x/net', 'Version': 'v0.64.0'}, *({'Name': 'go.opentelemetry.io/otel/exporters/otlp/' + n, 'Version': 'v1.48.0'} for n in ('otlptrace', 'otlptrace/otlptracegrpc', 'otlpmetric/otlpmetricgrpc'))]}]}
 Path(opt('--output')).write_text(json.dumps(report))
 '''
 

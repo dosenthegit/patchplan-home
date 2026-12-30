@@ -43,7 +43,12 @@ assert text.count("G['scan_decision'](")==2 and "G['verify_server_image'](" in t
 assert (root/'scripts/release-gate.py').read_text().count('scan_decision(report')==2  # definition and the gate's own call
 
 
-def rows(vulnerabilities=(), modules=(('stdlib','v1.27.5'),('golang.org/x/net','v0.64.0'))):
+otlp='go.opentelemetry.io/otel/exporters/otlp/'
+exporters=tuple((otlp+name,'v1.48.0') for name in ('otlptrace','otlptrace/otlptracegrpc','otlpmetric/otlpmetricgrpc'))
+reviewed=(('stdlib','v1.27.5'),('golang.org/x/net','v0.64.0'),*exporters)
+
+
+def rows(vulnerabilities=(), modules=reviewed):
     return {'Results':[{'Target':'fixture','Type':'alpine','Class':'os-pkgs','Packages':[{'Name':'musl'}],'Vulnerabilities':list(vulnerabilities)},
                        {'Target':'Node.js','Type':'node-pkg','Class':'lang-pkgs','Packages':[{'Name':'pdf-lib'}]},
                        {'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
@@ -56,9 +61,11 @@ def decide(report):
 
 clean=decide(rows())
 assert not clean['errors'] and not clean['unresolved']
-assert not decide(rows(modules=(('stdlib','v1.28.0'),('golang.org/x/net','v0.70.1'))))['errors']  # newer is accepted
-for modules in ((('stdlib','v1.27.5'),),(('stdlib','v1.27.4'),('golang.org/x/net','v0.64.0')),
-                (('stdlib','devel'),('golang.org/x/net','v0.64.0')),(('stdlib','v1.27.5'),)*2+(('golang.org/x/net','v0.64.0'),)):
+assert not decide(rows(modules=(('stdlib','v1.28.0'),('golang.org/x/net','v0.70.1'),*((name,'v1.49.0') for name,_ in exporters))))['errors']  # newer is accepted
+older={'stdlib':'v1.27.4','golang.org/x/net':'v0.63.0',**{name:'v1.47.0' for name,_ in exporters}}
+for modules in (((name,wrong if name==bad else version) for name,version in reviewed) for bad in older for wrong in (older[bad],'devel')):
+    assert decide(rows(modules=tuple(modules)))['errors']
+for modules in (*(tuple(m for m in reviewed if m[0]!=name) for name in older),*(reviewed+(m,) for m in reviewed)):  # missing, and there twice
     assert decide(rows(modules=modules))['errors'], modules
 for missing in range(3):
     report=rows();del report['Results'][missing]
@@ -71,6 +78,27 @@ for package in ('zlib','zlib1g','openssl'):  # the former Debian zlib special ca
 for bad in (None,{},{'Results':[]},{'Results':{}}):
     assert decide(bad)['errors']
 print('PASS: single CVE decision rule: coverage, scanner modules, regressed findings, no special cases')
+
+# the build of the scanner looks at the finished program: every corrected module once, in its version, never replaced.
+build=(root/'scripts/build-scanner.sh').read_text()
+wanted=dict(line.split('@') for line in subprocess.run(['bash','-c',build.split('# Corrected versions',1)[1].split('\nfor each',1)[0].split('\n',1)[1]+'\nprintf "%s\\n" $fixed'],
+    capture_output=True,text=True,check=True).stdout.split())
+assert {n:v[1:] for n,v in wanted.items()}=={n:v for n,v in rule['scan']['scannerModules'].items() if n!='stdlib'}  # the build and the rule name the same versions
+look='awk '+build.split('\nawk ',1)[1].split(' /tmp/metadata\n',1)[0]
+
+
+def accepted(modules, go='go1.27.5', path='github.com/aquasecurity/trivy/cmd/trivy'):
+    text=f'/out/trivy: {go}\n\tpath\t{path}\n'+''.join('\t'+'\t'.join(m)+'\n' for m in modules)
+    return subprocess.run(['bash','-c','fixed=$1\n'+look,'look',' '.join('@'.join(m) for m in wanted.items())],input=text,text=True).returncode==0
+
+
+built=[('dep','github.com/spf13/cobra','v1.10.1','h1:x'),*(('dep',n,v,'h1:x') for n,v in wanted.items())]
+assert accepted(built) and not accepted(built,go='go1.27.4') and not accepted(built,path='example.org/other')
+for i in range(1,len(built)):
+    module=built[i]
+    for other in ([],[(*module[:2],'v0.1.0','h1:x')],[module,module],[module,(*module[:2],'v0.1.0','h1:x')],[module,('=>','example.org/fork','v1.0.0','h1:x')]):
+        assert not accepted(built[:i]+other+built[i+1:]),(module,other)
+print('PASS: the scanner build refuses a missing, older, repeated or replaced module')
 
 # the Node.js floor really runs in the image build and refuses the vulnerable releases.
 floor=docker.split('RUN node -e "',1)[1].split('"\n',1)[0]
