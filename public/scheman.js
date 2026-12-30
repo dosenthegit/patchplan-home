@@ -267,7 +267,7 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
     field('Install',combo('intent',[['latest','Selected packages · '+intentTexts.latest[0].toLowerCase()],['exact','Selected packages · '+intentTexts.exact[0].toLowerCase()],['all',intentTexts.all[0]]],
       plan&&intentTexts[plan.intent]?plan.intent:'latest'),true)+
-    '<div class="full" id="package-names">'+field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+'</div>'+
+    field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
     '<p class="muted full" id="package-versions"></p></div>'+
     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
     'Save schedule',async form=>{
@@ -312,7 +312,7 @@ function buildPicker(initialTargets) {
   $('#package-fields').hidden=['reboot','trivy'].includes(action);
   updateStartFields(form);
   const intent=form.elements.intent.value;
-  $('#package-names').hidden=intent==='all';
+  form.elements.packages.closest('label').hidden=intent==='all';
   $('#package-versions').textContent=scheduleTexts[intent];
   form.elements.packages.placeholder={linux:'openssl curl',winget:'Microsoft.PowerToys', 'windows-update':'KB5060000'}[action]||'';
   $('#target-hosts').innerHTML=eligible.map(h=>{

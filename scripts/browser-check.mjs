@@ -181,7 +181,7 @@ async function main() {
   await b.run('document.querySelector("#create").click()');
   await until('the choice for a schedule', () => b.run('!!document.querySelector("#schedule-dialog [name=intent]")'));
   const text = async intent => { await b.run(`(() => { const s = document.querySelector('#schedule-dialog [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
-    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#package-names").hidden])'); };
+    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#schedule-dialog [name=packages]").closest("label").hidden])'); };
   assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
   await b.run('document.querySelector("#schedule-dialog").close()');
   console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');

@@ -1422,6 +1422,14 @@ test('N04 N05: nothing turns into "latest" by itself, and an older agent never g
   assert.deepEqual([edit({}).intent, read().targets[0].version], ['exact', from('openssl')]); const changed = edit({ intent: 'latest' }); assert.deepEqual([changed.intent, changed.targets[0].version], ['latest', undefined]); assert.equal(edit({}).intent, 'latest', 'and that is kept as well'); assert.equal(edit({ packages: '', intent: undefined }).intent, 'all'); assert.equal(edit({}).intent, 'exact', 'never back to "latest" by itself');
 });
 
+test('N04: a waiting job from before the upgrade keeps its contract, or asks for a review', t => {
+  const start = (ordered, capable, version = '2') => { const f = setup(t), a = f.agent('one', 'linux', { capable }); a.poll(); const plan = f.order('linux', ['one']); f.due(); f.db.prepare('INSERT INTO ops_expected(host,run,payload,ordered) VALUES(?,?,?,?)').run('one', f.run(plan), JSON.stringify({ openssl: version }), ordered); f.restart(); return { f, a, plan, job: a.poll() }; };
+  { const { f, plan, a, job } = start(0, false); assert.ok(job, 'an older agent, bound by 3.4.0: as before'); assert.equal(job.versions, undefined); assert.equal(a.claim(job), true); assert.equal(f.row(plan).attempt_count, 0); }
+  { const { f, plan, job } = start(0, false, '1'); assert.equal(job, null, 'and as before not when the offer has changed'); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED'); }
+  { const { job } = start(0, true); assert.deepEqual([job.intent, job.versions, job.sources], ['exact', { openssl: '2' }, { openssl: 'openssl\twinget\t' }], 'the agent was upgraded: bound anew, with its source'); }
+  { const { f, plan, job } = start(1, true); assert.equal(job, null, 'an exact order that does not say from where'); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_UNCLEAR', 0]); }
+});
+
 test('N06: each selected package is looked at before anything starts, and missing offers are no proof', t => {
   const state = (updates, installed, more = {}) => { const f = setup(t), a = f.agent('one'); a.updates = updates; a.installed = installed; a.poll(); more.before?.(f); const plan = f.order('linux', ['one'], { packages: 'openssl\ncurl', intent: 'latest' }); f.due(); const job = a.poll(), r = f.row(plan); return { f, a, plan, job, state: r.state, report: JSON.parse(r.report ?? '{}') }; };
   // One is offered, the other proven current: both go to the host, which looks again. It never becomes "everything".

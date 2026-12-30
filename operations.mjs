@@ -258,7 +258,8 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   }
   const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
   // Bound while the agent of the host could install exact versions. (The column kept its name of the first draft.)
-  const exact=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
+  const ofExact=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
+  const unsourced=(runner,run,packages)=>{const values=expected(runner.host,run);return runner.channel==='linux'&&packages.some(id=>values[id]&&!values[id].includes('\n'));};
   /** The versions that a job of named packages is for, by run and host. They are written once and never change:
    *  by the order that chose them, otherwise when the run is offered to the host for the first time. */
   function remember(host,run,values,exact){
@@ -272,7 +273,14 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
    *  packages that stood in the way: "missing" are not offered, "unclear" have no single version. */
   function bind(runner,job,exact){
     const open={missing:[],unclear:[]};
-    if(!job.packages.length||expected(runner.host,job.id))return open;
+    if(!job.packages.length)return open;
+    // A version without its source is from before this release. Written for an older agent it says only what was
+    // offered then: an agent that installs exact versions gets this run bound anew, before its first attempt.
+    const kept=expected(runner.host,job.id);
+    if(kept){
+      if(!exact||ofExact(runner.host,job.id)||job.packages.some(id=>!kept[id])||!unsourced(runner,job.id,job.packages))return open;
+      q('DELETE FROM ops_expected WHERE host=? AND run=?').run(runner.host,job.id);
+    }
     const snap=lastScan(runner.host,runner.channel), values=Object.create(null);
     for(const id of job.packages){
       const value=bound(snap,runner.channel,id);
@@ -364,8 +372,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       return states.every(s=>s==='offered'||s==='current')?'same':states.includes('source')?'changed':'unclear';
     }
     if(!versions||packages.some(id=>!versions[id]))return 'unclear';
+    // An exact order from a test build without the source: nobody can say any more what was approved.
+    const old=unsourced(runner,run,packages);
+    if(old&&ofExact(runner.host,run))return 'unclear';
     const states=packages.map(id=>{
-      const now=bound(snap,runner.channel,id);
+      const now=(old?offered:bound)(snap,runner.channel,id);
       if(now===versions[id])return 'same';
       if((snap.updates||[]).some(o=>names(runner.channel,o,id)))return now?'changed':'unclear';
       return installed(snap,runner.channel,id,versions[id])?'installed':'changed';
@@ -444,7 +455,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact,remember,version,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();
