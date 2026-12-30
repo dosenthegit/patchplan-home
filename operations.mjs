@@ -197,7 +197,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const old=approved.split('\n').map(line=>line.split('\t'));
     return now.split('\n').every(line=>{
       const [name,source,origin]=line.split('\t'), mine=old.filter(row=>row[0]===name), addresses=mine.flatMap(row=>listOf(row[2]??''));
-      return mine.length>0&&(origin||addresses.length?listOf(origin??'').some(o=>addresses.includes(o)):listOf(source).some(s=>mine.some(row=>listOf(row[1]).includes(s))));
+      return origin||addresses.length?listOf(origin??'').some(o=>addresses.includes(o)):listOf(source).some(s=>mine.some(row=>listOf(row[1]).includes(s)));
     });
   }
   /** What the last inventory says about one package of such a job: 'offered', 'current' (proven by the package manager
