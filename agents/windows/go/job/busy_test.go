@@ -72,6 +72,7 @@ func TestWorkerResultIsSafeOnlyWithoutAnyChange(t *testing.T) {
 	for name, change := range map[string]func(*Result){
 		"W-05 W-06 partial": func(r *Result) { r.Installed = "KB5000001" }, "restart": func(r *Result) { r.Reboot = true }, "output": func(r *Result) { r.PackageOutput = "x" },
 		"state": func(r *Result) { r.State = "failed" }, "code": func(r *Result) { r.Code = "" }, "value": func(r *Result) { r.RetryDisposition = "RETRY" },
+		"changes": func(r *Result) { r.Changes = &ChangeList{} }, "outcomes": func(r *Result) { r.Outcomes = []Outcome{{}} },
 	} {
 		e, f, o := attempt(t, "windows-update")
 		r := busy

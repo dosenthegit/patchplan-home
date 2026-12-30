@@ -124,7 +124,7 @@ func TestChooseLatest(t *testing.T) {
 
 // N08: what "apk upgrade --simulate -- curl" of 2.14 and 3.0 says, and what of it is allowed.
 func TestPlanOfAPK(t *testing.T) {
-	installed, versions := map[string]string{"curl": "1-r0", "libcurl": "1-r0", "vim": "1-r0"}, map[string]string{"curl": "2-r0"}
+	installed, versions := map[string]string{"curl": "1-r0", "held": "1-r0", "libcurl": "1-r0", "vim": "1-r0"}, map[string]string{"curl": "2-r0"}
 	for plan, code := range map[string]string{
 		"(1/2) Upgrading libcurl (1-r0 -> 2-r0)\n(2/2) Upgrading curl (1-r0 -> 2-r0)\nOK: 8 MiB in 20 packages\n": "",
 		"(1/2) Installing newlib (1-r0)\n(2/2) Upgrading curl (1-r0 -> 2-r0)\nOK: 8 MiB in 21 packages":           "",
