@@ -10,6 +10,8 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { openDatabase, prepareDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
+import { reports } from '../reports.mjs';
+import { inflateSync } from 'node:zlib';
 import { jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
@@ -1466,6 +1468,16 @@ test('N10 N24: what became of each package is kept, checked and shown, and a par
   for (const bad of [got(['other', 'updated', '1', '2']), got(['openssl', 'updated'], ['openssl', 'updated']), [{ id: 'openssl', state: '<b>' }], 'openssl', Array(51).fill(outcomes[0])]) { const g = setup(t), b = g.agent('one'); b.poll(); const p = g.order('linux', ['one']); g.due(); b.report(b.take(), { ...DONE, outcomes: bad }); assert.equal(g.view(p).report.outcomes, undefined); assert.equal(g.row(p).state, 'installed'); }
   // The host has more to say than the server knew. Nothing was started, so nothing is hidden and nothing is repeated.
   for (const code of ['SOURCE_CHANGED', 'PACKAGE_NOT_INSTALLED', 'PACKAGE_HELD', 'PACKAGE_STATUS_UNKNOWN', 'PLAN_NOT_ALLOWED']) { const g = setup(t), b = g.agent('one'); b.poll(); const p = g.order('linux', ['one'], { intent: 'latest' }); g.due(); b.report(b.take(), { state: 'action', code, message: 'x' }); assert.deepEqual(ended(g, p), ['action', code, 1]); assert.match(g.view(p).report.message, /Nothing was started/); assert.equal(b.poll(), null); }
+});
+
+test('N24: the report says what was approved and what became of each package, and holds no fingerprint', async t => {
+  const f = setup(t), a = f.agent('one'), x = 'a'.repeat(32); a.updates = [{ ...offer('openssl'), origin: x }, offer('curl')]; a.poll(); const plan = f.order('linux', ['one'], { packages: 'openssl\ncurl', intent: 'latest' }); f.due();
+  a.report(a.take(), { state: 'action', code: 'PARTIAL_RESULT', message: 'x', changes: did(['openssl', '2']), outcomes: got(['openssl', 'updated', '1', '2'], ['curl', 'unchanged', '1', '1']) }); assert.equal(f.row(plan).state, 'action');
+  const service = reports(f.db, f.schedule.reportInventory, {}, () => f.now);
+  const { id } = await service.api('/api/reports', 'POST', { name: 'Weekly', recipients: [] }), pdf = await service.api('/api/reports/pdf', 'GET', {}, new URLSearchParams({ id })), bytes = Buffer.from(pdf);
+  let text = ''; for (let at = bytes.indexOf('stream\n'); at >= 0; at = bytes.indexOf('stream\n', at + 7)) { if (bytes.subarray(at - 3, at).toString() === 'end') continue; try { text += inflateSync(bytes.subarray(at + 7, bytes.indexOf('endstream', at))).toString('latin1'); } catch {} }
+  text = [...text.matchAll(/<([0-9A-Fa-f]+)> Tj/g)].map(m => Buffer.from(m[1], 'hex').toString('latin1')).join(' ').replace(/\s+/g, ' ');
+  assert.match(text, /openssl, curl \(latest allowed version\)/); assert.match(text, /Only a part of the selected packages/); assert.match(text, /openssl . updated . 1 .{1,3} 2; curl . not updated . 1/); assert.ok(!text.includes(x));
 });
 
 test('N22 N23: a recurring "latest" is fixed anew for each start, and one request is one order', t => {
