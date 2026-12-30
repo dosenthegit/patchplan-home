@@ -1640,3 +1640,29 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
   for (const code of ['CANDIDATE_CHANGED', 'PACKAGE_MANAGER_FAILED', 'QUEUE_LIMIT', 'installed after a retry']) assert.ok(codes.has(code), 'reached: ' + code);
   for (const what of ['one pilot verified', 'several pilots verified', 'bulk pilot verified', 'update with two numbers verified', 'something came along', 'full queue', 'back to a full queue', 'order refused', 'refused on the host', '"latest" installed', '"latest" refused on the host', 'pilot of "latest" verified', 'says so, but nothing happened']) assert.ok(reached[what] > 0, 'reached: ' + what + ' ' + JSON.stringify(reached));
 }, { timeout: 480000 });
+
+for (const channel of ['linux','winget','windows-update']) test('Pilot requests fresh evidence after server-side noop on busy retry: '+channel,t=>{
+  const hosts=['one','two'], f=setup(t,{hosts,os:channel==='linux'?'Linux':'Windows'});
+  const a=f.agent('one',channel), b=f.agent('two',channel), wu=channel==='windows-update';
+  const id=wu?'KB5000001':channel==='winget'?'App.One':'openssl', item=offer(id);
+  a.updates=b.updates=[item]; a.poll(); b.poll();
+  const plan=f.order(channel,hosts,{pilots:['one'],packages:id});
+  f.due(); a.busy(); f.toNext(plan); f.advance(2*minute);
+  a.updates=[]; a.installed=wu?[wuRow(id,item.identity)]:listed(id,'2');
+  assert.equal(a.poll(),null); assert.equal(f.row(plan).state,'noop');
+  f.advance(minute); assert.equal(b.poll(),null); assert.equal(gate(f,plan),'pending');
+  assert.equal(a.raw().inventoryDue,true);
+  f.advance(sec); assert.equal(a.poll(),null); f.advance(sec);
+  assert.ok(b.take()); assert.equal(gate(f,plan),'released');
+});
+
+test('A pilot asks for a new inventory also when its first offer was never answered', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two'); a.poll(); b.poll();
+  const plan = f.order('linux', ['one', 'two'], { pilots: ['one'], packages: 'openssl' });
+  // The offer is lost: the job is bound to a version, but no attempt has begun. Somebody else installs it meanwhile.
+  f.due(); assert.ok(a.poll()); f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); f.advance(3 * minute);
+  a.updates = []; a.installed = listed('openssl', '2');
+  assert.equal(a.poll(), null); assert.equal(f.row(plan).state, 'noop'); assert.equal(f.row(plan).attempt_count, 0);
+  f.advance(minute); assert.equal(b.poll(), null); assert.equal(gate(f, plan), 'pending'); assert.equal(a.raw().inventoryDue, true);
+  f.advance(sec); assert.equal(a.poll(), null); f.advance(sec); assert.ok(b.take()); assert.equal(gate(f, plan), 'released');
+});

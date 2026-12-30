@@ -1103,6 +1103,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           endTarget(run,runner.host,offers==='installed'?'noop':'action',now,offers==='installed' ?
             {message:'The ordered versions were installed while the job waited. Verified by a new complete inventory. This job started nothing.'} :
             {code:offers==='unclear'?'CANDIDATE_UNCLEAR':'CANDIDATE_CHANGED',message:localResultMessages[offers==='unclear'?'CANDIDATE_UNCLEAR':'CANDIDATE_CHANGED']});
+          // A pilot needs evidence strictly newer than the server-side noop, even in the same poll.
+          if (offers==='installed' && query('SELECT 1 FROM schedule_pilot WHERE run_id=? AND host=?').get(run,runner.host))
+            queueInventory(runner.host,runner.channel,now);
           recordAgentEvent(runner,now,candidate.attempt_count?'retries ended':'job ended',candidate.name+': '+(offers==='installed'?'already installed':offers==='unclear'?'cannot be identified':'no longer offered')+': '+versionList(candidate)+'. No further attempt.');
           return {job:null,...inventoryFields};
         }

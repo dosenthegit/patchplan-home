@@ -1,5 +1,9 @@
 # Changelog
 
+## After 3.4.1 — no new version
+
+- A pilot whose job ended because the ordered versions had been installed meanwhile now asks for the new inventory that it needs. Before, the other hosts could wait for it until the start window closed, and the rollout was then paused.
+
 ## 3.4.1 — 2026-12-30
 
 Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchanged. Agent protocol 1 with optional additions; database schema 3. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-340-to-341).
