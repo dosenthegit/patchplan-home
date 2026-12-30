@@ -172,10 +172,72 @@ export function example() {
 }
 
 export const jobStates = {
-  scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Started','blue'], installed:['Installed','green'], verified:['Verified','green'],
+  scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Running','blue'], installed:['Installed','green'], verified:['Verified','green'],
   failed:['Failed','red'], action:['Action required','amber'], unknown:['Verification required','amber'],
   missed:['Start window missed','amber'], cancelled:['Cancelled','neutral'], noop:['No changes needed','neutral']
 };
 export function jobStatus(state) {
   return Object.hasOwn(jobStates,state) ? jobStates[state] : [state==='None'?'No job':state||'—','neutral'];
+}
+// Why a job waits, in the words of the server's own dispatch rules. A reason that this page does not know is
+// shown as such, never as an installation that runs.
+const waitTexts = {
+  busy:['Waiting for package manager','Another package operation was active on the host. Nothing was started. The job is tried again by itself.'],
+  offered:['Waiting for agent','The job is offered to the agent. It starts when the agent confirms it.'],
+  ready:['Waiting for agent','The job starts when the agent makes contact and its local policy allows it.'],
+  contact:['Waiting for agent','The agent has not made contact in the last five minutes. Later jobs of another channel can pass this one.'],
+  agent:['Waiting for agent','The agent no longer reports that it can retry a job safely. Upgrade it on the host.'],
+  hold:['Waiting for agent','An agent of this host reports a local hold. No channel changes the host before a local administrator has checked it and released the hold there.'],
+  blocked:['Queued','Another job of this host is offered, running or needs verification.'],
+  queue:['Queued','Jobs of a host run one at a time, the oldest first.'],
+  pause:['Queued','The local Guard admits one job per minute and channel.'],
+  parallel:['Queued','The concurrency limit of this run is reached.'],
+  delay:['Queued','The delay between hosts runs from when the previous host started its job, or when the job ended there without a start.'],
+  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet. That takes a complete inventory after their jobs that shows everything that the jobs were for and changed, and no other change going on there.'],
+  window:['Waiting for maintenance window','No maintenance window is open for this host.'],
+  inventory:['Waiting for inventory','A complete and current inventory of the host is needed first.'],
+  permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Action required at the next contact.']
+};
+export const waitReasons = Object.keys(waitTexts);
+/** {label, text} for a waiting result, or null. "time" formats an instant. Texts are plain; the page escapes them. */
+export function jobWait(row, time) {
+  if (row.state !== 'waiting' || !row.wait) return null;
+  const {reason, position, behind, until, detail, full} = row.wait;
+  const [label,text] = Object.hasOwn(waitTexts,reason) ? waitTexts[reason] : ['Waiting','The reason is not known to this page.'];
+  return {label, text:[text, detail, behind ? 'Next on this host: '+behind+'.' : '', position ? 'Position '+position+' on this host.' : '',
+    until ? 'Not before '+time(until)+'.' : '',
+    full ? (full.over ? 'This host has more jobs than its queue allows: '+full.waiting+' waiting, the limit is '+full.limit+'. All of them are kept.' : 'The queue of this host is full (limit '+full.limit+').')+
+      ' A new job is refused until there is room.' : ''].filter(Boolean).join(' ')};
+}
+const outcomeTexts = {updated:'updated',current:'already current',unchanged:'not updated',other:'another version is installed',offered:'offered, not started',
+  missing:'not installed on this host',held:'locked or excepted on this host',source:'offered from another source',unknown:'the host cannot confirm its state'};
+/** One line for each named package of a job. */
+export function packageLines(report) {
+  return (report?.outcomes ?? []).map(o=>[o.id, Object.hasOwn(outcomeTexts,o.state) ? outcomeTexts[o.state] : o.state,
+    o.from && o.to && o.from!==o.to ? o.from+' → '+o.to : o.to || o.from || ''].filter(Boolean).join(' · '));
+}
+// What a job is approved for, in the words of the forms and of every list.
+export const intentTexts = {
+  latest:['Latest allowed version','Updates the selected packages to the latest version that the host allows when the job runs. The version shown now can change. The package, its architecture and its source cannot.'],
+  exact:['Exact version','Installs exactly this version from this source, or nothing.'],
+  all:['All available updates','Installs whatever the host offers when it starts, within its local rights and exceptions.']
+};
+export const intentLabel = intent => Object.hasOwn(intentTexts,intent) ? intentTexts[intent][0] : '';
+/** Why a result shows no output of the package manager. */
+export function noOutput(report) {
+  return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
+    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','INTENT_UNSUPPORTED','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
+      'The package manager was not started for this job, so there is no output.' : 'No package manager output was reported for this run.';
+}
+const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};
+/** One line about the attempts of a result, and one for each of them. */
+export function jobAttempts(row, deadline, time) {
+  const a = row.attempts;
+  if (!a || !a.count) return null;
+  const waiting = row.state === 'waiting';
+  return {summary:['Attempt '+a.count+'/'+a.max, waiting && a.next ? 'next eligible '+time(a.next) : '',
+      waiting && a.retryEnds && a.retryEnds < deadline ? 'retries end '+time(a.retryEnds) : '', waiting ? 'start window ends '+time(deadline) : ''].filter(Boolean).join(' · '),
+    lines:a.history.map(h=>['#'+h.n, time(h.claimed)+(h.finished ? ' – '+time(h.finished) : ''),
+      !h.finished ? 'Running' : Object.hasOwn(attemptOutcomes,h.outcome) ? attemptOutcomes[h.outcome] : jobStatus(h.outcome)[0]+(h.message ? ' · '+h.message : ''),
+      h.late ? 'a later result was kept as evidence only' : ''].filter(Boolean).join(' · '))};
 }

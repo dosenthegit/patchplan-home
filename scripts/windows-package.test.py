@@ -116,7 +116,9 @@ def guest(cases, work, lab):
 
     def signed_files(L):
         """Every file of the package in its place, byte for byte, and the signature checked by the installed Guard."""
-        want = L.packaged('windows-amd64', *json.loads(lab['contents'])); have = json.loads(L.ps(f"$h=@{{}};Get-ChildItem -LiteralPath '{cases['G']}','{cases['A']}' -File -Force | % {{if (!$h.ContainsKey($_.Name)) {{$h[$_.Name]=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLower()}}}};$h | ConvertTo-Json"))
+        want = L.packaged('windows-amd64', *json.loads(lab['contents']))
+        # Only the files of the package: the agent holds runner.lock open whenever the task of this minute runs.
+        have = json.loads(L.ps(f"$h=@{{}};$n='{'|'.join(want)}'.Split('|');Get-ChildItem -LiteralPath '{cases['G']}','{cases['A']}' -File -Force | ? {{$n -contains $_.Name}} | % {{if (!$h.ContainsKey($_.Name)) {{$h[$_.Name]=(Get-FileHash -LiteralPath $_.FullName).Hash.ToLower()}}}};$h | ConvertTo-Json"))
         same = {n for n in want if have.get(n) == want[n]}; other = {n for n in want if n in have and have[n] != want[n]}
         need(len(same) >= 10 and not other, f'{len(same)} installed files are byte for byte those of the signed package; different: {sorted(other)}')
         status = L.maint('Status'); need(lab['key_id'] in status and cases['COMPONENTS']['guard'] in status, 'the installed tool names the approved key and the Guard version')

@@ -165,7 +165,7 @@ dialog form { display:flex; flex-direction:column; max-height:calc(100dvh - 29px
 dialog footer { display:flex; gap:9px; justify-content:flex-end; padding:11px 17px; border-top:1px solid var(--line); }
 .form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:9px; }
 .field { display:grid; gap:5px; font-size:.88rem; font-weight:650; min-width:0; }
-.field.full { grid-column:1/-1; }
+.field.full,.form-grid > p.full { grid-column:1/-1; }
 .field input,.field textarea,.field select,.picker-search input { width:100%; min-width:0; padding:7px 9px; font-size:.94rem; border:1px solid var(--line); border-radius:7px; color:var(--ink); background-color:var(--paper); font-weight:400; }
 .field select { padding-right:25px; }
 .field textarea { resize:vertical; }
@@ -451,3 +451,4 @@ body[data-page="signing"] #signing[hidden] { display:none }
 .agent-operation h3 { margin:0 0 .4rem; display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; }
 .agent-operation pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 #warnings:not(:empty){margin-bottom:.75rem}
+.job-attempts{margin:.4rem 0 0;padding-left:1.1rem}

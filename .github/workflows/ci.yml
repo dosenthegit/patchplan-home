@@ -137,7 +137,7 @@ jobs:
         arch: [amd64, arm64]
         part: [1, 2]
         include:
-          - {part: 1, cases: 'install-clean,patch-exact,interrupted-job,agent-crash,claim-abandoned,outcome-unknown,offline-repair'}
+          - {part: 1, cases: 'install-clean,patch-exact,busy-queue,last-look,interrupted-job,agent-crash,claim-abandoned,outcome-unknown,offline-repair'}
           - {part: 2, cases: 'local-policy,online-uninstall,offline-uninstall,signed-upgrade,rollback,revoked-token,tampered-package,compromised-server'}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 75

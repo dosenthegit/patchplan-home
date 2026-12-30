@@ -9,7 +9,7 @@ The guest is a real disposable VM reached over SSH. Every case starts from its c
 show is written in release/acceptance-catalogue.json; a part that could not be checked is recorded
 with L.gap() and the case then ends as PARTIAL (exit 4), never PASS. Nothing here writes evidence.
 """
-import json, os, re, shlex, sys, time
+import json, os, re, shlex, sys, time, uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +70,19 @@ for f in glob.glob('*.deb'):
 open('Packages','w').write(o)
 P
 echo 'deb [trusted=yes] file:/opt/labrepo ./' > /etc/apt/sources.list.d/lab.list''')
+    other = 'DEBIAN_FRONTEND=noninteractive apt-get -y --only-upgrade install lab-slow'  # an administrator's own use of the package manager
+    def more(self, names):
+        """Further small packages, each installed as 1.0 and offered as 2.0. After slow()."""
+        self.L.sh('''set -e; cd /opt/labrepo; for n in %s; do for v in 1.0 2.0; do mkdir -p b/DEBIAN; printf 'Package: %%s\\nVersion: %%s\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' $n $v > b/DEBIAN/control
+dpkg-deb --root-owner-group -b b ${n}_$v.deb >/dev/null; done; rm -r b; dpkg -i ${n}_1.0.deb >/dev/null; rm ${n}_1.0.deb
+printf '%%s\\nFilename: ./%%s_2.0.deb\\nSize: %%s\\nSHA256: %%s\\n\\n' "$(dpkg-deb -f ${n}_2.0.deb)" $n "$(stat -c %%s ${n}_2.0.deb)" "$(sha256sum ${n}_2.0.deb | cut -d' ' -f1)" >> Packages; done''' % ' '.join(names))
+    query = '/usr/bin/dpkg-query'
+    def newer(self, n, keep):
+        """Makes version 3.0 and returns the script that publishes it, beside 2.0 or instead of it. After more()."""
+        self.L.sh(f'''set -e; cd /opt/labrepo; mkdir -p b/DEBIAN; printf 'Package: {n}\\nVersion: 3.0\\nArchitecture: all\\nMaintainer: Lab <lab@invalid>\\nDescription: lab\\n' > b/DEBIAN/control
+dpkg-deb --root-owner-group -b b {n}_3.0.deb >/dev/null; rm -r b; printf '%s\\nFilename: ./{n}_3.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f {n}_3.0.deb)" "$(stat -c %s {n}_3.0.deb)" "$(sha256sum {n}_3.0.deb | cut -d' ' -f1)" > next''')
+        # With the time and, for "instead", the size of before: APT must not take its cache of the old index for current.
+        return 'cd /opt/labrepo; t=$(stat -c %Y Packages)\n' + ('' if keep else f"awk -v RS= -v ORS='\\n\\n' '!/^Package: {n}\\n/' Packages > left; cat left > Packages; rm {n}_2.0.deb\n") + 'cat next >> Packages; touch -d @$t Packages'
 
 
 class Rpm:
@@ -86,6 +99,13 @@ printf '%s' {shlex.quote(slow_script(seconds))} > slow
 mk() {{ printf 'Name: lab-slow\\nVersion: %s\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nlab\\n%%files\\n' $1 > lab.spec; [ -z "$2" ] || {{ printf '%%%%post\\n' >> lab.spec; tail -n +2 slow >> lab.spec; }}
  rpmbuild -bb --define '_rpmdir /opt/labrepo' lab.spec >/dev/null 2>&1; }}
 mk 1.0 ''; rpm -q lab-slow >/dev/null 2>&1 || rpm -i /opt/labrepo/noarch/lab-slow-1.0-1.noarch.rpm; rm -rf /opt/labrepo/noarch; mk 2.0 slow; createrepo_c -q /opt/labrepo''')
+    def more(self, names):
+        self.L.sh('''set -e; cd /root; for n in %s; do for v in 1.0 2.0; do printf 'Name: %%s\\nVersion: %%s\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%%%description\\nlab\\n%%%%files\\n' $n $v > more.spec
+rpmbuild -bb --define '_rpmdir /opt/labrepo' more.spec >/dev/null 2>&1; done; rpm -i /opt/labrepo/noarch/$n-1.0-1.noarch.rpm; rm /opt/labrepo/noarch/$n-1.0-1.noarch.rpm; done; createrepo_c -q /opt/labrepo''' % ' '.join(names))
+    query = '/usr/bin/rpm'
+    def newer(self, n, keep):
+        self.L.sh(f'''set -e; cd /root; printf 'Name: {n}\\nVersion: 3.0\\nRelease: 1\\nSummary: lab\\nLicense: MIT\\nBuildArch: noarch\\n%%description\\nlab\\n%%files\\n' > more.spec; rpmbuild -bb --define '_rpmdir /opt/labnext' more.spec >/dev/null 2>&1''')
+        return f'mv /opt/labnext/noarch/{n}-3.0-1.noarch.rpm /opt/labrepo/noarch/\n' + ('' if keep else f'rm /opt/labrepo/noarch/{n}-2.0-1.noarch.rpm\n') + 'createrepo_c -q /opt/labrepo'
 
 
 class Dnf(Rpm):
@@ -101,6 +121,7 @@ class Dnf(Rpm):
         return {n: v.split(':')[-1] for n, v in rows}
     def audit(self): return '' if self.L.sh('dnf -q check', ok=False).returncode == 0 else 'dnf check reports problems'
     def kernel_files(self, k): return [f'/boot/vmlinuz-{k}', f'/boot/initramfs-{k}.img']
+    other = 'dnf -y upgrade lab-slow'
     def slow(self, seconds): self.build(seconds); self.L.sh("printf '[lab]\\nname=lab\\nbaseurl=file:///opt/labrepo\\ngpgcheck=0\\nenabled=1\\nmetadata_expire=1\\n' > /etc/yum.repos.d/lab.repo")
 
 
@@ -116,6 +137,7 @@ class Zypper(Rpm):
         return dict(re.findall(r'<update [^>]*?name="([^"]+)"[^>]*?edition="(?:\d+:)?([^"]+)"', out))
     def audit(self): return '' if self.L.sh('zypper --non-interactive --no-refresh verify --dry-run', ok=False).returncode == 0 else 'zypper verify reports problems'
     def kernel_files(self, k): return [f'/boot/vmlinuz-{k}', f'/boot/initrd-{k}']
+    other = 'zypper --non-interactive update lab-slow'
     def slow(self, seconds): self.build(seconds); self.L.sh('zypper --non-interactive removerepo lab >/dev/null 2>&1; zypper --non-interactive addrepo -G -f dir:/opt/labrepo lab')
 
 
@@ -144,6 +166,11 @@ printf '%s' {shlex.quote(slow_script(seconds))} > lab-slow.post-upgrade; chmod 7
 mk() {{ printf 'pkgname=lab-slow\\npkgver=%s\\npkgrel=0\\npkgdesc=lab\\nurl=https://lab.invalid\\narch=noarch\\nlicense=MIT\\noptions="!check"\\n%s\\npackage() {{ mkdir -p "$pkgdir"/usr/share/lab; echo %s > "$pkgdir"/usr/share/lab/v; }}\\n' $1 "$2" $1 > APKBUILD; chown -R labbuild $H; su labbuild -c 'abuild -d -P $HOME/packages' >/dev/null 2>&1; }}
 [ -d $H/.abuild ] || su labbuild -c 'abuild-keygen -a -n' >/dev/null 2>&1; cp $H/.abuild/*.pub /etc/apk/keys/
 mk 1.0 ''; ls -d $H/packages/lab | grep -q . ; grep -q $H/packages/lab /etc/apk/repositories || echo $H/packages/lab >> /etc/apk/repositories; apk add -q lab-slow; mk 2.0 'install="lab-slow.post-upgrade"' ''')
+    other = 'apk upgrade -- lab-slow'
+    def more(self, names):
+        self.L.sh('''set -e; H=/home/labbuild; for n in %s; do mkdir -p $H/lab/$n; cd $H/lab/$n
+mk() { printf 'pkgname=%%s\\npkgver=%%s\\npkgrel=0\\npkgdesc=lab\\nurl=https://lab.invalid\\narch=noarch\\nlicense=MIT\\noptions="!check"\\npackage() { mkdir -p "$pkgdir"/usr/share/lab; echo %%s > "$pkgdir"/usr/share/lab/%%s; }\\n' $n $1 $1 $n > APKBUILD; chown -R labbuild $H; su labbuild -c 'abuild -d -P $HOME/packages' >/dev/null 2>&1; }
+mk 1.0; apk update -q; apk add -q $n; mk 2.0; done; apk update -q''' % ' '.join(names))
 
 
 MANAGERS = {'apt-get': Apt, 'dnf': Dnf, 'zypper': Zypper, 'apk': Apk}
@@ -183,6 +210,7 @@ class Linux(Lab):
 
     def log(self): return self.sh('tail -n 20 /var/log/patchplan-home-agent-go.log' if self.openrc else 'journalctl -u patchplan-home-agent-go -n 20 --no-pager')
     def scan(self): return self.inventory('linux', rescan=True)
+    def scan_rows(self): return next(x for x in self.api('GET', '/api/schedule/inventory?host=' + self.host)['snapshots'] if x['channel'] == 'linux')['updates']
     def exists(self, path): return self.sh(f'test -e {path}', ok=False).returncode == 0
     def hold(self): return self.sh(f'{MAINT} hold-status', ok=False).stdout
     def maint(self, *words, ok=True, **k): return self.sh(MAINT + ' ' + ' '.join(shlex.quote(w) for w in words), ok=ok, **k)
@@ -249,6 +277,12 @@ class Linux(Lab):
     def denied(self, what, code, **k):
         self.offer(**k); self.meet(); r = [x['body'] for x in self.stub_log() if x['kind'] == 'report']
         need(r and r[-1]['state'] == 'action' and r[-1].get('code') == code, f'{what}: refused locally with {code} ({r and r[-1].get("code")})')
+
+
+    def orders(self, plans):
+        """The result row of each order, as the administrator sees it."""
+        runs = {r['plan_id']: r['id'] for r in self.api('GET', '/api/schedule?host=' + self.host)['runs']}
+        return [self.api('GET', f'/api/schedule/result?id={runs[p]}&host={self.host}')['rows'][0] for p in plans]
 
 
 # ---------------------------------------------------------------------------------------------- cases
@@ -345,6 +379,87 @@ def long_running(L):
     j = L.wait_result('installed', 'verified', 'unknown', 'failed', tries=2000); need(j['state'] in ('installed', 'verified'), 'actual result reported after the long transaction')
     need(L.slow_done() and L.sh('wc -l < ' + SLOW_RUNS) == '1', 'maintainer script ran once, to its end')
     if secs < 5400: L.gap(f'duration {secs} s; the criterion is at least 90 minutes')
+
+
+def busy_queue(L):
+    """3.4.1: orders in a row while another program really uses the package manager. The jobs wait, in order; none is lost or run twice.
+    A job for a named package is not tried again with DNF and APK, so there jobs for everything wait."""
+    bound = isinstance(L.pm, (Apt, Zypper)); names = [f'lab-q{i}' for i in range(1, 6)]; short = lambda d: {k.split('.')[0]: v.split('-')[0] for k, v in d.items() if k.startswith('lab-')}
+    L.install('managed' if bound else 'full'); L.pm.slow(150); L.pm.more(names); L.scan(); before = L.pm.packages(); offers = L.pm.updates(); need({'lab-slow', *names} <= set(offers), 'six packages of the lab are due')
+    admitted = lambda: int(L.sh("find /var/lib /etc -path '*guard*' -name 'u-*' | wc -l")); start = admitted(); L.sh(f'rm -f {SLOW_START} {SLOW_DONE} {SLOW_RUNS}')
+    L.sh(f"nohup setsid sh -c '{L.pm.other}' > /root/other.log 2>&1 < /dev/null &" if L.openrc else f"systemd-run --quiet --collect --unit=external-packages sh -c '{L.pm.other}'")
+    for _ in range(120):
+        if L.sh(f'test -s {SLOW_START}', ok=False).returncode == 0: break
+        time.sleep(1)
+    need(L.slow_running(), 'another package operation runs on the host: ' + L.pm.other); shown = {u['name'].split('.')[0].split(' ')[0]: u for u in L.scan_rows()}
+    def order(n):
+        p = shown[n]['id'] or shown[n]['name']; return L.choose('linux', p, 'latest') if isinstance(L.pm, Apk) else L.choose('linux', p)
+    if bound: plans = [order(n) for n in names]
+    else:
+        named = order(names[0]); L.cycle(); r = L.orders([named])[0]; report = r.get('report') or {}
+        need(r['state'] == 'action' and r['attempts']['count'] == 1 and admitted() == start and L.pm.version(names[0]).startswith('1.0'), f'a named package is not tried again, nothing was started: {report}')
+        time.sleep(66); plans = [L.plan('linux') for _ in range(2)]
+    L.cycle(); first, *rest = L.orders(plans)
+    need(first['state'] == 'waiting' and first['attempts']['count'] == 1 and first['attempts']['history'][0]['outcome'] == 'busy' and first['wait']['reason'] == 'busy', 'the first job waits after one attempt that started nothing')
+    need(all(r['state'] == 'waiting' and r['wait']['reason'] == 'queue' and 'attempts' not in r for r in rest) and [r['wait']['position'] for r in rest] == list(range(2, len(plans) + 1)), f'the other {len(rest)} keep their places')
+    need(L.slow_running() and all(short(L.pm.packages())[n] == '1.0' for n in names), 'the other operation still runs, and no ordered package changed')
+    need(admitted() == start and not L.exists(f'{AG}/hold.json') and not L.exists(f'{AG}/pending.json'), 'no authorization was used up, no hold and no journal are left')
+    end = time.time() + 1500
+    while time.time() < end and any(r['state'] in ('waiting', 'running') for r in L.orders(plans)):
+        L.cycle(); time.sleep(5)
+        if sum(r['state'] == 'running' for r in L.orders(plans)) > 1: raise SystemExit('two jobs at a time')
+    done = L.orders(plans); want = ['installed'] * 5 if bound else ['installed', 'noop']; need([r['state'] for r in done] == want, 'all orders were carried out: ' + ' '.join(r['state'] for r in done))
+    need(L.slow_done() and L.sh(f'grep -c start {SLOW_RUNS}') == '1', 'the other operation was neither stopped nor repeated')
+    for i, r in enumerate(done): print('     ', i + 1, '; '.join(f"attempt {x['n']} {time.strftime('%H:%M:%S', time.localtime(x['claimed'] / 1000))} {x['outcome']}" for x in r['attempts']['history']))
+    claims = [r['attempts']['history'][-1]['claimed'] for r in done]
+    need(claims == sorted(claims) and min(b - a for a, b in zip(claims, claims[1:])) >= 60000, 'in the order of the orders, never two admissions in one minute')
+    h = done[0]['attempts']['history']; need(len(h) >= 2 and [x['outcome'] for x in h] == ['busy'] * (len(h) - 1) + ['installed'] and all(len(r['attempts']['history']) == 1 for r in done[1:]), f'the history shows {len(h) - 1} attempts that waited and the one that installed')
+    after = L.pm.packages(); need(short(after) == {**dict.fromkeys(names, '2.0'), 'lab-slow': '2.0'}, 'the ordered packages have the ordered version')
+    if bound: need({k for k in {*before, *after} if before.get(k) != after.get(k)} == {k for k in after if k.startswith('lab-')}, 'and nothing else changed')
+    if isinstance(L.pm, Apt): need(all(L.sh(f"grep -c ' upgrade {n}:all 1.0 2.0' /var/log/dpkg.log") == '1' for n in names), 'dpkg upgraded each of them once')
+    need(admitted() - start == len(plans), f'Guard admitted {len(plans)} jobs with {len(plans)} IDs'); need(L.pm.audit() == '', 'package database is consistent')
+
+
+def exact_version(L):
+    """3.4.1: a job for one version installs that version or nothing, also when a newer one is published after the agent has compared the
+    offers and before the package manager starts. APK takes no version, so there such a job starts nothing."""
+    names = ['lab-q1', 'lab-q2']; L.install('managed'); L.pm.slow(1); L.pm.more(names); L.scan(); before = L.pm.packages()
+    shown = {u['name'].split('.')[0].split(' ')[0]: u['id'] or u['name'] for u in L.scan_rows()}; versions = lambda: [L.pm.version(n).split('-')[0] for n in names]
+    final = ('installed', 'verified', 'failed', 'action', 'unknown', 'noop')
+    if isinstance(L.pm, Apk):
+        row = next(h for h in L.api('GET', '/api/schedule/patches/hosts?channel=linux&package=' + shown[names[0]])['hosts'] if h['host'] == L.host)
+        need(not row['selectable'] and 'Alpine' in row['reason'] and row['latestId'], 'Patches offers no order for one version, only for the latest one')
+        L.plan('linux', [shown[names[0]]]); j = L.wait_result(*final); need(j['state'] == 'action' and j['report']['code'] == 'CANDIDATE_UNCLEAR' and L.pm.packages() == before, 'a named package of a schedule is refused, nothing changed'); return
+    # The agent reads the package database as root after the comparison and before the start: at that moment the repository changes.
+    q = L.pm.query; L.sh(f'mv {q} {q}.lab; cat > {q}; chmod 755 {q}', stdin=f'''#!/bin/sh
+if [ "$(id -u)" = 0 ] && [ -f /opt/labpublish ]; then mv /opt/labpublish /opt/labpublished; sh -e /opt/labpublished >/dev/null 2>&1 || touch /opt/labbroken; fi
+exec {q}.lab "$@"
+''')
+    try:
+        for n, keep, start in ((names[0], True, lambda p: L.plan('linux', [p])), (names[1], False, lambda p: L.choose('linux', p))):
+            script = L.pm.newer(n, keep); L.sh('rm -f /opt/labpublished'); time.sleep(66 - time.time() % 1)
+            L.sh('cat > /opt/labpublish', stdin=script + '\n'); start(shown[n])  # in this order: the timer of the host can take the job at once
+            j = L.wait_result(*final); need(L.exists('/opt/labpublished') and not L.exists('/opt/labbroken'), f'{n} 3.0 was published between the comparison and the start')
+            need((j.get('report') or {}).get('code') not in ('CANDIDATE_CHANGED', 'CANDIDATE_UNCLEAR'), 'the agent had found the ordered version')
+            if keep: need(j['state'] == 'installed' and versions() == ['2.0', '1.0'], 'exactly the ordered version is installed, not the newer one')
+            else: need(j['state'] in ('failed', 'action') and versions() == ['2.0', '1.0'], f"the ordered version is gone: nothing is installed ({j['state']})")
+        after = L.pm.packages(); need({k.split('.')[0] for k in {*before, *after} if before.get(k) != after.get(k)} == {names[0]}, 'no other package changed'); need(L.pm.audit() == '', 'package database is consistent')
+    finally: L.sh(f'mv {q}.lab {q}')
+
+
+def latest_version(L):
+    """3.4.1: a job for the latest allowed version installs what the host offers when it starts, for the selected package only.
+    A package that is current is proven so, and one from another source is not installed."""
+    names = ['lab-q1', 'lab-q2']; L.install('managed'); L.pm.slow(1); L.pm.more(names); L.scan(); before = L.pm.packages()
+    shown = {u['name'].split('.')[0].split(' ')[0]: u['id'] or u['name'] for u in L.scan_rows()}; first = shown[names[0]]
+    final = ('installed', 'verified', 'failed', 'action', 'unknown', 'noop'); world = lambda: L.sh('cat /etc/apk/world 2>/dev/null; true'); wanted = world()
+    L.sh('sh -e', stdin=L.pm.newer(names[0], True) + '\n'); L.choose('linux', first, 'latest')  # ordered while 2.0 is shown; the host offers 3.0
+    j = L.wait_result(*final); after = L.pm.packages(); need(j['state'] == 'installed' and L.pm.version(names[0]).startswith('3.0'), 'the newest version is installed, not the one that the page showed')
+    need({k.split('.')[0] for k in {*before, *after} if before.get(k) != after.get(k)} == {names[0]}, 'nothing else changed')
+    done = j['report']['outcomes'][0]; need(done['id'] == first and done['state'] == 'updated' and done['to'].startswith('3.0'), f'the result names the version that was really installed: {done}')
+    L.scan(); time.sleep(66); L.plan('linux', [first], intent='latest'); j = L.wait_result(*final)
+    need(j['state'] == 'noop' and j['report']['outcomes'][0]['state'] == 'current' and L.pm.packages() == after, 'the package manager itself says that it is current')
+    need(L.pm.version(names[1]).startswith('1.0') and world() == wanted and L.pm.audit() == '', 'the other package waits, local lists are unchanged, the database is consistent')
 
 
 def _interrupted(L, op, what):
@@ -541,6 +656,9 @@ def full_disk(L):
 CASES = {f.__name__.replace('_', '-'): f for f in (install_clean, inventory, local_policy, patch_selected, patch_bulk, kernel_update, reboot, interrupted_job, agent_crash, power_loss, claim_abandoned,
          outcome_unknown, offline_repair, online_uninstall, offline_uninstall, signed_upgrade, rollback, upgrade_interrupted, revoked_token, tampered_package, compromised_server, full_disk)}
 CASES['long-running-install'] = long_running
+CASES['busy-queue'] = busy_queue  # 3.4.1; not in the catalogue of the extended validation: lab.py try
+CASES['exact-version'] = exact_version
+CASES['latest-version'] = latest_version
 
 if __name__ == '__main__':
     main(CASES, Linux)

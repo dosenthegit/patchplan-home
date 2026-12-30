@@ -89,12 +89,13 @@ function Get-WindowsUpdateInventory([hashtable]$Snapshot) {
                 if ($category.Type -eq 'UpdateClassification') { $category }
             })
             @{
-                id=[string]$identifier; name=[string]$row.Title; source='Windows Update'
+                id=[string]$identifier; name=[string]$row.Title; source='Windows Update'; identity=(Get-UpdateIdentity $row)
                 category=(@($categories | ForEach-Object Name) -join ', ')
                 security=(@($categories | Where-Object CategoryID -eq '0fa1201d-4330-4fa8-8ae9-b877473b6441').Count -gt 0)
                 reboot=([int]$row.InstallationBehavior.RebootBehavior -in 1,2)
             }
         })
+        $Snapshot.updateIdentities = $true
         $Snapshot.total = $scan.Updates.Count
         $Snapshot.updateState = if ([int]$scan.ResultCode -eq 2) { 'ok' } else { 'partial' }
         if ($Snapshot.updateState -eq 'partial') { $Snapshot.notes += 'Windows Update reported partial results.' }
@@ -117,7 +118,7 @@ function Get-WindowsUpdateInventory([hashtable]$Snapshot) {
             $id = Get-UpdateLabel $row
             $replacedBy = @($replacements[[string]$row.Identity.UpdateID] | Select-Object -Unique)
             $latest = if ($replacedBy.Count -eq 1) { [string]$replacedBy[0] } else { '' }
-            @{ id=$id; name=[string]$row.Title; installed=$id; latest=$latest; latestSource='Windows Update'
+            @{ id=$id; name=[string]$row.Title; installed=$id; identity=(Get-UpdateIdentity $row); latest=$latest; latestSource='Windows Update'
                 comparison=$(if ($latest) {'different'} else {'unknown'}) }
         })
         Save-InstalledPackages $Snapshot $installed $(if ([int]$scan.ResultCode -eq 2) {'ok'} else {'partial'})
@@ -157,7 +158,9 @@ function Get-WinGetSystemInventory([hashtable]$Snapshot) {
             $latest = if ($pkg.IsUpdateAvailable -or @($versions).Count -eq 1) { [string]($versions | Select-Object -First 1) } else { '' }
             $current = [string]$pkg.InstalledVersion
             @{id=[string]$pkg.Id;name=[string]$pkg.Name;installed=$current;latest=$latest;latestSource=[string]$pkg.Source
-              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'}) }
+              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'})
+              # WinGet offers no update, and the newest version of the catalog is the installed one.
+              current=[bool]($candidate -and $pkg.PSObject.Properties['IsUpdateAvailable'] -and $pkg.IsUpdateAvailable -eq $false -and $current -ceq [string]$candidate) }
         })
         Save-InstalledPackages $Snapshot $installed 'ok'
         if (@($Snapshot.updates | Where-Object { -not $_.id -or -not $_.candidate }).Count) {

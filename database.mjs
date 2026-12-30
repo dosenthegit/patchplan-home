@@ -11,9 +11,10 @@ import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 export const applicationId = 0x50504833; // "PPH3"
-export const schemaVersion = 1;
+export const schemaVersion = 3;
 // {to: <schema number>, sql: <statements>} for every step after schema 1, in order.
-export const migrations = [];
+const file = n => readFileSync(new URL('./database/migrate-'+n+'.sql',import.meta.url),'utf8');
+export const migrations = [{to:2,get sql(){ return file(2); }},{to:3,get sql(){ return file(3); }}];
 
 const pragma = (db,name) => db.prepare('PRAGMA '+name).get()[name];
 const objects = db => db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n;
@@ -28,6 +29,10 @@ export function databaseState(db, target = schemaVersion) {
   if (version > target || version < 1)
     throw Error('PPH_DATABASE_NEWER: The database has schema '+version+', this release supports up to '+target+'. It was not changed. '+
       'Use the newer release, or restore a snapshot that was taken before the upgrade.');
+  // Schema 2 of an unpublished test build (0d99b22) had another ops_expected. It is refused like any unknown one.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='schedule_attempt'").get() && !db.prepare("SELECT 1 FROM pragma_table_info('ops_expected') WHERE name='ordered'").get())
+    throw Error('PPH_DATABASE_UNSUPPORTED: The database was written by an unpublished test build of 3.4.1. It was not changed. '+
+      'Restore the copy from before that build, or start with an empty data volume.');
   return version === target ? 'current' : 'older';
 }
 

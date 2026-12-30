@@ -1,5 +1,88 @@
 # Changelog
 
+## 3.4.1 — not published yet
+
+Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchanged. Agent protocol 1 with optional additions; database schema 3. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-340-to-341).
+
+### A busy package manager is waited for
+
+- When another package operation runs on the host, a job no longer ends as *Action required*. It waits and is tried again by itself: at most six attempts, 60 to 330 seconds apart, started at most 30 minutes after the first busy answer, and never after the start window of the job. This needs agent 3.4.1. A host with 3.3.0 works as before: busy ends the job.
+- It is tried again only when the agent states that nothing was started and that the other operation is confirmed. A denial by the local policy or Guard, a host that cannot be read, a partial result, a failed or an unknown installation is never repeated. Restarts are never repeated.
+- Every attempt has an ID of its own, so Guard admits it anew with everything that it checks. Guard, its replay protection and its limits are unchanged.
+- Every attempt of a job, the first one too, is for the same versions. It needs an inventory from after the busy answer. When the versions are already installed the job ends as *No changes needed*; when other ones are offered it ends as *Action required*. Exceptions of earlier attempts stay in force.
+- Hosts with the *restricted* profile get no automatic retry: their local signature is bound to one job ID.
+- A job that names packages is not retried with DNF and WinGet, until real Fedora, RHEL and Windows have confirmed it, and never with APK.
+
+### Three clear choices: latest allowed version, exact version, everything
+
+- **Latest allowed version** is the new default for named packages, in *Patches* and in a schedule. The selected packages, and nothing else, go to the newest version that the host itself allows when the job starts. A newer version than the page showed is fine. Another source, architecture or product is not: then nothing is started (`SOURCE_CHANGED`).
+- **Exact version** is what 3.4.1 already did for an order from *Patches*: this version from this source, or nothing.
+- **All available updates** stays a choice of its own with its own confirmation and its own local right.
+- The choice is stored with the schedule and with every run, travels to the agent and is checked there again. A job whose fields do not fit it is refused as a whole, so a missing field never means "everything". Nothing changes its meaning by itself: schedules from before the upgrade stay *exact* until somebody edits them.
+- Agent 3.4.1 looks at every selected package before it starts anything. One that is not installed, locked on the host, excepted, or neither offered nor *proven* current stops the whole job, and the result says which. That no update is offered proves nothing. When everything is current the job ends as *No changes needed*, with the word of the package manager for it.
+- **Alpine Linux takes named packages again**, as *Latest allowed version*. APK is asked first what it would do. The job starts only when that is an update of the selected packages and what they need. `/etc/apk/world` and pins are never written. An exact version stays impossible there and is refused.
+- The result lists what became of each selected package. When only some could be updated the job ends as *Action required* with that list (`PARTIAL_RESULT`) and is never repeated by itself. DNF 4 can do that.
+- An agent older than 3.4.1 never gets a job for the latest allowed version (`INTENT_UNSUPPORTED`). It keeps working with exact orders and with everything, as before.
+
+### An order for an exact version
+
+
+- An order from *Patches* is for the offer that the page showed. The page sends a fingerprint of it back; if the host has another one meanwhile, also under the same version, KB and title, the server orders nothing for any host and asks for a new review.
+- If the host offers another version when the job starts, now or on a later day, nothing is installed and the job ends as *Action required* (`CANDIDATE_CHANGED`). Until 3.4.0 it took the newest. The server compares at the offer and at the claim, agent 3.4.1 again with its own fresh scan right before the installation.
+- **On Linux the package manager itself gets the exact version.** APT, DNF and Zypper install that one or end with an error, also when a repository changes after the comparison. The agent writes the version from its own scan; the server sends none into a command. APK can only take names, so on Alpine Linux such a job is refused before it starts (`CANDIDATE_UNCLEAR`); choose the latest allowed version there. For Windows Update UpdateID and revision of every update under the KB count, never KB or title; for WinGet the version and the catalog source.
+- After the installation the installed version is compared as well. Another one is never reported as the ordered one (`VERSION_NOT_CONFIRMED`; on Windows *unknown*).
+- **A schedule that names packages** is for the versions that each host offers when the run first reaches it. They are written down once and never replaced during that run, also when the offer is not claimed or the server restarts. A run for which a host does not offer every named package installs nothing there. The next run is for its own versions. *Install all* takes everything that is offered when it starts.
+- **On Linux the source belongs to the order.** The same version from another repository is another offer, from the order to the claim and on the host right before the start (`SOURCE_CHANGED`). The agent identifies a repository by a fingerprint of its address, not only by its name. DNF is asked afterwards where it took the package from, because it reads the repositories once more (`SOURCE_NOT_CONFIRMED`).
+- An agent older than 3.4.1 cannot do this. The pages say so for each host. It never gets a job that was ordered for an exact agent.
+
+### One queue per host
+
+- All changing jobs of a host run one at a time in the order of their start times, over all channels. A job that waits for the package manager keeps its place. Other hosts, inventories and scans go on.
+- Two jobs of a channel are at least 65 seconds apart, so that they never meet the limit of one admission per minute in Guard.
+- Windows Update and WinGet also exclude each other on the host itself, for the whole life of an installation, together with a channel that still has 3.3.0.
+- A local hold in one Windows channel, an unverified outcome or an unreadable journal stops changes in both (`HOST_HELD`). Inventories go on.
+- At most 100 waiting jobs per host, whatever makes them. A running job that may have to wait for the package manager keeps its place among them, so its return never makes one too many. A longer queue from an earlier version is worked off and never cut; it takes no new job until there is room. A job of a schedule or a group that comes due on a full host is not queued: that host shows *Action required* (`QUEUE_LIMIT`), the others go on.
+
+### Rollouts and what the history says
+
+- **A pilot is verified by what is installed.** Until now it was enough that the update was not offered any more. An update that was withdrawn, another version or revision, another WinGet source, or a KB inside a combined label released the other hosts. Now a complete inventory from after the job has to show exactly what the job was for. A local hold or a restart that is still due keeps the gate closed. At the end of the start window every doubt pauses the rollout, with the reason.
+- **The list of the agent counts too.** Agent 3.4.1 reports every package that a job changed, in a form for the server. A pilot for all updates, or for the latest version, is verified only when that list is complete and the inventory shows all of it: also what nobody expected and what came along. A removed package, a list that is cut off or missing, or a contradiction keeps the gate closed. An older agent sends no list, so it cannot be such a pilot.
+- **The whole pilot host has to be at rest.** The gate opens only when no other job of any pilot host is offered, running or unverified, in any channel, and an inventory has begun after the last one ended. The server asks for that inventory itself. Jobs that only wait and scans are not in the way.
+- A pilot for all Windows updates with an update of several KB numbers is verified by UpdateID and revision, in whatever order Windows names the numbers.
+- A pilot that installs all updates is verified although excepted updates remain. Only the exceptions that were in force when it started count.
+- Rollouts with pilots need agent 3.4.1 on Windows Update pilots: older ones report no revisions, so nothing can be verified.
+- The delay between hosts no longer waits forever for a host whose job ended without a start. It then runs from that end.
+- A retry gets a new scan every five minutes for every kind of incomplete inventory, also a truncated one. When its time runs out the result says what was missing (`RETRY_NOT_POSSIBLE`), and no longer always that the package manager was busy.
+- The half hour of the retries now limits the start on the host, not only the offer. It never extends the start window.
+- A start for which no host was left is part of the run history as *Skipped*, and of a report on all hosts. A missing pilot pauses the rollout.
+- The output of the package manager is shown for failed, unconfirmed and unknown installations too. Addresses, passwords, tokens and long keys are hidden.
+
+### Pages and policy
+
+- A waiting job says why it waits, its place, its attempts and the next possible time. The attempts stay visible after the end.
+- `busyRetries` in the server policy (0–5, default 5) lowers the number of retries or switches them off, at once also for jobs that wait.
+
+### Agents
+
+- **A Debian or Ubuntu host with the package unattended-upgrades was busy forever**, so every job ended with `PACKAGE_MANAGER_BUSY`. The service of that package waits for a shutdown all the time, and the agent took it for a running update. Fixed in agent 3.4.1; a server upgrade alone does not help.
+- A package manager that cannot be examined is reported as such (`PACKAGE_STATE_UNREADABLE`) instead of as busy. An ended process that nobody collected no longer counts as activity.
+- Right before the first change both agents ask again for the start window of the job, their own settings, Guard's rights and integrity check and Guard's hours. The preparation can take many minutes; a job whose window has closed by then installs nothing. An installation that has started is never stopped.
+- Windows: an installation without a final answer (an error of the call, an aborted or partial result, a failure with an open restart, WinGet *Ok* without the expected version) is *unknown*. The rest of the job is not started and the host holds itself until a local administrator has checked it. It used to end as *Failed* or *Action required*, and the next update was started.
+- A new boot no longer settles an unknown Windows installation by its KB. The exact update has to be installed.
+- **openSUSE hosts never showed an update:** the agent looked for the list in the wrong place of Zypper's answer and reported a complete inventory without updates. An answer without the list now makes the inventory incomplete.
+- On Linux local policy, integrity and activity are checked before Guard uses up the job ID.
+
+- **DNF 4 could look at repository data up to two days old.** The account of the scan keeps its own copy, and only the one of root was refreshed. Every scan refreshes it now. It also lists every repository that has a version, not only the last one.
+- The newest versions of DNF 5 are recognized again: the list came in one line.
+
+### Security
+
+- The bundled Trivy v0.77.0 is built with the OpenTelemetry OTLP exporters v1.48.0 instead of v1.47.0 (CVE-2026-162186, CVE-2026-162188, CVE-2026-162195). The published image 3.4.0 has the older ones. The build, and the CVE rule of CI, gate and publication, refuse a scanner in which one of them is missing or older.
+
+### Going back
+
+- **The copy from before a migration is no longer put in place by hand.** It would start old jobs and schedules again and accept revoked tokens. [The new procedure](docs/MAINTENANCE.md#go-back-over-a-database-schema) uses the restore of the older release.
+
 ## After 3.4.0 — no new version
 
 Server, agents, Guard and packages are unchanged.

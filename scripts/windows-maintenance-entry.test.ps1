@@ -139,6 +139,12 @@ try {
  # No second reader, sender or store of job results in PowerShell.
  foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $root 'packaging') -Filter '*.ps1')+@(Get-ChildItem -LiteralPath (Join-Path (Join-Path $root 'agents') 'windows') -Filter '*.ps1')) {
   $text=[IO.File]::ReadAllText($file.FullName)
+  # Since 3.4.1 the worker itself asks for a running Windows Installer, once, right before its first change.
+  if ($file.Name -ceq 'Runner.ps1') {
+   $question="[Threading.Mutex]::TryOpenExisting('Global\_MSIExecute', [ref]`$mutex)"
+   if ($text.IndexOf($question) -lt $text.IndexOf('function Test-InstallerTransaction {') -or $text.IndexOf($question) -gt $text.IndexOf('function Get-InstallRefusal(')) {throw 'The question for the installer is not where it belongs'}
+   $text=$text.Remove($text.IndexOf($question),$question.Length)
+  }
   if ($text -match 'Get-HomeRecoveryPlan|Send-HomeSavedResult|Save-LastResult|Global\\_MSIExecute|-Operation report') {throw "$($file.Name) handles job results beside the engine"}
   if ($file.Name -notin 'Windows-Deployment.ps1','Runner.ps1' -and $text -match "'pending-go\.json'") {throw "$($file.Name) looks at the job journal itself"}
  }

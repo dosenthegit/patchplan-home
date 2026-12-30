@@ -507,6 +507,9 @@
    ],
    "scannerTarget": "usr/local/bin/trivy",
    "scannerModules": {
+    "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc": "1.48.0",
+    "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "1.48.0",
+    "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc": "1.48.0",
     "golang.org/x/net": "0.64.0",
     "stdlib": "1.27.5"
    },
@@ -516,7 +519,10 @@
     "CVE-2026-97048",
     "CVE-2026-97049",
     "CVE-2026-97050",
-    "CVE-2026-97053"
+    "CVE-2026-97053",
+    "CVE-2026-162186",
+    "CVE-2026-162188",
+    "CVE-2026-162195"
    ]
   }
  },

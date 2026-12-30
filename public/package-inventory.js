@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.4.0';
+import {refreshed} from './workspace.js?v=3.4.1';
 import {isDemoMode} from './model.js';
 import {timeZone} from '/workspace-timezone.js';
 

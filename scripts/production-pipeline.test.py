@@ -423,7 +423,7 @@ def covered():
     return [{'Target':'fixture (alpine 3.25)','Type':'alpine','Class':'os-pkgs','Packages':[{'Name':'musl'}]},
             {'Target':'Node.js','Type':'node-pkg','Class':'lang-pkgs','Packages':[{'Name':'pdf-lib'}]},
             {'Target':'usr/local/bin/trivy','Class':'lang-pkgs','Type':'gobinary',
-             'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}]}]
+             'Packages':[{'Name':'stdlib','Version':'v1.27.5'},{'Name':'golang.org/x/net','Version':'v0.64.0'}, *({'Name': 'go.opentelemetry.io/otel/exporters/otlp/' + n, 'Version': 'v1.48.0'} for n in ('otlptrace', 'otlptrace/otlptracegrpc', 'otlpmetric/otlpmetricgrpc'))]}]
 
 
 def scan_rule(work):

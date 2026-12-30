@@ -142,7 +142,7 @@ test('a folder that cannot take the temporary copy is reported as such, not as a
 
 test('a later release migrates step by step after a verified copy; a failed step changes nothing',t=>{
   const dir=folder(t),file=join(dir,'patchplan-home.sqlite');
-  let db=openDatabase(file);
+  let db=openDatabase(file,{steps:[],target:1});
   db.exec("INSERT INTO rollout_workspace(id,revision,payload) VALUES(1,7,'{\"hosts\":[]}');INSERT INTO security_audit(at,actor,role,method,path,status) VALUES(1,'a','admin','POST','/x',200)");
   db.close();
   const steps=[{to:2,sql:'ALTER TABLE host_boot ADD COLUMN lab TEXT;'},{to:3,sql:"CREATE TABLE lab(id INTEGER PRIMARY KEY);INSERT INTO lab VALUES(1);"}];
@@ -160,8 +160,38 @@ test('a later release migrates step by step after a verified copy; a failed step
   assert.deepEqual(readdirSync(join(dir,'backups')).sort(),['before-schema-2-1.sqlite','before-schema-3-3.sqlite']);
   const copy=new DatabaseSync(join(dir,'backups/before-schema-2-1.sqlite'),{readOnly:true});
   assert.deepEqual(info(copy),[applicationId,1]);copy.close();
-  assert.throws(()=>openDatabase(file),/PPH_DATABASE_NEWER/,'no silent downgrade');
+  assert.throws(()=>openDatabase(file,{steps,target:2}),/PPH_DATABASE_NEWER/,'no silent downgrade');
   assert.throws(()=>openDatabase(file,{steps,target:5}),/Missing database migration to schema 5|to schema 4/);
+});
+
+// N04: what was approved before the upgrade stays exactly that. Only a person chooses "latest".
+test('N04: schema 3 keeps what every schedule and run was approved for, from schema 1 and from schema 2',t=>{
+  for(const from of [1,2]){
+    const dir=folder(t),file=join(dir,'patchplan-home.sqlite');let db=openDatabase(file,{steps:migrations.filter(m=>m.to<=from),target:from});
+    const plan=db.prepare("INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel,next_due) VALUES(?,?,?,?,'[{\"id\":\"h\",\"channel\":\"linux\",\"version\":\"2\",\"exact\":true}]','2027-01-01T01:00','daily',60,1,1)");
+    const run=db.prepare("INSERT INTO schedule_run(id,plan_id,due,deadline,name,action,packages,parallel) VALUES(?,?,1,2,?,?,?,1)"),result=db.prepare("INSERT INTO schedule_result(run_id,host,hostname,channel,state,reservation,reservation_expires) VALUES(?,'h','h','linux',?,?,?)");
+    const rows=[['named','linux','["openssl"]','exact'],['kb','windows-update','["KB5000001"]','exact'],['bulk','winget','[]','all'],['restart','reboot','[]','none'],['scan','trivy','[]','none']];
+    for(const [id,action,packages] of rows){plan.run(id,id,action,packages);run.run('r-'+id,id,id,action,packages);result.run('r-'+id,id==='named'?'waiting':'installed',id==='named'?'abc':null,id==='named'?99:null);}
+    const before=db.prepare('SELECT * FROM schedule_result ORDER BY rowid').all().map(({retry_protocol,active_attempt_id,attempt_count,first_claimed,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,excluded,...row})=>row);db.close();
+    db=openDatabase(file,{clock:()=>5});assert.deepEqual(info(db),[applicationId,3]);
+    for(const table of ['schedule_plan','schedule_run'])assert.deepEqual(db.prepare('SELECT action,intent FROM '+table+' ORDER BY rowid').all().map(r=>r.intent),rows.map(r=>r[3]),table+' from schema '+from);
+    assert.equal(JSON.parse(db.prepare("SELECT targets FROM schedule_plan WHERE id='named'").get().targets)[0].version,'2','the chosen version stays');
+    assert.deepEqual(db.prepare('SELECT * FROM schedule_result ORDER BY rowid').all().map(row=>Object.fromEntries(Object.entries(row).filter(([key])=>key in before[0]))),before);
+    assert.throws(()=>db.exec("UPDATE schedule_plan SET intent='everything'"),/CHECK/);assert.equal(readdirSync(join(dir,'backups')).length,1);
+    db.exec("INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel) VALUES('forgotten','x','linux','[]','[]','x','once',60,1)");
+    assert.equal(db.prepare("SELECT intent FROM schedule_plan WHERE id='forgotten'").get().intent,'exact','the default is the narrowest');db.close();
+  }
+});
+
+test('X-10: the schema 2 of an unpublished test build is refused unchanged',t=>{
+  const dir=folder(t),file=join(dir,'patchplan-home.sqlite');
+  const sql=migrations[0].sql,column=/^ALTER TABLE ops_expected ADD COLUMN ordered .*$/m;
+  assert.match(sql,column);
+  openDatabase(file,{steps:[{to:2,sql:sql.replace(column,'')}],target:2}).close();
+  const before=readFileSync(file);
+  assert.throws(()=>openDatabase(file),/PPH_DATABASE_UNSUPPORTED: .*unpublished test build/);
+  assert.deepEqual(readFileSync(file),before);
+  assert.deepEqual(readdirSync(dir),['patchplan-home.sqlite']);
 });
 
 test('a snapshot of an unsupported database is not restored',async t=>{

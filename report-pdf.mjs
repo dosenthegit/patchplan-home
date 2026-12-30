@@ -1,4 +1,5 @@
 import { timeZone } from './timezone.mjs';
+import { intentLabel } from './public/model.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 const labels = { pending:'Updates reported', clear:'No updates reported', unknown:'Inventory needs attention' };
@@ -12,7 +13,7 @@ const dateFormat = new Intl.DateTimeFormat('en-GB',{ dateStyle:'medium',timeStyl
 const stamp = value => value ? dateFormat.format(value) : 'Unavailable';
 const scopeLabel = { os:'OS',site:'Site',env:'Environment',group:'Host group',team:'Team',system:'System',distribution:'Distribution' };
 const channelLabel = { linux:'Linux packages','windows-update':'Windows Update',winget:'WinGet',reboot:'Restart' };
-const outcomeLabel = {failed:'Failed',action:'Action required',unknown:'Verification pending',missed:'Missed start window'};
+const outcomeLabel = {failed:'Failed',action:'Action required',unknown:'Verification pending',missed:'Missed start window',skipped:'Skipped'};
 
 export async function makeReportPdf(definition, inventory, packages, failures, differences, vulnerability) {
   const winget=definition.kind==='winget';
@@ -150,7 +151,7 @@ export async function makeReportPdf(definition, inventory, packages, failures, d
     }
     table((winget?'WinGet issues':'Patch and restart issues')+' · last '+definition.days+' days',[['Host / job',142],['Result / date',120],['Requested scope / reported issue',245]],
       failures.rows.map(r=>[r.hostname+' / '+r.name,outcomeLabel[r.state]+' / '+stamp(r.finished),
-        (r.packages.length?r.packages.join(', '):r.action==='reboot'?'Restart':'All offered updates')+' · '+r.message.slice(0,425)]),failures.total);
+        (r.packages.length?r.packages.join(', ')+(r.intent?' ('+intentLabel(r.intent).toLowerCase()+')':''):r.action==='reboot'?'Restart':'All offered updates')+' · '+r.message.slice(0,425)]),failures.total);
     line('Requested packages identify the job scope. The agent result may only identify the specific failing package in its error message.',{color:slate});
   }
   const pages=doc.getPages();

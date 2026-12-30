@@ -259,8 +259,23 @@ class Lab:
         # Rights are validated by the server too; the local boundary is tested with the stub.
         wall = time.strftime('%Y-%m-%dT%H:%M', time.localtime(time.time() + 70))
         body = dict(name='lab ' + action, action=action, packages='\n'.join(packages), all=not packages, wall=wall, repeat='once', window=60, parallel=1,
-                    scope='selected', targets=[self.host], confirmReboot=action == 'reboot', **extra)
+                    scope='selected', targets=[self.host], confirmReboot=action == 'reboot') | extra
         pid = self.api('POST', '/api/schedule/plans', body)['id']; time.sleep(max(0, 75 - time.time() % 1)); return pid
+
+    def pilot(self):
+        """For plan(): this host is the pilot, and a second one without an agent waits for it."""
+        w = self.api('GET', '/api/workspace'); other = next(h for h in w['data']['hosts'] if h['id'] == self.host) | dict(id=str(uuid.uuid4()), name='waits-' + uuid.uuid4().hex[:8])
+        w['data']['hosts'].append(other); self.api('PUT', '/api/workspace', dict(revision=w['revision'], data=w['data'])); return dict(targets=[self.host, other['id']], pilots=[self.host])
+
+    def gate(self, plan):
+        return next(r['gateState'] for r in self.api('GET', '/api/schedule')['runs'] if r['plan_id'] == plan)
+
+    def choose(self, channel, package, intent='exact'):
+        """An order from Patches for what the page shows for this host now. The page sends the fingerprint of the offer back:
+        of the offer itself, or for the latest allowed version of its source."""
+        row = next(h for h in self.api('GET', '/api/schedule/patches/hosts?' + urllib.parse.urlencode(dict(channel=channel, package=package)))['hosts'] if h['host'] == self.host)
+        return self.api('POST', '/api/schedule/patches', dict(channel=channel, package=package, when='now', intent=intent, requestId=str(uuid.uuid4()), parallel=1,
+                                                              selected=[dict(host=self.host, version=row['version'], candidate=row['latestId' if intent == 'latest' else 'candidateId'])]))['id']
 
     def exclude(self, channel, package):
         self.api('POST', '/api/schedule/exceptions', dict(channel=channel, package=package, group='lab-' + self.host[:8], reason='lab acceptance', expires=int(time.time() * 1000) + 86400_000))

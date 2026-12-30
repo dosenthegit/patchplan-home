@@ -535,7 +535,7 @@ test('a scan request that never returns inventory times out and becomes retryabl
 
 test('patch pages clamp out-of-range requests and stale offers cannot be queued',t=>{
   const f=setup(t), token=f.register('one','winget');
-  const updates=Array.from({length:42},(_,i)=>({id:'Vendor.App'+i,candidate:'2'}));
+  const updates=Array.from({length:42},(_,i)=>({id:'Vendor.App'+i,candidate:'2',source:'winget'}));
   f.poll(token,{inventory:{system:{},updates,repos:[],updateState:'ok',repoState:'ok'}});
   const list=params=>f.api('schedule/patches',null,null,params);
   assert.equal(list({}).rows.length,40);
@@ -544,10 +544,11 @@ test('patch pages clamp out-of-range requests and stale offers cannot be queued'
   const target={channel:'winget',package:'Vendor.App1'};
   const eligible=()=>f.api('schedule/patches/hosts',null,null,target).hosts[0].selectable;
   assert.equal(eligible(),true);
+  const candidate=f.api('schedule/patches/hosts',null,null,target).hosts[0].candidateId;
   f.advance(721*minute);
   assert.equal(eligible(),false);
   assert.throws(()=>f.api('schedule/patches',{...target,requestId:crypto.randomUUID(),when:'now',parallel:1,
-    selected:[{host:'one',version:'2'}]}),error=>error.status===409);
+    selected:[{host:'one',version:'2',candidate}]}),error=>error.status===409);
 });
 
 test('after downtime a recurring job can use today’s window exactly once',t=>{
@@ -566,15 +567,16 @@ test('after downtime a recurring job can use today’s window exactly once',t=>{
 test('a report superseded by completed maintenance cannot schedule the package a second time',t=>{
   const f=setup(t), token=f.register('one','winget');
   const target={channel:'winget',package:'Vendor.App'};
-  const snapshot={system:{},updateState:'ok',repoState:'ok',updates:[{id:target.package,candidate:'2'}],repos:[]};
+  const snapshot={system:{},updateState:'ok',repoState:'ok',updates:[{id:target.package,candidate:'2',source:'winget'}],repos:[]};
   f.poll(token,{inventory:snapshot});
+  const candidate=f.api('schedule/patches/hosts',null,null,target).hosts[0].candidateId;
   f.plan('winget'); f.advance(minute);
   const job=f.poll(token);
   assert.ok(f.claim(token,job));
   f.api('runner/report',{id:job.id,state:'noop',message:'Already current'},token);
   assert.equal(f.api('schedule/patches/hosts',null,null,target).hosts[0].selectable,false);
   assert.throws(()=>f.api('schedule/patches',{...target,requestId:crypto.randomUUID(),when:'now',parallel:1,
-    selected:[{host:'one',version:'2'}]}),error=>error.status===409);
+    selected:[{host:'one',version:'2',candidate}]}),error=>error.status===409);
   assert.equal(f.api('runner/poll',{},token).inventoryDue,true);
   f.advance(minute);
   f.poll(token,{inventory:{...snapshot,updates:[]}});
@@ -941,7 +943,7 @@ test('partial Windows coverage can have offers and host installs are atomic and 
 
 test('pilot rollout waits for a new complete channel report and pauses on failure',t=>{
   for (const fail of [true,false]) {
-    const f=setup(t), pilot=f.register('one','windows-update'), production=f.register('two','windows-update');
+    const identity='00000000-0000-4000-8000-000005000001.1', f=setup(t), pilot=f.register('one','windows-update'), production=f.register('two','windows-update');
     f.inventory(pilot); f.inventory(production);
     const payload={name:'Pilot rollout',action:'windows-update',targets:['one','two'],pilots:['one'],window:60,parallel:2,
       wall:wallTime(f.time()+minute),repeat:'daily',scope:'selected',all:true};
@@ -950,11 +952,12 @@ test('pilot rollout waits for a new complete channel report and pauses on failur
     assert.equal(f.poll(production),null);
     const job=f.poll(pilot);
     assert.ok(job && f.claim(pilot,job));
-    f.api('runner/report',{id:job.id,state:fail?'failed':'installed',message:'Test outcome'},pilot);
+    f.api('runner/report',{id:job.id,state:fail?'failed':'installed',message:'Test outcome',
+      changes:{complete:true,rows:[{id:'KB5000001',identity}]}},pilot);
     assert.equal(f.poll(production),null);
     f.advance(minute);
-    f.poll(pilot,{inventory:{system:{},repos:[],updateState:'ok',repoState:'ok',total:0,updates:[]}});
-    assert.equal(Boolean(f.poll(production)),!fail);
+    f.poll(pilot,{inventory:{system:{},repos:[],updateState:'ok',repoState:'ok',total:0,updates:[],installedPackages:{state:'ok',total:1,rows:[{id:'KB5000001',name:'Update',installed:'KB5000001',identity}]}}});
+        assert.equal(Boolean(f.poll(production)),!fail);
     assert.equal(f.api('schedule').runs[0].gateState,fail?'paused':'released');
     if (fail) assert.equal(f.api('schedule').plans[0].next_due,null);
   }
@@ -1278,7 +1281,7 @@ test('no job of any origin reaches a host that is not in the inventory; policy '
   for(const [path,body] of [['schedule/plans',{name:'x',action:'reboot',targets:['one'],window:60,parallel:1,wall:wallTime(f.time()+minute),repeat:'once',scope:'selected',confirmReboot:true}],
     ['schedule/install-all',{host:'one',channel:'windows-update',confirmed:true}],
     ['schedule/install-all',{host:'one',channels:['windows-update'],confirmed:true,requestId:'0123456789abcdef'}],
-    ['schedule/patches',{channel:'windows-update',package:'KB1234567',when:'now',selected:[{host:'one',version:'KB1234567'}],requestId:'00000000-0000-4000-8000-000000000000',parallel:1}],
+    ['schedule/patches',{channel:'windows-update',package:'KB1234567',when:'now',selected:[{host:'one',version:'KB1234567',candidate:'0'.repeat(64)}],requestId:'00000000-0000-4000-8000-000000000000',parallel:1}],
     ['schedule/vulnerabilities',{host:'one',action:'scan'}],['schedule/inventory/rescan',{host:'one',channel:'windows-update'}],['schedule/runner',{host:'one',channel:'windows-update'}]])
     assert.throws(()=>f.api(path,body),{name:'Error'},path+' '+JSON.stringify(body));
   f.advance(24*60*minute);
@@ -1301,18 +1304,19 @@ test('inventory cache invalidates when a different KB replaces the previous one'
 });
 test('an interrupted KB job requires exact installed evidence and a later boot',t=>{
   const f=setup(t),token=f.register('one','windows-update');
-  const scan=installed=>f.inventory(token,{system:{boot:f.time()-minute*2},updateState:'ok',repoState:'ok',updates:[],repos:[],
-    installedPackages:{state:'ok',rows:[{name:'Update',installed}]}});
+  const update='00000000-0000-4000-8000-000000000001';
+  const scan=(revision,updates=[])=>f.inventory(token,{system:{boot:f.time()-minute*2},updateState:'ok',repoState:'ok',updates,updateIdentities:true,repos:[],
+    installedPackages:{state:'ok',rows:[{id:'KB1234567',name:'Update',installed:'KB1234567',identity:update+'.'+revision}]}});
   f.api('schedule/plans',{name:'Update',action:'windows-update',scope:'selected',targets:['one'],packages:'KB1234567',
     wall:wallTime(f.time()+minute),repeat:'once',window:60,parallel:1});
-  scan('KB1234566');f.advance(minute);
+  scan(1,[{id:'KB1234567',name:'Update',identity:update+'.2'}]);f.advance(minute);
   const job=f.poll(token);
   assert.ok(f.claim(token,job));
   f.advance(90*minute);
   f.db.prepare("UPDATE schedule_result SET state='unknown',finished=? WHERE run_id=?").run(f.time()-minute,job.id);
-  scan('KB1234566');
+  scan(1); // the same KB, but an earlier revision
   assert.equal(f.results(job.id)[0].state,'unknown');
-  scan('KB1234567');
+  scan(2);
   assert.equal(f.results(job.id)[0].state,'noop');
 });
 
