@@ -146,6 +146,8 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
       update_state=CASE WHEN runner_inventory.received=0 AND runner_inventory.update_state='unknown' THEN 'error' ELSE runner_inventory.update_state END,
       payload=CASE WHEN runner_inventory.received=0 AND runner_inventory.update_state='unknown' THEN excluded.payload ELSE runner_inventory.payload END,
       scan_requested=NULL,scan_error=excluded.scan_error,scan_error_at=excluded.scan_error_at,scan_started_at=NULL,scan_attempt=NULL,scan_offered_at=NULL`);
+  const version = db.prepare('SELECT agent_version FROM schedule_runner WHERE host=? AND channel=?');
+  const author = db.prepare("SELECT payload->>'$.by' AS by FROM runner_inventory WHERE host=? AND channel=? AND received>0 AND scan_requested IS NULL AND scan_attempt IS NULL AND scan_error_at IS NULL");
   const saveBoot = db.prepare(`INSERT INTO host_boot (host,boot) VALUES (?,?)
     ON CONFLICT(host) DO UPDATE SET boot=MAX(host_boot.boot,excluded.boot)`);
   const completed = db.prepare(`SELECT MAX(finished) AS finished FROM schedule_result
@@ -163,10 +165,17 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
       const interval = ['error','partial'].includes(row.update_state) ? 3600000 : intervalHours()*3600000;
       return time-row.received >= interval || completed.get(runner.host,runner.channel).finished > row.received;
     },
+    /** The last inventory is from another version of the agent than the one that speaks now. */
+    outgrown(runner) {
+      const row = author.get(runner.host,runner.channel), now = version.get(runner.host,runner.channel)?.agent_version;
+      return Boolean(row && now && row.by !== now);
+    },
     save(runner, snapshot, time) {
       // When the agent began to read, in this server's time. Another channel of the host can change something meanwhile.
       const begun = last.get(runner.host,runner.channel)?.scan_started_at ?? 0;
-      save.run(runner.host,runner.channel,time,snapshot.updateState,snapshot.total,JSON.stringify({...snapshot,begun}));
+      // An upgraded agent can say more about the same offers, for example where they come from.
+      const by = version.get(runner.host,runner.channel)?.agent_version ?? null;
+      save.run(runner.host,runner.channel,time,snapshot.updateState,snapshot.total,JSON.stringify({...snapshot,begun,by}));
       if (['ok','partial'].includes(snapshot.updateState)) {
         const offers=JSON.stringify(snapshot.updates.map(u=>({pkg:u.id || u.name,version:u.candidate || '',installed:u.current || '',security:Number(u.security)})));
         if (snapshot.updateState==='ok' && !snapshot.truncated) {

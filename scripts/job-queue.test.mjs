@@ -1251,6 +1251,9 @@ test('K12: the whole pilot host has to be at rest when the gate opens (RNEW2)', 
   // Running, then ended: only an inventory that began after its end counts, and it is asked for without waiting for the next interval.
   { const r = base(); first(r); const other = also(r), job = r.one.take(); assert.ok(job); second(r); held(r, /another job of it is offered, running/); r.f.advance(sec); r.one.report(job, DONE); r.f.get(''); held(r, /no complete inventory|has ended since/);
     r.one.failScan = true; r.f.advance(sec); r.one.poll(); held(r); r.one.failScan = false; r.f.advance(5 * minute); scanned(r.f, r.one, [], [...good, ...listed('curl', '2')]); freed({ ...r, f: { ...r.f, events: kind => r.f.events(kind).slice(1) } }); assert.equal(r.f.row(other).state, 'installed'); }
+  // A host that cannot scan is asked every five minutes, not at every contact.
+  { const r = base(); first(r); also(r); const job = r.one.take(); second(r); r.f.advance(sec); r.one.report(job, DONE); let asked = 0;
+    for (let i = 0; i < 36; i++) { const { inventoryDue, inventoryAttempt } = r.one.raw(); if (inventoryDue) { asked++; r.f.call('poll', { inventoryStart: inventoryAttempt }, r.one.token); r.one.raw({ inventoryAttempt, inventoryFailure: 'locked' }); } r.f.advance(20 * sec); } assert.ok(asked >= 2 && asked <= 4, 'scans in twelve minutes: ' + asked); assert.equal(gate(r.f, r.plan), 'pending'); }
   // Offered without a claim blocks until the offer lapses. A job that only waits blocks nobody.
   { const r = base(); first(r); also(r); const job = r.one.poll(); assert.ok(job); second(r); held(r, /offered/); assert.equal(r.f.row(r.plan, 'three').state, 'waiting'); r.f.advance(2 * minute + sec); r.f.get(''); assert.equal(gate(r.f, r.plan), 'released'); assert.equal(r.one.claim(job), false); }
   { const r = base(); first(r); const other = also(r); second(r); assert.equal(gate(r.f, r.plan), 'released'); assert.equal(r.f.row(other).state, 'waiting'); }
@@ -1428,6 +1431,14 @@ test('N04: a waiting job from before the upgrade keeps its contract, or asks for
   { const { f, plan, job } = start(0, false, '1'); assert.equal(job, null, 'and as before not when the offer has changed'); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED'); }
   { const { job } = start(0, true); assert.deepEqual([job.intent, job.versions, job.sources], ['exact', { openssl: '2' }, { openssl: 'openssl\twinget\t' }], 'the agent was upgraded: bound anew, with its source'); }
   { const { f, plan, job } = start(1, true); assert.equal(job, null, 'an exact order that does not say from where'); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_UNCLEAR', 0]); }
+});
+
+test('N05: an upgraded agent is asked for a new inventory before a job relies on the old one', t => {
+  const f = setup(t), a = f.agent('one', 'linux', { capable: false }), received = () => f.db.prepare('SELECT received FROM runner_inventory').get().received, x = 'a'.repeat(32); a.poll(); const at = received(); f.advance(minute); a.poll(); assert.equal(received(), at, 'the same version: no extra scan');
+  const plan = f.order('linux', ['one'], { intent: 'latest' }); f.due(); a.capable = true; a.updates = [{ ...offer('openssl'), origin: x }]; const job = a.poll(); assert.equal(received(), f.now); assert.deepEqual(job.sources, { openssl: 'openssl\twinget\t' + x }); assert.equal(f.row(plan).state, 'waiting');
+  f.advance(minute); a.raw(); f.restart(); a.raw(); assert.equal(f.db.prepare('SELECT scan_requested FROM runner_inventory').get().scan_requested, null, 'once');
+  // A failed scan is not asked for again at every contact.
+  const g = setup(t), b = g.agent('one', 'linux', { capable: false }); b.poll(); g.advance(sec); b.capable = true; b.failScan = true; b.poll(); g.advance(sec); assert.equal(b.raw().inventoryDue, false);
 });
 
 test('N06: each selected package is looked at before anything starts, and missing offers are no proof', t => {

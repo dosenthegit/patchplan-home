@@ -1055,6 +1055,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       }
       const capable=body.jobAttemptsV1===true && body.reserveJob===true;
       if (!runner.local_hold) refreshForRetry(runner,now);
+      if (body.agentVersion!==undefined && !hasResult && patchChannels.includes(runner.channel) && inventory.outgrown(runner)) queueInventory(runner.host,runner.channel,now);
       const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded, ...(body.jobAttemptsV1===true?{jobAttemptsV1:true}:{}), ...(body.jobIntentV1===true?{jobIntentV1:true}:{}) };
       if (inventoryAccepted) reviewPilots(now);
       const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now,capable);
