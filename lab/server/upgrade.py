@@ -86,7 +86,7 @@ class Server:
         if s == 200 and r.get('inventoryDue') and not r['job']:
             self.api('/api/runner/poll', dict(inventoryStart=r['inventoryAttempt']), token=token)
             s, r = self.api('/api/runner/poll', {**about, 'inventoryAttempt': r['inventoryAttempt'], 'inventory': dict(system={}, updateState='ok', repoState='ok', repos=[], total=1,
-                updates=[dict(id='curl', name='curl', current='1', candidate='2')], packageComparison=True, installedPackages=dict(state='ok', total=0, rows=[]))}, token=token)
+                updates=[dict(id='curl', name='curl', current='1', candidate='2', source='lab', origin='a' * 32)], packageComparison=True, installedPackages=dict(state='ok', total=0, rows=[]))}, token=token)
         return s, (r or {}).get('job')
 
     def restore(self):
