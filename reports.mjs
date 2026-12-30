@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import nodemailer from 'nodemailer';
 import { InputError, nextDue, wallToInstant } from './schedule.mjs';
 import { makeReportPdf } from './report-pdf.mjs';
+import { packageLines } from './public/model.js';
 import { alertRecipients, mailbox } from './operations.mjs';
 
 const day = 86_400_000;
@@ -107,12 +108,12 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
     ) SELECT *,count(*) OVER () AS total FROM rows ORDER BY hosts DESC,name COLLATE NOCASE LIMIT ?`);
   // A run without results had no host left when it was due. It belongs to no host, so only to a report on all.
   const issues = query(`
-    SELECT *,count(*) OVER () AS total FROM (SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,
+    SELECT *,count(*) OVER () AS total FROM (SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,r.intent,json_extract(q.report,'$.outcomes') AS outcomes,
       coalesce(json_extract(q.report,'$.message'),'') AS message
     FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
     WHERE r.action<>'trivy' AND q.finished>=? AND q.state IN ('failed','action','unknown','missed')
       AND q.host IN (SELECT value FROM json_each(?)) AND (?=0 OR r.action='winget')
-    UNION ALL SELECT 'No eligible hosts','skipped',r.due,r.name,r.action,r.packages,'The run was due, but none of its hosts was eligible. Nothing was started.'
+    UNION ALL SELECT 'No eligible hosts','skipped',r.due,r.name,r.action,r.packages,r.intent,NULL,'The run was due, but none of its hosts was eligible. Nothing was started.'
     FROM schedule_run r WHERE ? AND r.action<>'trivy' AND r.due>=? AND (?=0 OR r.action='winget')
       AND NOT EXISTS (SELECT 1 FROM schedule_result q WHERE q.run_id=r.id))
     ORDER BY finished DESC,hostname LIMIT ?`);
@@ -206,7 +207,7 @@ export function reports(db, readInventory, env = process.env, clock = Date.now, 
     const since=inventory.serverTime-report.days*day, everything=scopeFields.every(key=>!report.scope[key] || winget && key==='os') && !report.scope.hosts?.length;
     const failedRows=issues.all(since,JSON.stringify(inventory.details.map(h=>h.id)),Number(winget),Number(everything),since,Number(winget),detailsLimit);
     return makeReportPdf(report,inventory,{rows:pendingRows,total:pendingRows[0]?.total??0},
-      {rows:failedRows.map(row=>({...row,packages:JSON.parse(row.packages)})),total:failedRows[0]?.total??0},
+      {rows:failedRows.map(({outcomes,...row})=>({...row,packages:JSON.parse(row.packages),message:[row.message,packageLines({outcomes:JSON.parse(outcomes ?? '[]')}).join('; ')].filter(Boolean).join(' ')})),total:failedRows[0]?.total??0},
       {rows:versionRows,total:versionRows[0]?.total??0});
   }
 

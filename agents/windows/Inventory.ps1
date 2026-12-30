@@ -158,7 +158,9 @@ function Get-WinGetSystemInventory([hashtable]$Snapshot) {
             $latest = if ($pkg.IsUpdateAvailable -or @($versions).Count -eq 1) { [string]($versions | Select-Object -First 1) } else { '' }
             $current = [string]$pkg.InstalledVersion
             @{id=[string]$pkg.Id;name=[string]$pkg.Name;installed=$current;latest=$latest;latestSource=[string]$pkg.Source
-              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'}) }
+              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'})
+              # WinGet offers no update, and the newest version of the catalog is the installed one.
+              current=[bool]($candidate -and $pkg.PSObject.Properties['IsUpdateAvailable'] -and $pkg.IsUpdateAvailable -eq $false -and $current -ceq [string]$candidate) }
         })
         Save-InstalledPackages $Snapshot $installed 'ok'
         if (@($Snapshot.updates | Where-Object { -not $_.id -or -not $_.candidate }).Count) {

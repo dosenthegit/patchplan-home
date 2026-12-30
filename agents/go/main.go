@@ -1060,9 +1060,9 @@ func authorizedCommand(argv []string)bool{
  case "dnf","dnf5":
   if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh","makecache")||eq("-q","repolist","--all")||eq("-q","repo","list","--all"){return true}
   check:="check-update";if n=="dnf5"{check="check-upgrade"}
-  if eq("-q","--setopt=timeout=15","--setopt=retries=1",check)||eq("-q","--setopt=timeout=15","--setopt=retries=1",check,"--security"){return true}
+  if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh",check)||eq("-q","--setopt=timeout=15","--setopt=retries=1",check,"--security"){return true}
   if prefix("-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}\n"){return len(a)>6&&packageArgs(a[6:],200,false)}
-  if prefix("-q","repoquery","--installed","--queryformat",fromRepoFormat){return len(a)>4&&packageArgs(a[4:],50,true)}
+  if prefix("-q","repoquery","--installed","--queryformat",fromRepoFormat){return len(a)>5&&packageArgs(a[5:],50,true)}
   filters:=0
   for len(a)>0&&strings.HasPrefix(a[0],"--exclude="){if !safePatchPackage(strings.TrimPrefix(a[0],"--exclude=")){return false};a=a[1:];filters++}
   return filters<=2500&&prefix("-y","--refresh","upgrade")&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
@@ -1385,6 +1385,7 @@ func applyUpdates(offered job) result {
 	reboot:=rebootRequired(manager)||zypperReboot
 	if len(versions)>0 {
 		var all,some bool
+		if latest&&manager=="apk" { versions=apkTaken(offered,installed,updated,versions) }
 		outcomes,all,some=afterwards(manager,installed,updated,versions,outcomes)
 		ended:=result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes}
 		if some { ended.Code,ended.Message="PARTIAL_RESULT","The package manager updated only a part of the selected packages." }
@@ -1598,7 +1599,9 @@ func zypperOffers(out string) ([]zypperOffer,bool) {
 func dnfInventory(snap *inventory,installed map[string]string,updates map[string]update,packageLatest map[string]string,manager string,fresh bool) {
 	check:="check-update"; if manager=="dnf5" { check="check-upgrade" }
 	base:=[]string{manager,"-q","--setopt=timeout=15","--setopt=retries=1"}
-	out,updateErr:=runCommand(append(append([]string{},base...),check),90*time.Second)
+	// The account of the scan has a cache of its own. DNF 4 keeps it in /var/tmp and trusts it for two days, whatever
+	// was refreshed for root a moment ago.
+	out,updateErr:=runCommand(append(append([]string{},base...),"--refresh",check),90*time.Second)
 	security:=map[string]bool{}
 	securityOut,securityErr:=runCommand(append(append([]string{},base...),check,"--security"),90*time.Second)
 	parseUpdates:=func(output string,markSecurity bool) int {

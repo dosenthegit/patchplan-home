@@ -216,7 +216,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     }
     if(!mine.length)return say('missing');
     if(channel==='windows-update')return say((approved||'').split('\n').filter(Boolean).every(u=>mine.some(row=>(row.identity||'').split('.')[0]===u))&&mine.every(row=>row.identity)?'current':'unknown');
-    if(channel==='winget')return say(mine.length===1&&mine[0].comparison==='current'&&(!approved||mine[0].latestSource===approved)?'current':'unknown');
+    if(channel==='winget')return say(mine.length===1&&(mine[0].current||mine[0].comparison==='current')&&(!approved||mine[0].latestSource===approved)?'current':'unknown');
     return say(mine.every(row=>row.current)?'current':'unknown');
   }
   const latestStates=(runner,packages,values)=>{const snap=lastScan(runner.host,runner.channel);return packages.map(id=>({id,...latest(snap,runner.channel,id,values?.[id])}));};

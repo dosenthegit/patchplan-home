@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -113,7 +114,7 @@ func TestClaimAndResultCanBeRetriedWithoutInstallingTwice(t *testing.T) {
 	if err := e2.Run(context.Background(), offer2); !errors.Is(err, ErrUndelivered) || f2.installs != 1 {
 		t.Fatalf("report failure: %v, installs %d", err, f2.installs)
 	}
-	if err := e2.Run(context.Background(), nil); err != nil || f2.installs != 1 || len(f2.reports) != 4 || f2.reports[0] != f2.reports[3] {
+	if err := e2.Run(context.Background(), nil); err != nil || f2.installs != 1 || len(f2.reports) != 4 || !reflect.DeepEqual(f2.reports[0], f2.reports[3]) {
 		t.Fatalf("report replay: %v, installs %d, reports %+v", err, f2.installs, f2.reports)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(e2.Journal), "last-result-go.json")); err != nil {
@@ -544,7 +545,7 @@ func TestSavedResultReplayWithoutSideEffects(t *testing.T) {
 	if err := e.Run(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.reports) != 4 || f.reports[0] != r || f.reports[3] != r || f.installs+f.reboots+f.claims != 0 {
+	if len(f.reports) != 4 || !reflect.DeepEqual(f.reports[0], r) || !reflect.DeepEqual(f.reports[3], r) || f.installs+f.reboots+f.claims != 0 {
 		t.Fatal("unexpected replay or lost result")
 	}
 }

@@ -226,7 +226,7 @@ export const intentLabel = intent => Object.hasOwn(intentTexts,intent) ? intentT
 /** Why a result shows no output of the package manager. */
 export function noOutput(report) {
   return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
-    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
+    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','INTENT_UNSUPPORTED','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
       'The package manager was not started for this job, so there is no output.' : 'No package manager output was reported for this run.';
 }
 const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};

@@ -39,6 +39,28 @@ type Offer struct {
 	// What this job is for, by package: a WinGet version, and source, or UpdateID and revision of the updates of a KB. Only compared
 	// with the offers of this host, by the worker.
 	Versions map[string]string `json:"versions,omitempty"`
+	// What the user has approved ("latest", "exact", "all"), and for "latest" what may not change: the catalog source
+	// of a program, or the UpdateIDs of a KB. Checked by the worker (Test-JobIntent). Empty from an older server.
+	Intent  string            `json:"intent,omitempty"`
+	Sources map[string]string `json:"sources,omitempty"`
+}
+
+// Change is one update that a job installed. Outcome is what became of one named package. The worker writes both.
+type Change struct {
+	ID       string `json:"id"`
+	To       string `json:"to,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Identity string `json:"identity,omitempty"`
+}
+type ChangeList struct {
+	Complete bool     `json:"complete"`
+	Rows     []Change `json:"rows"`
+}
+type Outcome struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
 }
 
 type Result struct {
@@ -50,7 +72,9 @@ type Result struct {
 	PackageOutput string `json:"packageOutput,omitempty"`
 	Reboot        bool   `json:"reboot,omitempty"`
 	// Nothing was started and another installation is confirmed: the only result that the server may retry.
-	RetryDisposition string `json:"retryDisposition,omitempty"`
+	RetryDisposition string      `json:"retryDisposition,omitempty"`
+	Changes          *ChangeList `json:"changes,omitempty"`
+	Outcomes         []Outcome   `json:"outcomes,omitempty"`
 	// Only in the report, for a job with an attempt.
 	Reservation     string `json:"reservation,omitempty"`
 	MutationStarted *bool  `json:"mutationStarted,omitempty"`
@@ -63,7 +87,7 @@ const SafeBusy = "SAFE_PRE_MUTATION_BUSY"
 // consistent: a result that claims that nothing was started contains nothing that was.
 func (r Result) consistent() bool {
 	return r.RetryDisposition == "" || r.RetryDisposition == SafeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
-		r.Installed == "" && r.PackageOutput == "" && !r.Reboot
+		r.Installed == "" && r.PackageOutput == "" && !r.Reboot && r.Changes == nil && r.Outcomes == nil
 }
 
 // Activity is what the host says about other installations before a job starts.

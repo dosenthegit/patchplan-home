@@ -10,7 +10,7 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor',
-    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
+    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-JobSources','Test-JobIntent','Add-Evidence','New-Outcome','New-RefusedResult','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     $text = $fn.Extent.Text
@@ -75,7 +75,7 @@ $script:versions = @{}; $script:catalog = 'winget'; $script:newest = '2'; $scrip
 function Get-WinGetPackage {
     param([string]$Id,[string]$MatchOption,[switch]$AcceptSourceAgreements)
     foreach ($k in ($script:versions.Keys | Sort-Object)) { if (-not $Id -or $k -eq $Id) {
-        $p = [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=($script:versions[$k] -notin '2','2.0');Source=$script:catalog;AvailableVersions=@($script:newest,'1')}
+        $p = [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=($script:versions[$k] -notin $script:newest,'2.0');Source=$script:catalog;AvailableVersions=@($script:newest,'1')}
         Add-Method $p 'CompareToVersion' { param($v) if ([version](($this.InstalledVersion + '.0.0') -replace '^(\d+\.\d+\.\d+).*','$1') -eq [version](($v + '.0.0') -replace '^(\d+\.\d+\.\d+).*','$1')) { 'Equal' } else { 'Lesser' } }
         $p; if ($script:twice) { $p } } }
 }
@@ -94,7 +94,7 @@ function Update-WinGetPackage {
     if ($how -eq 'error, two entries') { $script:twice = $true; $how = 'InstallError' }
     if ($how -eq 'restart') { return [pscustomobject]@{Status='InstallError';RebootRequired=$true;InstallerErrorCode=3010} }
     if ($how) { return [pscustomobject]@{Status=$how;RebootRequired=$false;InstallerErrorCode=1603} }
-    $script:versions[$PSCatalogPackage.Id] = '2'
+    $script:versions[$PSCatalogPackage.Id] = $script:newest
     return [pscustomobject]@{Status='Ok';RebootRequired=$false}
 }
 
@@ -102,12 +102,12 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('patchplan-busy-' + [guid]::NewGui
 $wu = Join-Path $root 'PatchplanHomeAgent - Windows Update'; $winget = Join-Path $root 'PatchplanHomeAgent - WinGet System'
 $null = New-Item -ItemType Directory -Path $wu,$winget
 $uri = [uri]'https://example.test'
-function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null) {
+function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null,$Sources=$null,[string]$Intent='',$Excluded=$null) {
     $script:calls.Clear()
     $script:directory = if ($Channel -eq 'winget') { $winget } else { $wu }
     $script:settings = [pscustomobject]@{channel=$Channel;profile='managed';allowPatch=$true;allowPatchAll=$true;allowReboot=$true;acceptWinget=$true;acceptEulas=$true;token='t'}
     if (-not $script:keepSettings) { $script:current = $script:settings }
-    $offer = @{versions=$Versions;id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$null;attempt=2
+    $offer = @{versions=$Versions;id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$Excluded;attempt=2;sources=$Sources;intent=$Intent
         deadline=[DateTimeOffset]::UtcNow.AddSeconds(60).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress
     $offer = ConvertFrom-Json -InputObject $offer
     return (Invoke-GoOperation 'execute' $offer)
@@ -118,6 +118,11 @@ function Assert-Result([string]$What,$Result,[string]$State,[string]$Code,[bool]
         throw ("{0}: {1} calls '{2}'" -f $What,($Result | ConvertTo-Json -Compress),($script:calls -join ','))
     }
     if ($isSafe -and ($Result.installed -or $Result.packageOutput -or $Result.reboot)) { throw "$What`: a safe result contains a change" }
+}
+function Assert-Evidence([string]$What,$Result,[string]$Rows,[string]$Outcomes) {
+    $r = @($Result.changes.rows | ForEach-Object { $_['id'] + ' ' + $(if ($_['identity']) { ($_['identity'] -split '\.')[1] } else { $_['to'] + ' ' + $_['source'] }) }) -join ', '
+    $o = @($Result['outcomes'] | Where-Object { $_ } | ForEach-Object { ($_['id'],$_['state'],$_['from'],$_['to'] | Where-Object { $_ }) -join ' ' }) -join ', '
+    if (-not $Result.changes.complete -or $r -cne $Rows -or $o -cne $Outcomes) { throw ("{0}: '{1}' '{2}' {3}" -f $What,$r,$o,($Result | ConvertTo-Json -Compress -Depth 6)) }
 }
 function Open-Lock([string]$Folder) { return [IO.File]::Open((Join-Path $Folder 'executor.lock'),'OpenOrCreate','ReadWrite','None') }
 if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
@@ -235,6 +240,53 @@ try {
     Assert-Result 'a module that cannot choose a version' (Invoke-Worker 'winget' @('App.One') $app) 'action' 'CANDIDATE_UNCLEAR' $false 'guard'
     ${function:Update-WinGetPackage} = $module
     $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002')); $script:present = @()
+
+    # N01, N03, N12, N13: the latest version that this computer offers, from the approved source only.
+    $a = $script:offers[0].Identity.UpdateID.ToLowerInvariant(); $b = $script:offers[1].Identity.UpdateID.ToLowerInvariant(); $kb = @{KB5000001=$a}
+    $script:fail = @{}; $script:busy = @($false)
+    $script:offers[0].Identity.RevisionNumber = 7
+    $r = Invoke-Worker 'windows-update' @('KB5000001') $null $kb 'latest'
+    Assert-Result 'latest: another revision' $r 'installed' '' $false 'guard,isbusy,install KB5000001'; Assert-Evidence 'latest: another revision' $r 'KB5000001 7' 'KB5000001 updated'
+    foreach ($approved in $b,'') { $r = Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001=$approved} 'latest'; Assert-Result 'latest: another UpdateID' $r 'action' 'SOURCE_CHANGED' $false 'guard'; if ($r.outcomes[0].state -cne 'source') { throw 'outcome' } }
+    Assert-Result 'latest: one of two approved updates is gone' (Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001="$a`n$b"} 'latest') 'action' 'SOURCE_CHANGED' $false 'guard'
+    $script:present = @(New-Update 'KB5000001'); $script:present[0].Identity.UpdateID = $b
+    Assert-Result 'latest: one of two approved updates is installed' (Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001="$a`n$b"} 'latest') 'installed' '' $false 'guard,isbusy,install KB5000001'
+    $script:present = @(New-Update 'KB5000003'); $c = $script:present[0].Identity.UpdateID.ToLowerInvariant()
+    $r = Invoke-Worker 'windows-update' @('KB5000001','KB5000003') $null @{KB5000001=$a;KB5000003=$c} 'latest'
+    Assert-Result 'latest: one is current' $r 'installed' '' $false 'guard,isbusy,install KB5000001'; Assert-Evidence 'latest: one is current' $r 'KB5000001 7' 'KB5000001 updated, KB5000003 current'
+    $r = Invoke-Worker 'windows-update' @('KB5000003') $null @{KB5000003=$c} 'latest'; Assert-Result 'latest: current' $r 'noop' '' $false 'guard'; Assert-Evidence 'latest: current' $r '' 'KB5000003 current'
+    Assert-Result 'latest: one is unknown' (Invoke-Worker 'windows-update' @('KB5000001','KB5000009') $null @{KB5000001=$a;KB5000009=''} 'latest') 'action' 'PACKAGE_STATUS_UNKNOWN' $false 'guard'
+    Assert-Result 'latest: excepted' (Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $null @{KB5000001=$a;KB5000002=$b} 'latest' @('KB5000002')) 'action' 'PACKAGE_HELD' $false 'guard'
+    $script:fail = @{KB5000002=4}
+    $r = Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $null @{KB5000001=$a;KB5000002=$b} 'latest'
+    Assert-Result 'latest: a part' $r 'action' 'PARTIAL_RESULT' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'latest: a part' $r 'KB5000001 7' 'KB5000001 updated, KB5000002 unchanged'
+    $script:fail = @{}; $script:present = @()
+    $r = Invoke-Worker 'windows-update' @() $null $null 'all'; Assert-Result 'all' $r 'installed' '' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'all' $r 'KB5000001 7, KB5000002 1' ''
+    $script:offers[1].Identity.UpdateID = 'x'; $r = Invoke-Worker 'windows-update' @() $null $null 'all'; if ($r.changes.complete -or @($r.changes.rows).Count) { throw 'An update without an identity leaves no complete list.' }
+    $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
+
+    $script:versions = @{'App.One'='1'}; $script:newest = '3'
+    $r = Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest'
+    Assert-Result 'WinGet latest' $r 'installed' '' $false 'guard,winget App.One 3'; Assert-Evidence 'WinGet latest' $r 'App.One 3 winget' 'App.One updated 1 3'
+    $script:newest = '2'; $script:versions = @{'App.One'='1';'App.Two'='2'}
+    $r = Invoke-Worker 'winget' @('App.One','App.Two') $null @{'App.One'='winget';'App.Two'=''} 'latest'
+    Assert-Result 'WinGet latest: one is current' $r 'installed' '' $false 'guard,winget App.One 2'; Assert-Evidence 'WinGet latest: one is current' $r 'App.One 2 winget' 'App.One updated 1 2, App.Two current 2 2'
+    $r = Invoke-Worker 'winget' @('App.Two') $null @{'App.Two'='winget'} 'latest'; Assert-Result 'WinGet latest: current' $r 'noop' '' $false 'guard'; Assert-Evidence 'WinGet latest: current' $r '' 'App.Two current 2 2'
+    $script:versions = @{'App.One'='1'}
+    foreach ($case in @('private','SOURCE_CHANGED'),@('','SOURCE_CHANGED')) { Assert-Result 'WinGet latest: another source' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'=$case[0]} 'latest') 'action' $case[1] $false 'guard' }
+    Assert-Result 'WinGet latest: one is not installed' (Invoke-Worker 'winget' @('App.One','App.Nine') $null @{'App.One'='winget';'App.Nine'=''} 'latest') 'action' 'PACKAGE_NOT_INSTALLED' $false 'guard'
+    $script:twice = $true; Assert-Result 'WinGet latest: two entries' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'action' 'PACKAGE_STATUS_UNKNOWN' $false 'guard'; $script:twice = $false
+    foreach ($how in 'unchanged','other version') { $script:versions = @{'App.One'='1'}; $script:fail = @{'App.One'=$how}; Assert-Result "WinGet latest: Ok, but $how" (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'unknown' 'OUTCOME_UNKNOWN' $false 'guard,winget App.One 2' }
+    $script:versions = @{'App.One'='1'}; $script:fail = @{}
+    # A module without the parameter can still do it: the version is compared afterwards.
+    function Update-WinGetPackage { param($PSCatalogPackage,$Mode,$Scope,[switch]$AcceptPackageAgreements,[switch]$Confirm) $script:calls.Add('old module'); $script:versions[$PSCatalogPackage.Id] = '2'; return [pscustomobject]@{Status='Ok';RebootRequired=$false} }
+    Assert-Result 'WinGet latest without a version parameter' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'installed' '' $false 'guard,old module'
+    ${function:Update-WinGetPackage} = $module
+    # N05, N06: fields that do not fit what was approved start nothing. A missing one never means "everything".
+    foreach ($bad in @(@(),$null,$null,'latest'),@(@(),$null,$null,'exact'),@(@('App.One'),$null,$null,'all'),@(@('App.One'),$null,$null,'latest'),@(@('App.One'),$null,$null,'exact'),@(@('App.One'),$null,$null,'ALL'),@(@('App.One'),$app,@{'App.One'='winget'},'latest'),@(@('App.One','App.Two'),$null,@{'App.One'='winget'},'latest'),@(@('App.One'),$null,@{'App.One'='winget'},''),@(@(),$null,@{'App.One'='winget'},'all')) {
+        Assert-Result ('fields: ' + ($bad | ConvertTo-Json -Compress -Depth 3)) (Invoke-Worker 'winget' $bad[0] $bad[1] $bad[2] $bad[3]) 'action' 'GUARD_JOB_INVALID' $false ''
+    }
+    $script:versions = @{'App.One'='1';'App.Two'='1'}
 
     # W-02: a Windows Installer transaction, with the real mutex.
     $script:fail = @{}; $script:versions = @{'App.One'='1';'App.Two'='1'}

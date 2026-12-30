@@ -333,6 +333,23 @@ func afterwards(manager string, before, after, versions map[string]string, outco
 	return result, all, some
 }
 
+// apkTaken: APK chooses the version itself, so it can be a newer one than a moment before. That is what "latest" is
+// for, when it comes from an approved repository as well. Otherwise the version of the plan stays the expected one.
+func apkTaken(o job, before, after, versions map[string]string) map[string]string {
+	result := map[string]string{}
+	for name, planned := range versions {
+		result[name] = planned
+		if now := after[name]; now != planned && now != before[name] && now != "" {
+			offer := map[string]update{name: {ID: name, Name: name, Candidate: now}}
+			apkPolicy(map[string]string{name: now}, offer, map[string]bool{})
+			if approvedSource("apk", o.Sources[name], sourceLines([]update{offer[name]}, name)) {
+				result[name] = now
+			}
+		}
+	}
+	return result
+}
+
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

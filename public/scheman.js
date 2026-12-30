@@ -1,7 +1,7 @@
 import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput } from './model.js?v=3.4.1';
+import { intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.1';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -154,7 +154,7 @@ function render() {
     const status = tag(...planStates[p.status]);
     const cancellable = !p.cancelled && (p.next_due || p.waiting);
     const controls = !info.canSchedule?'':button('Edit','edit',p.id)+(cancellable?button('Cancel','cancel',p.id):'')+button('Delete','delete',p.id);
-    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates'))+
+    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates')+(p.packages.length?'<small>'+e(intentLabel(p.intent))+'</small>':''))+
       '</td><td>'+button(hostsLabel(p.targetCount),'targets',p.id)+'</td><td>'+e(recurrence[p.repeat])+'</td><td>'+time(p.next_due)+'</td><td>'+p.window_minutes+' min · '+p.parallel+' concurrent · '+(p.host_delay_minutes||0)+' min between hosts</td><td>'+status+
       '</td><td><div class="actions">'+controls+'</div></td></tr>';
   }).join('');
@@ -197,6 +197,7 @@ async function results(run, requestedPage, background = false) {
       (r.lateReport?'<p class="inventory-notes">'+e('Late agent result kept as evidence only: '+r.lateReport.state+' · '+time(r.lateReport.received)+'. It does not release the host.')+'</p>':'') : '';
     const detail = (r.report ? '<details><summary>View job result</summary><pre>'+e((r.report.code?r.report.code+'\n':'')+r.report.message)+
       (r.report.operatorNote?' '+e(r.report.operatorNote):'')+'</pre>'+
+      (r.report.outcomes?'<b>Selected packages</b><ul class="job-attempts">'+packageLines(r.report).map(line=>'<li>'+e(line)+'</li>').join('')+'</ul>':'')+
       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
         '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
@@ -228,6 +229,13 @@ function open(title, intro, html, label, handler) {
 }
 const matches = (h, action) => !h.removing && (action==='reboot'||channel(h).includes(action==='trivy'?'linux':action));
 const val = (form, key) => String(form.get(key)??'').trim();
+// What each choice means for a schedule, before it is saved.
+const scheduleTexts = {
+  latest:intentTexts.latest[1]+' Every selected package has to be installed and either offered or confirmed as current, otherwise the host starts nothing. Needs an agent of 3.4.1.',
+  exact:'Each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered any more, the host installs nothing. '+
+    'Alpine Linux cannot do that. An agent older than 3.4.1 installs what is offered at that moment.',
+  all:'All updates: whatever the host offers when it starts, within its local rights and exceptions. New packages can come along when an update needs them.'
+};
 function planForm(plan, rebootHost = null, presetAction = 'reboot') {
   if (!info?.inventory.length) return notify('Add hosts to your inventory first.');
   const available = info.inventory;
@@ -257,14 +265,15 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
     '</div><div id="host-picker"><div class="picker-search schedule-host-search"><input type="search" id="schedule-search" placeholder="Search by host, group, site or environment" aria-label="Search hosts">'+
     button('Select visible','pick','yes','')+button('Clear visible','pick','no','')+'</div><div id="target-hosts" class="picker-items"></div></div>'+
     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
-    field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
-    '<label class="field full"><span><input type="checkbox" name="all" '+(plan&&!plan.packages.length?'checked':'')+'> Install all available updates when the list is empty</span></label>'+
-    '<p class="muted full" id="package-versions">Named packages: each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered, the host installs nothing. All updates: whatever the host offers when it starts. Alpine Linux takes only jobs for all updates. An agent older than 3.4.1 installs what is offered at that moment, also for named packages.</p></div>'+
+    field('Install',combo('intent',[['latest','Selected packages · '+intentTexts.latest[0].toLowerCase()],['exact','Selected packages · '+intentTexts.exact[0].toLowerCase()],['all',intentTexts.all[0]]],
+      plan&&intentTexts[plan.intent]?plan.intent:'latest'),true)+
+    '<div class="full" id="package-names">'+field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+'</div>'+
+    '<p class="muted full" id="package-versions"></p></div>'+
     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
     'Save schedule',async form=>{
       const saved=await api(plan?'/edit':'/plans',{id:plan?.id,revision:plan?.revision,reschedule:form.has('reschedule'),name:val(form,'name'),action:val(form,'action'),wall:val(form,'wall'),repeat:val(form,'repeat'),window:Number(val(form,'window')),
         pilots:form.getAll('pilots'),dynamic:val(form,'scope')==='group' && val(form,'membership')==='dynamic',parallel:Number(val(form,'parallel')),hostDelay:Number(val(form,'hostDelay')),scope:val(form,'scope'),distribution:val(form,'distribution'),group:val(form,'group'),site:val(form,'site'),env:val(form,'env'),
-        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),all:form.has('all'),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
+        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),...(['reboot','trivy'].includes(val(form,'action'))?{}:val(form,'intent')==='all'?{packages:'',all:true,intent:'all'}:{intent:val(form,'intent')}),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
       dialog.close();
       await refresh();
       // N-10: a start time inside a daylight-saving gap moves forward; say so explicitly.
@@ -302,6 +311,9 @@ function buildPicker(initialTargets) {
   $('#host-picker').hidden=groupMode;
   $('#package-fields').hidden=['reboot','trivy'].includes(action);
   updateStartFields(form);
+  const intent=form.elements.intent.value;
+  $('#package-names').hidden=intent==='all';
+  $('#package-versions').textContent=scheduleTexts[intent];
   form.elements.packages.placeholder={linux:'openssl curl',winget:'Microsoft.PowerToys', 'windows-update':'KB5060000'}[action]||'';
   $('#target-hosts').innerHTML=eligible.map(h=>{
     const visible=[h.name,h.group,h.site,h.env,h.os].join(' ').toLowerCase().includes(search);
@@ -367,7 +379,7 @@ $('#create').addEventListener('click',()=>planForm());
 dialog.addEventListener('input',event=>{if(event.target.id==='schedule-search') buildPicker();});
 dialog.addEventListener('change',event=>{
   const target=event.target;
-  if (['action','scope','distribution'].includes(target.name)) buildPicker();
+  if (['action','scope','distribution','intent'].includes(target.name)) buildPicker();
   if (target.name==='reschedule') updateStartFields(target.form);
   if (['target','group','site','env','membership'].includes(target.name)) updateCount();
 });

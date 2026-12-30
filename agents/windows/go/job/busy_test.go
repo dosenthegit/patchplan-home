@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestBusyResultIsDeliveredAgainUnchanged(t *testing.T) {
 		t.Fatalf("%v %+v", err, f.reports)
 	}
 	for _, r := range f.reports {
-		if !safe(r, o) || r != f.reports[0] {
+		if !safe(r, o) || !reflect.DeepEqual(r, f.reports[0]) {
 			t.Fatalf("%+v", f.reports)
 		}
 	}
