@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.4.2 — not published yet
+## 3.4.2 — 2026-12-31
 
 Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-341-to-342).
 

@@ -2,7 +2,7 @@
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**The latest official production release is 3.4.1, published on 30 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.1) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-340-to-341). 3.4.1 changes the server, both agents and the packages; Guard stays 3.3.0. The database gets a new schema: read the upgrade guide first, because going back needs more than the earlier image. The source on `main` can be ahead of the published release; the [changelog](CHANGELOG.md) says which version is not published yet. The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+**The latest official production release is 3.4.2, published on 31 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.2) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-341-to-342). 3.4.2 changes only the server; its agents and packages stay 3.4.1 and Guard 3.3.0. From 3.4.0 or earlier the database gets a new schema: read [that part of the upgrade guide](docs/MAINTENANCE.md#from-340-to-341) first, because going back then needs more than the earlier image. The source on `main` can be ahead of the published release; the [changelog](CHANGELOG.md) says which version is not published yet. The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
 
 3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 
@@ -21,11 +21,11 @@ Home is a standalone, self-hosted project for Linux and Windows patch management
 
 The published server image is Linux AMD64 (x86-64). The Linux agents support AMD64 and ARM64, and the Windows agents support x64. No local build, compiler, signing key or Docker socket is required for the server.
 
-1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.1). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
-2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image of the latest published release, 3.4.1, is:
+1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.2). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
+2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image of the latest published release, 3.4.2, is:
 
    ```text
-   ghcr.io/dosenthegit/patchplan-home@sha256:4dd34e68d9e4902084713e730eacff912bb3495cabebe6661e23fe7edd92396a
+   ghcr.io/dosenthegit/patchplan-home@sha256:c899eaf3bd2dde4cafde360b80a34a0c4e0f60bc63ca03bd167799a37c058a2f
    ```
 
 3. In your deployment copy of [compose.yaml](compose.yaml), remove `build: .` and replace the `image:` value of `workspace` with that exact reference. Keep all other service settings, including UID 1000, read-only root filesystem, dropped capabilities, resource limits and the persistent `home-data` volume. Do not modify the repository copy. Keep the same project name and volume for subsequent upgrades.
