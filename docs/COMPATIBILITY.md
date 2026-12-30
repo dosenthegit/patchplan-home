@@ -1,6 +1,6 @@
 # Versions and compatibility
 
-Applies to Patchplan Home Edition 3.4.1: server, packages, Linux agent and Windows agent 3.4.1, Guard 3.3.0. 3.3.0 was the first release of this generation.
+Applies to Patchplan Home Edition 3.4.2: server 3.4.2, packages, Linux agent and Windows agent 3.4.1, Guard 3.3.0. 3.3.0 was the first release of this generation.
 
 ## What each version means
 
@@ -13,15 +13,15 @@ Applies to Patchplan Home Edition 3.4.1: server, packages, Linux agent and Windo
 | Database schema | `PRAGMA user_version` (3), identity `PRAGMA application_id` | a migration is added in `database.mjs` | Older supported schema: verified copy, then migration. Newer or unknown: refused, unchanged. |
 | Release identity | commit + SHA-256 of `RELEASE-INDEX.json` + image manifest digest | every build of a candidate | What the evidence is attested for and what is published. Tags are never an identity. |
 
-The first release of the generation had one number, 3.3.0, for everything. 3.4.0 raises only the product version: package version, programs, protocol 1 and schema 1 are unchanged, and the packages are the bytes published with 3.3.0. 3.4.1 raises everything except Guard and the protocol number: its two programs and the schema changed, Guard did not. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
+The first release of the generation had one number, 3.3.0, for everything. 3.4.0 raises only the product version: package version, programs, protocol 1 and schema 1 are unchanged, and the packages are the bytes published with 3.3.0. 3.4.1 raises everything except Guard and the protocol number: its two programs and the schema changed, Guard did not. 3.4.2 raises only the product version: the packages are the bytes published with 3.4.1. The historical *server* 3.2.3 and the unreleased candidates whose *packages* were numbered 3.2.3 are not part of this generation, so no package of this generation carries that number.
 
 ## Supported combinations
 
 | Combination | Behaviour |
 |---|---|
 | Server 3.3.x or 3.4.x with agent 3.3.0 or later, protocol 1 | Supported. A newer agent than the server's own packages is accepted. |
-| Server 3.4.1 with agent 3.4.1 | Everything, also automatic retries while the package manager is busy. |
-| Server 3.4.1 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The server compares the ordered version at the offer and the claim; the agent does not and installs what is offered at that moment. *Patches* says so for each such host. It gets no job for the latest allowed version (`INTENT_UNSUPPORTED`) and cannot be the pilot of a job for all updates: it sends no list of what it changed. The host queue and the pause between two jobs apply. An upgrade is offered. |
+| Server 3.4.1 or 3.4.2 with agent 3.4.1 | Everything, also automatic retries while the package manager is busy. |
+| Server 3.4.1 or 3.4.2 with agent 3.3.0 | Supported. The job ID is the run ID and "busy" ends the job, as before. The server compares the ordered version at the offer and the claim; the agent does not and installs what is offered at that moment. *Patches* says so for each such host. It gets no job for the latest allowed version (`INTENT_UNSUPPORTED`) and cannot be the pilot of a job for all updates: it sends no list of what it changed. The host queue and the pause between two jobs apply. An upgrade is offered. |
 | Server 3.3.x or 3.4.0 with agent 3.4.1 | Supported, for a server that is upgraded later or goes back. No automatic retry: the old server does not offer attempts and the agent then reports as 3.3.0 does. The old server knows no intent, so its jobs mean what they did there. |
 | Windows channels of one host with 3.3.0 and 3.4.1 | Supported while you upgrade. The new channel respects the lock of the old one and holds it during its own installation. The hold of either channel stops both: the server sees to it, and the new channel also asks on the host. |
 | Agent 3.4.1 with the *restricted* profile | Supported without automatic retries: the local signature names one job ID. Jobs of named packages have their exact versions as for every other agent 3.4.1. |
@@ -30,7 +30,8 @@ The first release of the generation had one number, 3.3.0, for everything. 3.4.0
 | Package 3.3.x on a host with an installation from before 3.3.0 | Refused, nothing is changed. A verified local removal is offered. |
 | Rollback on a host | One step, to the previous signed release of this generation that was installed there. |
 | Server 3.4.0 with the database of 3.3.0, and back | Supported in both directions, schema 1. Read [the upgrade notes](MAINTENANCE.md#from-330-to-340) first: 3.3.0 has no second factor. |
-| Server 3.4.1 with the database of 3.3.0 or 3.4.0 | Migrated to schema 3 after a verified copy. Every schedule keeps what it was approved for: named packages *exact*, without packages *all*. Back only through [the restore of the older release](MAINTENANCE.md#go-back-over-a-database-schema). |
+| Server 3.4.2 with the database of 3.4.1, and back | Supported in both directions, schema 3. Nothing is migrated. |
+| Server 3.4.1 or 3.4.2 with the database of 3.3.0 or 3.4.0 | Migrated to schema 3 after a verified copy. Every schedule keeps what it was approved for: named packages *exact*, without packages *all*. Back only through [the restore of the older release](MAINTENANCE.md#go-back-over-a-database-schema). |
 | Database from before 3.3.0 | Refused, not one byte is changed. Start with an empty volume and keep the old one. |
 | Older 3.3 server on a database that a newer one migrated | Refused, unchanged. [Go back](MAINTENANCE.md#go-back-over-a-database-schema) through its restore. |
 

@@ -1,4 +1,4 @@
-# Deployment-managed server policy (Home 3.4.1)
+# Deployment-managed server policy
 
 The Home server loads its policy at startup from `PATCHPLAN_SERVER_POLICY_FILE`. Without a file it uses the built-in defaults. Policy fields in Settings are intentionally read-only, even for an administrator. The SMTP test is separate and does not save alert recipients.
 

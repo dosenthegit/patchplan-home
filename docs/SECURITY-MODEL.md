@@ -132,7 +132,7 @@ The other hosts of a rollout get their job only when every pilot host has proved
 
 This is asked again for all pilots together, in the transaction that opens the gate. An open gate stays open for its run: later work on a pilot does not close it. The next start of a schedule has a gate of its own.
 
-What the job was for is kept until the rollout has been released or paused. Anything that is missing, partial or contradictory keeps the gate closed, and the end of the start window pauses the rollout. The evidence comes from the agent of the pilot itself: a compromised pilot can lie about its own host.
+What the job was for is kept until the rollout has been released, paused or cancelled. A pilot that missed its start pauses the whole schedule, also a daily or weekly one, before the next start is made: nobody has verified anything for the other hosts. Start it again with *Edit*. Anything that is missing, partial or contradictory keeps the gate closed, and the end of the start window pauses the rollout. The evidence comes from the agent of the pilot itself: a compromised pilot can lie about its own host.
 
 An agent older than 3.4.1 does not compare and installs what is offered at that moment. The server compares its last inventory, at the offer and at the claim. Its Windows Update inventory has no revisions, so an order for such a host names the KB only, as before. It gets no retry, and no job that was bound while the host had an agent that installs exact versions.
 

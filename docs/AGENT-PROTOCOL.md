@@ -27,7 +27,7 @@ Every other path under `/api/runner/` and `/install/` is 404. The server has no 
 
 Sent by the agent: `agentVersion`, `agentApi: 1`, `agentProfile`, `guardProfile`, `guardVersion` or `guardStatus`, `permissions {account, patch, bulk, reboot}`, `localHold`, optional `jobAttemptsV1`, `inventory`, `trivyEvidence` and `deliveryDiagnostic`. All of it is information for the administrator; the server cannot send it back as policy.
 
-Reply: `inventoryDue`, `inventoryAccepted`, optional `job`, optional `trivyDue`.
+Reply: `inventoryDue`, `inventoryAccepted`, optional `job`, optional `trivyDue`. The report of a failed scan (`inventoryFailure`) is only confirmed, with `inventoryFailureRecorded: true`: since server 3.4.2 it never gets a job, a reservation or a Trivy scan, because an agent may discard that reply. The next normal poll gets them.
 
 A job is offered as `{id, reservation, action, packages, excluded, deadline}` with `action` equal to the channel or `reboot`. An empty `packages` list means all updates. A job is started only by a claim, a second poll with `claim: {id, reservation}` answered by `{accepted: true}`:
 

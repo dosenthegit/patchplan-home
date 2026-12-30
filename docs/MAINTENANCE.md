@@ -47,6 +47,23 @@ Restore a snapshot: README, *Restore a backup*.
 
 Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
 
+### From 3.4.1 to 3.4.2
+
+Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps [above](#upgrade-the-server). If you come from 3.4.0 or 3.3.0, read [From 3.4.0 to 3.4.1](#from-340-to-341) too: the schema and the agents changed there.
+
+What 3.4.1 may have left behind is not changed by the upgrade. Look for it once:
+
+- A restart that is *Running* or *Verification required* although the host never restarted: check the host, then release the job in *View host results* and order the restart again.
+- *Pilot rollout paused* although the pilot was in order, or although you had cancelled the schedule: open it with *Edit* and choose a new start.
+
+What is different afterwards:
+
+- *Operations* shows *Resolved* and what it was when a later complete inventory offers no updates, or the host has restarted since a failed restart. *Verification required* never resolves by itself.
+- A pilot that missed its start while the server was stopped pauses its whole schedule, also a daily or weekly one. Open it with *Edit* and choose a new start.
+- *This schedule already ran at that time* (409): choose another start.
+
+**Back to 3.4.1** with the same volume works: put its image reference back and start. The corrected faults come back with it.
+
 ### From 3.4.0 to 3.4.1
 
 The database changes (schema 3) and both agents change. Upgrade the server first, then the hosts.
