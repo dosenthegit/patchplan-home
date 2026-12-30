@@ -859,8 +859,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     return first ? first.hostname+' has not started yet.' : undefined;
   }
   /** Why each waiting job of a host waits, by the same rules as nextJob. For the pages only. */
-  function waitReasons(host,now) {
-    const reasons=new Map(), busy=occupied(host,now), open=ops.permitted(host,now), places=queuePlaces().get(host);
+  function waitReasons(host,now,places) {
+    const reasons=new Map(), busy=occupied(host,now), open=ops.permitted(host,now);
     const full=places?.used>=queueLimit ? {waiting:places.waiting,limit:queueLimit,over:places.used>queueLimit} : undefined;
     let position=0, first=null;
     for (const row of waitingJobs(host,now,false)) {
@@ -1700,8 +1700,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const page = Math.min(requestedPage,Math.max(0,Math.ceil(total/50)-1));
       const run=query('SELECT name,deadline FROM schedule_run WHERE id=?').get(key);
       const reasons=new Map();
+      let slots;
       const wait=row=>{
-        if (!reasons.has(row.host)) reasons.set(row.host,waitReasons(row.host,now));
+        if (!reasons.has(row.host)) reasons.set(row.host,waitReasons(row.host,now,(slots??=queuePlaces()).get(row.host)));
         return reasons.get(row.host).get(row.run_id);
       };
       const history=query(`SELECT sequence,claimed_at,finished_at,outcome,code,late_report IS NOT NULL AS late FROM schedule_attempt

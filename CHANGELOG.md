@@ -3,6 +3,7 @@
 ## After 3.4.1 — no new version
 
 - A pilot whose job ended because the ordered versions had been installed meanwhile now asks for the new inventory that it needs. Before, the other hosts could wait for it until the start window closed, and the rollout was then paused.
+- *View host results* reads the queue lengths once for a page instead of once for each waiting host.
 
 ## 3.4.1 — 2026-12-30
 
