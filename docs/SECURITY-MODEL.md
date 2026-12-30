@@ -87,14 +87,26 @@ A job is tried again only while it provably has not started. The boundary is the
 
 ### Which version is installed
 
-Every job of named packages is for certain versions, from its first attempt on: those of the order in *Patches*, or those that the host offers when a run of a schedule first reaches it. Only a job for all updates takes what is offered when it starts; it is never used in place of the other. The agent compares the versions with its own scan. Then the package manager gets them as well, because a repository or another program can change the offers at any moment:
+A person chooses one of three things, and none of them can turn into another one on the way:
+
+| Choice | Fixed by the order | Decided by the host at the start |
+|---|---|---|
+| Latest allowed version | Host, channel, package, its architectures and its source | The version, by the rules of its own package manager: pins, locks, priorities, signatures |
+| Exact version | The same, and the version: from *Patches*, or what the host offers when a run of a schedule first reaches it | Nothing |
+| All available updates | Host, channel, exceptions | What is offered |
+
+For the latest version the agent makes its own scan as the unprivileged account, looks at every selected package, checks the source, and then installs exactly the version that it has just found, in the same way as an exact order. So nothing that is published in these seconds gets in without a check. APK takes no version. There the agent first asks APK for its plan and refuses everything but an update of the selected packages and what they need; if APK then takes a still newer version, its source is checked afterwards.
+
+**How far the source is checked.** Before the start: on every host, in the scan. By the package manager itself: Zypper, because the repository is in the command; APT, because it installs from the index that was just compared. DNF reads the repositories once more and cannot be told which one to use, so it is asked afterwards. WinGet gets the object of the approved catalog. Signatures and trusted keys stay what the administrator has configured; the agent adds none.
+
+For an exact order the agent compares the versions with its own scan. Then the package manager gets them as well, because a repository or another program can change the offers at any moment:
 
 | | What the package manager is told | When that is not available any more |
 |---|---|---|
 | APT | `apt-get … --no-remove -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --only-upgrade install -- name[:arch]=version` | An error, nothing is changed. The two options turn off APT's caches on disk, which can miss a change in the same second. |
-| DNF 4 and 5 | `dnf … --refresh upgrade name-epoch:version-release.arch` | An error, nothing is changed. DNF 4 still upgrades the other packages of the job to their ordered versions; the job then ends as `VERSION_NOT_CONFIRMED`. |
+| DNF 4 and 5 | `dnf … --refresh upgrade name-epoch:version-release.arch` | An error, nothing is changed. DNF 4 still upgrades the other packages of the job to their ordered versions, and has no switch against that; the job then ends as `PARTIAL_RESULT` with a list of both. |
 | Zypper | `zypper … --no-refresh install --name -- repository:name.arch=epoch:version-release` | An error, nothing is changed. `update` is not used here: it would take any package that only *provides* the name, and without the repository Zypper can take the same version from another vendor. |
-| APK | Nothing: `apk upgrade` takes names only, and `apk add name=version` would write a permanent pin into the host's own `/etc/apk/world`. | The agent refuses the job before the start (`CANDIDATE_UNCLEAR`). Use a job for all updates. |
+| APK | Nothing: `apk upgrade` takes names only, and `apk add name=version` would write a permanent pin into the host's own `/etc/apk/world`. | An exact order is refused before the start (`CANDIDATE_UNCLEAR`). The latest allowed version works, as described above. |
 | WinGet | ID, catalog source and version. The object that was compared is given to the module together with `-Version`. | A module without that parameter refuses the job. |
 | Windows Update | The compared objects themselves. UpdateID and revision of every update under the KB count, never KB or title: both stay the same when other content is published. | Each is compared again right before its installation. |
 
@@ -112,10 +124,13 @@ The page shows an offer together with an opaque fingerprint: SHA-256 over host, 
 The other hosts of a rollout get their job only when every pilot host has proved its own. For each of them:
 
 1. Its job ended as *installed* or *no changes needed*.
-2. Its agent sent a complete inventory after that, and no job has changed the host since. No agent of the host reports a hold.
+2. The whole host is at rest: no other job of it is offered, running or unverified, in any channel, no agent of it reports a hold, and no restart is still due. A complete inventory began after its job and after every other job that ended there. Jobs that only wait, inventories and Trivy scans do not count, and neither do other hosts. An offer that is not claimed is in the way for two minutes at most.
 3. If the job needs a restart, the host has started after the job.
 4. Nothing of the job is offered any more. For all updates: nothing except what was excepted when the job started.
-5. The inventory shows every version of the job as installed, by the rules above: version, UpdateID and revision, or version and source. For all updates these are the offers at the start. If the host met a later version than its last inventory, the report of the agent and the new inventory have to name the same one.
+5. The inventory shows every version of the job as installed, by the rules above: version, UpdateID and revision, or version and source. For all updates these are the offers at the start, and for the latest version what the agent says it installed.
+6. For all updates and the latest version: the agent lists every package that the job changed, completely, and the inventory shows each of them in that version from that source. Nothing was removed and nothing excepted was changed. A later version than expected is accepted only in this way. For named exact packages the same holds for whatever list there is.
+
+This is asked again for all pilots together, in the transaction that opens the gate. An open gate stays open for its run: later work on a pilot does not close it. The next start of a schedule has a gate of its own.
 
 What the job was for is kept until the rollout has been released or paused. Anything that is missing, partial or contradictory keeps the gate closed, and the end of the start window pauses the rollout. The evidence comes from the agent of the pilot itself: a compromised pilot can lie about its own host.
 

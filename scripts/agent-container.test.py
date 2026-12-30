@@ -139,6 +139,7 @@ printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpk
         need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
         need(L.gate(p) == 'pending', 'a result alone verifies no pilot'); L.scan(); need(L.gate(p) == 'released', 'the new inventory shows the ordered version')
         need(L.pm.audit() == '', 'package database is consistent'); time.sleep(66); m['CASES']['exact-version'](L)
+        time.sleep(66); m['CASES']['latest-version'](L)
     def last_look(L):
         """3.4.1: what changes on the host while apt reads its indexes counts, up to the moment before the installation and not after it."""
         L.install('managed'); L.pm.slow(100); L.scan(); before = L.pm.packages(); config, policy = '/etc/patchplan-home-agent/runner.json', '/etc/patchplan-home-guard/linux.json'

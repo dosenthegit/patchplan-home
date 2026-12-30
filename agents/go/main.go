@@ -942,6 +942,10 @@ var deliveryBackoff = []time.Duration{time.Second,2*time.Second,4*time.Second,8*
 func (a *agent) deliver(path string,e journal) (delivery,error) {
 	dir:=filepath.Dir(path)
 	p:=map[string]any{"id":e.ID,"state":e.Result.State,"code":e.Result.Code,"message":"Local result: "+e.Result.State+" (see protected host logs for details)","installed":e.Result.Installed,"packageOutput":"","reboot":e.Result.Reboot}
+	if e.Result.Changes!=nil { p["changes"]=e.Result.Changes }
+	if e.Result.Outcomes!=nil { p["outcomes"]=e.Result.Outcomes }
+	// The server takes 64 KiB. A result has to arrive; its list can say that it is not complete.
+	if b,err:=jsonMarshal(p); err==nil && len(b)>60000 && e.Result.Changes!=nil { p["changes"]=changeList{Rows:[]change{}} }
 	if e.Job!=nil && e.Job.Attempt>0 {
 		p["reservation"]=e.Job.Reservation
 		if e.Result.RetryDisposition!="" { p["retryDisposition"]=e.Result.RetryDisposition; p["mutationStarted"]=false }

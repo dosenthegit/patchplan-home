@@ -270,11 +270,12 @@ class Lab:
     def gate(self, plan):
         return next(r['gateState'] for r in self.api('GET', '/api/schedule')['runs'] if r['plan_id'] == plan)
 
-    def choose(self, channel, package):
-        """An order from Patches for what the page shows for this host now. The page sends the fingerprint of the offer back."""
+    def choose(self, channel, package, intent='exact'):
+        """An order from Patches for what the page shows for this host now. The page sends the fingerprint of the offer back:
+        of the offer itself, or for the latest allowed version of its source."""
         row = next(h for h in self.api('GET', '/api/schedule/patches/hosts?' + urllib.parse.urlencode(dict(channel=channel, package=package)))['hosts'] if h['host'] == self.host)
-        return self.api('POST', '/api/schedule/patches', dict(channel=channel, package=package, when='now', requestId=str(uuid.uuid4()), parallel=1,
-                                                              selected=[dict(host=self.host, version=row['version'], candidate=row['candidateId'])]))['id']
+        return self.api('POST', '/api/schedule/patches', dict(channel=channel, package=package, when='now', intent=intent, requestId=str(uuid.uuid4()), parallel=1,
+                                                              selected=[dict(host=self.host, version=row['version'], candidate=row['latestId' if intent == 'latest' else 'candidateId'])]))['id']
 
     def exclude(self, channel, package):
         self.api('POST', '/api/schedule/exceptions', dict(channel=channel, package=package, group='lab-' + self.host[:8], reason='lab acceptance', expires=int(time.time() * 1000) + 86400_000))

@@ -383,7 +383,7 @@ def long_running(L):
 
 def busy_queue(L):
     """3.4.1: orders in a row while another program really uses the package manager. The jobs wait, in order; none is lost or run twice.
-    A job for a named package is not tried again with DNF, and not at all with APK, so there jobs for everything wait."""
+    A job for a named package is not tried again with DNF and APK, so there jobs for everything wait."""
     bound = isinstance(L.pm, (Apt, Zypper)); names = [f'lab-q{i}' for i in range(1, 6)]; short = lambda d: {k.split('.')[0]: v.split('-')[0] for k, v in d.items() if k.startswith('lab-')}
     L.install('managed' if bound else 'full'); L.pm.slow(150); L.pm.more(names); L.scan(); before = L.pm.packages(); offers = L.pm.updates(); need({'lab-slow', *names} <= set(offers), 'six packages of the lab are due')
     admitted = lambda: int(L.sh("find /var/lib /etc -path '*guard*' -name 'u-*' | wc -l")); start = admitted(); L.sh(f'rm -f {SLOW_START} {SLOW_DONE} {SLOW_RUNS}')
@@ -393,7 +393,7 @@ def busy_queue(L):
         time.sleep(1)
     need(L.slow_running(), 'another package operation runs on the host: ' + L.pm.other); shown = {u['name'].split('.')[0].split(' ')[0]: u for u in L.scan_rows()}
     def order(n):
-        p = shown[n]['id'] or shown[n]['name']; return L.plan('linux', [p]) if isinstance(L.pm, Apk) else L.choose('linux', p)
+        p = shown[n]['id'] or shown[n]['name']; return L.choose('linux', p, 'latest') if isinstance(L.pm, Apk) else L.choose('linux', p)
     if bound: plans = [order(n) for n in names]
     else:
         named = order(names[0]); L.cycle(); r = L.orders([named])[0]; report = r.get('report') or {}
@@ -428,7 +428,7 @@ def exact_version(L):
     final = ('installed', 'verified', 'failed', 'action', 'unknown', 'noop')
     if isinstance(L.pm, Apk):
         row = next(h for h in L.api('GET', '/api/schedule/patches/hosts?channel=linux&package=' + shown[names[0]])['hosts'] if h['host'] == L.host)
-        need(not row['selectable'] and 'Alpine' in row['reason'], 'Patches offers no order for one version')
+        need(not row['selectable'] and 'Alpine' in row['reason'] and row['latestId'], 'Patches offers no order for one version, only for the latest one')
         L.plan('linux', [shown[names[0]]]); j = L.wait_result(*final); need(j['state'] == 'action' and j['report']['code'] == 'CANDIDATE_UNCLEAR' and L.pm.packages() == before, 'a named package of a schedule is refused, nothing changed'); return
     # The agent reads the package database as root after the comparison and before the start: at that moment the repository changes.
     q = L.pm.query; L.sh(f'mv {q} {q}.lab; cat > {q}; chmod 755 {q}', stdin=f'''#!/bin/sh
@@ -445,6 +445,21 @@ exec {q}.lab "$@"
             else: need(j['state'] in ('failed', 'action') and versions() == ['2.0', '1.0'], f"the ordered version is gone: nothing is installed ({j['state']})")
         after = L.pm.packages(); need({k.split('.')[0] for k in {*before, *after} if before.get(k) != after.get(k)} == {names[0]}, 'no other package changed'); need(L.pm.audit() == '', 'package database is consistent')
     finally: L.sh(f'mv {q}.lab {q}')
+
+
+def latest_version(L):
+    """3.4.1: a job for the latest allowed version installs what the host offers when it starts, for the selected package only.
+    A package that is current is proven so, and one from another source is not installed."""
+    names = ['lab-q1', 'lab-q2']; L.install('managed'); L.pm.slow(1); L.pm.more(names); L.scan(); before = L.pm.packages()
+    shown = {u['name'].split('.')[0].split(' ')[0]: u['id'] or u['name'] for u in L.scan_rows()}; first = shown[names[0]]
+    final = ('installed', 'verified', 'failed', 'action', 'unknown', 'noop'); world = lambda: L.sh('cat /etc/apk/world 2>/dev/null; true'); wanted = world()
+    L.sh('sh -e', stdin=L.pm.newer(names[0], True) + '\n'); L.choose('linux', first, 'latest')  # ordered while 2.0 is shown; the host offers 3.0
+    j = L.wait_result(*final); after = L.pm.packages(); need(j['state'] == 'installed' and L.pm.version(names[0]).startswith('3.0'), 'the newest version is installed, not the one that the page showed')
+    need({k.split('.')[0] for k in {*before, *after} if before.get(k) != after.get(k)} == {names[0]}, 'nothing else changed')
+    done = j['report']['outcomes'][0]; need(done['id'] == first and done['state'] == 'updated' and done['to'].startswith('3.0'), f'the result names the version that was really installed: {done}')
+    L.scan(); time.sleep(66); L.plan('linux', [first], intent='latest'); j = L.wait_result(*final)
+    need(j['state'] == 'noop' and j['report']['outcomes'][0]['state'] == 'current' and L.pm.packages() == after, 'the package manager itself says that it is current')
+    need(L.pm.version(names[1]).startswith('1.0') and world() == wanted and L.pm.audit() == '', 'the other package waits, local lists are unchanged, the database is consistent')
 
 
 def _interrupted(L, op, what):
@@ -643,6 +658,7 @@ CASES = {f.__name__.replace('_', '-'): f for f in (install_clean, inventory, loc
 CASES['long-running-install'] = long_running
 CASES['busy-queue'] = busy_queue  # 3.4.1; not in the catalogue of the extended validation: lab.py try
 CASES['exact-version'] = exact_version
+CASES['latest-version'] = latest_version
 
 if __name__ == '__main__':
     main(CASES, Linux)

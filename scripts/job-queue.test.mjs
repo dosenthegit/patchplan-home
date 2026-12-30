@@ -971,7 +971,7 @@ test('K03-T3: the page says which hosts take an exact offer, and Alpine takes no
   assert.deepEqual(rows, [['four', true, false, ''], ['one', true, true, ''], ['three', false, true, 'Alpine Linux cannot install one chosen version. Order the latest allowed version instead.'], ['two', true, false, '']]);
   assert.equal(refused(() => choose(f, 'openssl', '2', { host: 'three' })), 409);
   const text = readFileSync(new URL('../public/patchhantering.js', import.meta.url), 'utf8') + readFileSync(new URL('../public/scheman.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(text, /install the version offered when the job runs/); assert.match(text, /orders exactly the offers shown here/); assert.match(text, /candidate:host\.candidateId/);
+  assert.doesNotMatch(text, /install the version offered when the job runs/); assert.match(text, /orders exactly the offers shown here/); assert.match(text, /candidate:intent===.latest.\?host\.latestId:host\.candidateId/);
   assert.match(text, /An older agent cannot check this itself/); assert.match(text, /They do not change during the run/); assert.match(text, /All updates: whatever the host offers when it starts/);
 });
 
@@ -1488,7 +1488,7 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
     // What the scan of an agent shows: the truth, or a report that is cut off, incomplete or missing.
     const look = a => { const due = Object.keys(a.offers).filter(id => a.offers[id] > a.has[id]);
       a.updates = due.map(id => a.channel === 'windows-update' ? { ...offer('KB1'), id: label(id), identity: identity(id, a.offers[id]) } : { ...offer(id, String(a.offers[id]), String(a.has[id])), ...(a.channel === 'linux' ? { source: a.source[id] } : {}) });
-      a.installed = Object.entries(a.has).flatMap(([id, v]) => a.channel === 'windows-update' ? (v > 1 ? [{ ...wuRow(id === 'lib-x' ? '' : label(id), identity(id, v)) }] : []) : listed(id, String(v)));
+      a.installed = Object.entries(a.has).flatMap(([id, v]) => a.channel === 'windows-update' ? (v > 1 ? [{ ...wuRow(id === 'lib-x' ? '' : label(id), identity(id, v)) }] : []) : listed(id, String(v), a.offers[id] > v || id === 'lab-x' ? {} : { current: true }));
       a.failScan = chance(0.04); };
     const cut = a => { if (!chance(0.04)) return; f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.truncated',json('true')) WHERE host=? AND channel=?").run(a.host, a.channel); };
     const working = new Map(), bound = new Map(), firstExcluded = new Map(), guard = new Set(), ends = new Map(), gates = new Map(), group = { scope: 'group', dynamic: true, group: 'QA', site: '', env: '' };
@@ -1508,14 +1508,15 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
           rule(!all.some(x => x.host === row.host && working.get(x) && !working.get(x).reported), what + 'nothing runs'); rule(!all.some(x => x.host === row.host && x.known?.hold), what + 'no hold');
           // The contact that opens a gate can offer the next job of that host in the same answer, after it.
           rule(f.db.prepare("SELECT count(*) AS n FROM schedule_result WHERE host=? AND run_id<>? AND (state IN ('running','unknown') OR state='waiting' AND reservation_expires>? AND ?)").get(row.host, g.run_id, f.now, Number(after !== 'contact')).n === 0, what + 'nothing is offered or running');
-          if (a.truth[g.run_id].bulk) { rule(a.truth[g.run_id].complete, what + 'a complete list of changes'); reach('bulk pilot verified'); if (row.channel === 'windows-update' && a.truth[g.run_id].has['KB5000004, KB5000005']) reach('update with two numbers verified'); } } }
+          if (a.truth[g.run_id].newest) reach('pilot of "latest" verified');
+          if (a.truth[g.run_id].bulk || a.truth[g.run_id].newest) { rule(a.truth[g.run_id].complete, what + 'a complete list of changes'); reach('bulk pilot verified'); if (row.channel === 'windows-update' && a.truth[g.run_id].has['KB5000004, KB5000005']) reach('update with two numbers verified'); } } }
     };
     const step = (what, work) => { const result = work(); check(what); return result; };
     for (let turn = 0; turn < 600; turn++) {
       f.advance(pick(random, [5, 20, 60, 90]) * sec);
       if (turn < 480 && chance(0.14)) { const channel = pick(random, Object.keys(ids)), mine = all.filter(a => a.channel === channel).map(a => a.host), named = chance(0.5);
         const packages = named ? namesOf(channel).filter(() => chance(0.4)).join('\n') || namesOf(channel)[0] : '', some = mine.filter(() => chance(0.8)), targets = some.length ? some : mine;
-        const more = { packages, window: pick(random, [30, 60, 120]), parallel: pick(random, [1, 2, 100]), hostDelay: pick(random, [0, 0, 3]), repeat: pick(random, ['once', 'once', 'daily']) };
+        const more = { packages, window: pick(random, [30, 60, 120]), parallel: pick(random, [1, 2, 100]), hostDelay: pick(random, [0, 0, 3]), repeat: pick(random, ['once', 'once', 'daily']), ...(named && chance(0.6) ? { intent: 'latest' } : {}) };
         if (chance(0.5) && targets.length > 1) more.pilots = targets.slice(0, chance(0.7) && targets.length > 2 ? 2 : 1); else if (chance(0.2)) Object.assign(more, group, { repeat: 'daily' });
         try { step('order', () => f.order(channel, targets, more)); log.push('order ' + channel + ' ' + JSON.stringify([targets, more])); } catch (e) { rule(e.status === 409, e.message); } }
       // One host gets more jobs than its queue has places, while one of them runs or comes back.
@@ -1540,7 +1541,9 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
         if (pilots.length && !pilots.includes(a.host)) rule(f.db.prepare('SELECT state FROM pilot_gate WHERE run_id=?').get(run.run_id).state === 'released', 'nobody passes the gate');
         rule(!f.db.prepare('SELECT 1 FROM schedule_runner WHERE host=? AND local_hold IS NOT NULL').get(a.host), 'no offer beside a local hold');
         rule(job.deadline <= run.deadline && (run.first_busy_at === null || job.deadline <= run.first_busy_at + 30 * minute), 'both limits of the start');
-        if (job.packages.length && a.capable) { rule(job.packages.every(id => job.versions[id]) && Object.keys(job.versions).length === job.packages.length, 'every version'); rule(a.channel !== 'linux' || job.packages.every(id => job.sources[id]), 'every source'); const v = JSON.stringify([job.versions, job.sources]);
+        const newest = f.db.prepare('SELECT intent FROM schedule_run WHERE id=?').get(run.run_id).intent === 'latest'; rule(!newest || a.capable, 'no older agent gets "latest"'); rule(!a.capable || job.intent === (newest ? 'latest' : job.packages.length ? 'exact' : 'all'), 'the intent arrives as it was approved');
+        if (newest) { rule(job.versions === undefined && job.packages.every(id => typeof job.sources[id] === 'string') && Object.keys(job.sources).length === job.packages.length, 'terms for every package'); const old = JSON.parse(bound.get(key) ?? '{}'); for (const id of job.packages) if (old[id]) rule(old[id] === job.sources[id], 'terms never change once they are fixed'); bound.set(key, JSON.stringify(job.sources)); }
+        else if (job.packages.length && a.capable) { rule(job.packages.every(id => job.versions[id]) && Object.keys(job.versions).length === job.packages.length, 'every version'); rule(a.channel !== 'linux' || job.packages.every(id => job.sources[id]), 'every source'); const v = JSON.stringify([job.versions, job.sources]);
           rule((bound.get(key) ?? v) === v, 'the versions and sources never change'); bound.set(key, v); } else rule(job.versions === undefined && job.sources === undefined, 'no versions');
         rule((firstExcluded.get(key) ?? []).every(id => job.excluded?.includes(id)), 'an exception never ends within a run');
         if (chance(0.1)) continue; // lost
@@ -1548,21 +1551,23 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
         const count = () => f.db.prepare('SELECT attempt_count FROM schedule_result WHERE run_id=? AND host=?').get(run.run_id, a.host).attempt_count, before = count(), ok = step('claim', () => a.claim(job));
         if (job.attempt) rule(count() === before + Number(ok), 'only a claim is an attempt'); if (!ok) continue; if (chance(0.1)) rule(step('claim again', () => a.claim(job)), 'the lost answer to a claim again');
         rule(!guard.has(a.host + job.id), 'no ID twice'); guard.add(a.host + job.id); firstExcluded.set(key, job.excluded ?? []); log.push(`${a.host} ${a.channel} claims ${job.packages} ${JSON.stringify(job.versions)}`);
-        if (a.channel === 'linux' && job.versions && chance(0.15)) { const id = pick(random, job.packages); if (chance(0.5)) a.source[id] = a.source[id] === 'main' ? 'mirror' : 'main'; else a.offers[id]++; } // after the claim
+        if (a.channel === 'linux' && job.sources && chance(0.15)) { const id = pick(random, job.packages); if (chance(0.5)) a.source[id] = a.source[id] === 'main' ? 'mirror' : 'main'; else a.offers[id]++; } // after the claim
         // What the host does with it: the agent of 3.4.1 installs exactly the versions of the job, from their sources, or nothing.
         const all_ = !job.packages.length, wanted = ids[a.channel].filter(id => a.offers[id] > a.has[id] && (all_ || covers(job.packages, id)) && !covers(job.excluded, id)), answer = a.occupied > f.now ? 0 : 0.2 + random() * 0.8, until = f.now + random() * 4 * minute;
-        const version = id => job.versions ? Number(job.versions[kbs(id).find(n => job.versions[n])].split('\n')[0].split('.').at(-1)) : a.offers[id], differs = job.versions && (job.packages.some(n => !ids[a.channel].some(id => kbs(id).includes(n) && a.offers[id] > a.has[id])) || wanted.some(id => version(id) !== a.offers[id] || a.channel === 'linux' && job.sources[id] !== [id, a.source[id], ''].join('\t')));
-        const truth = (a.truth ??= {})[run.run_id] = { bulk: all_, complete: true, has: {} }, install = (list, more = []) => { const changed = [...list.map(id => [id, version(id)]), ...more]; for (const [id, v] of changed) a.has[id] = truth.has[id] = v; return changed; };
+        const asked = n => ids[a.channel].find(id => kbs(id).includes(n)), version = id => job.versions ? Number(job.versions[kbs(id).find(n => job.versions[n])].split('\n')[0].split('.').at(-1)) : a.offers[id], differs = job.versions && (job.packages.some(n => !ids[a.channel].some(id => kbs(id).includes(n) && a.offers[id] > a.has[id])) || wanted.some(id => version(id) !== a.offers[id] || a.channel === 'linux' && job.sources[id] !== [id, a.source[id], ''].join('\t')))
+          || newest && job.packages.some(n => wanted.includes(asked(n)) && !{ linux: () => job.sources[n] === [n, a.source[n], ''].join('\t'), winget: () => job.sources[n] === 'winget', 'windows-update': () => job.sources[n] === guid(asked(n)) }[a.channel]());
+        const truth = (a.truth ??= {})[run.run_id] = { bulk: all_, newest, complete: true, has: {} }, install = (list, more = []) => { const changed = [...list.map(id => [id, version(id)]), ...more]; for (const [id, v] of changed) a.has[id] = truth.has[id] = v; return changed; };
         // The list of the agent: right, cut off, or none from an older one. Sometimes a package that nobody offered comes along.
         const told = changed => { if (!a.capable) return {}; if (chance(0.1)) { truth.complete = false; return { changes: { complete: false } }; }
           return { changes: did(...changed.map(([id, v]) => a.channel === 'windows-update' ? [id === 'lib-x' ? '' : label(id), identity(id, v)] : a.channel === 'winget' ? [id, String(v), 'winget'] : [id, String(v)])) }; };
         if (!a.capable) truth.complete = false;
+        const ends_ = worked => newest ? { outcomes: job.packages.map(n => worked.includes(asked(n)) ? { id: n, state: 'updated', to: String(version(asked(n))) } : { id: n, state: 'current', to: String(a.has[asked(n)]) }) } : {}; if (newest) for (const n of job.packages) if (!wanted.includes(asked(n))) truth.has[asked(n)] = a.has[asked(n)];
         if (answer < 0.2) working.set(a, { job, until: f.now, result: SAFE });
-        else if (differs) { working.set(a, { job, until: f.now, result: { state: 'action', code: 'CANDIDATE_CHANGED', message: 'x' } }); reach('refused on the host'); }
+        else if (differs) { working.set(a, { job, until: f.now, result: { state: 'action', code: newest ? 'SOURCE_CHANGED' : 'CANDIDATE_CHANGED', message: 'x' } }); reach(newest ? '"latest" refused on the host' : 'refused on the host'); }
         else if (answer < 0.27) { install(wanted.slice(0, 1)); working.set(a, { job, until, result: { state: 'failed', code: 'PACKAGE_MANAGER_FAILED', message: 'x', packageOutput: 'E: ' + answer } }); }
-        else if (answer < 0.32) { const lie = wanted.map(id => [id, version(id)]); truth.has = Object.fromEntries(lie); working.set(a, { job, until, result: { ...DONE, installed: '', ...told(lie) } }); if (wanted.length) reach('says so, but nothing happened'); }
-        else if (!wanted.length) working.set(a, { job, until, result: { ...NOTHING, changes: undefined, ...told([]) } });
-        else { const extra = all_ && chance(0.3) ? [['lib-x', a.has['lib-x'] + 1]] : []; if (extra.length) reach('something came along'); working.set(a, { job, until, result: { ...DONE, installed: '', ...told(install(wanted, extra)) } }); }
+        else if (answer < 0.32) { const lie = wanted.map(id => [id, version(id)]); Object.assign(truth.has, Object.fromEntries(lie)); working.set(a, { job, until, result: { ...DONE, installed: '', ...told(lie), ...ends_(wanted) } }); if (wanted.length) reach('says so, but nothing happened'); }
+        else if (!wanted.length) working.set(a, { job, until, result: { ...NOTHING, changes: undefined, ...told([]), ...ends_([]) } });
+        else { const extra = all_ && chance(0.3) ? [['lib-x', a.has['lib-x'] + 1]] : []; if (extra.length) reach('something came along'); working.set(a, { job, until, result: { ...DONE, installed: '', ...told(install(wanted, extra)), ...ends_(wanted) } }); if (newest) reach('"latest" installed'); }
       }
       check('turn');
     }
@@ -1575,5 +1580,5 @@ test('model: orders, hosts, answers, pilots, exceptions, holds and restarts in r
   if (process.env.MODEL_SEEDS) { console.log(JSON.stringify(reached), [...kinds], [...codes]); return; }
   for (const kind of ['installed', 'noop', 'failed', 'action', 'missed', 'cancelled']) assert.ok(kinds.has(kind), 'reached: ' + kind);
   for (const code of ['CANDIDATE_CHANGED', 'PACKAGE_MANAGER_FAILED', 'QUEUE_LIMIT', 'installed after a retry']) assert.ok(codes.has(code), 'reached: ' + code);
-  for (const what of ['one pilot verified', 'several pilots verified', 'bulk pilot verified', 'update with two numbers verified', 'something came along', 'full queue', 'back to a full queue', 'order refused', 'refused on the host', 'says so, but nothing happened']) assert.ok(reached[what] > 0, 'reached: ' + what + ' ' + JSON.stringify(reached));
+  for (const what of ['one pilot verified', 'several pilots verified', 'bulk pilot verified', 'update with two numbers verified', 'something came along', 'full queue', 'back to a full queue', 'order refused', 'refused on the host', '"latest" installed', '"latest" refused on the host', 'pilot of "latest" verified', 'says so, but nothing happened']) assert.ok(reached[what] > 0, 'reached: ' + what + ' ' + JSON.stringify(reached));
 }, { timeout: 480000 });
