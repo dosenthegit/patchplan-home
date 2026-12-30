@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,33 @@ type Offer struct {
 	Packages    []string `json:"packages"`
 	Excluded    []string `json:"excluded"`
 	Deadline    int64    `json:"deadline"`
+	// Set by a server that gives every attempt its own ID (jobAttemptsV1). Fixed for the life of the job.
+	Attempt int `json:"attempt,omitempty"`
+	// What this job is for, by package: a WinGet version, and source, or UpdateID and revision of the updates of a KB. Only compared
+	// with the offers of this host, by the worker.
+	Versions map[string]string `json:"versions,omitempty"`
+	// What the user has approved ("latest", "exact", "all"), and for "latest" what may not change: the catalog source
+	// of a program, or the UpdateIDs of a KB. Checked by the worker (Test-JobIntent). Empty from an older server.
+	Intent  string            `json:"intent,omitempty"`
+	Sources map[string]string `json:"sources,omitempty"`
+}
+
+// Change is one update that a job installed. Outcome is what became of one named package. The worker writes both.
+type Change struct {
+	ID       string `json:"id"`
+	To       string `json:"to,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Identity string `json:"identity,omitempty"`
+}
+type ChangeList struct {
+	Complete bool     `json:"complete"`
+	Rows     []Change `json:"rows"`
+}
+type Outcome struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+	From  string `json:"from,omitempty"`
+	To    string `json:"to,omitempty"`
 }
 
 type Result struct {
@@ -43,7 +71,35 @@ type Result struct {
 	Installed     string `json:"installed,omitempty"`
 	PackageOutput string `json:"packageOutput,omitempty"`
 	Reboot        bool   `json:"reboot,omitempty"`
+	// Nothing was started and another installation is confirmed: the only result that the server may retry.
+	RetryDisposition string      `json:"retryDisposition,omitempty"`
+	Changes          *ChangeList `json:"changes,omitempty"`
+	Outcomes         []Outcome   `json:"outcomes,omitempty"`
+	// Only in the report, for a job with an attempt.
+	Reservation     string `json:"reservation,omitempty"`
+	MutationStarted *bool  `json:"mutationStarted,omitempty"`
 }
+
+// SafeBusy may be said only by code that has not yet reached an installer, never as a conclusion from an
+// error, an HRESULT or a text.
+const SafeBusy = "SAFE_PRE_MUTATION_BUSY"
+
+// consistent: a result that claims that nothing was started contains nothing that was.
+func (r Result) consistent() bool {
+	return r.RetryDisposition == "" || r.RetryDisposition == SafeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
+		r.Installed == "" && r.PackageOutput == "" && !r.Reboot && r.Changes == nil && r.Outcomes == nil
+}
+
+// Activity is what the host says about other installations before a job starts.
+type Activity int
+
+const (
+	Idle        Activity = iota
+	Busy                 // another installation is confirmed
+	RestartOpen          // a requested restart of the host may still happen
+	Unsettled            // the other channel has an outcome that nobody has verified, or a local hold
+	Unreadable           // cannot be determined: nothing is started, and nobody is told that the host is merely busy
+)
 
 type entry struct {
 	Schema           int    `json:"schema,omitempty"`
@@ -81,7 +137,10 @@ type Host interface {
 	// that the outcome is not known.
 	RequestRestart(context.Context, Offer) (*Result, error)
 	// ExecutorActive reports a running execute worker or Windows Installer transaction.
+	// Any doubt counts as active: this is asked to observe a job, never to start or to retry one.
 	ExecutorActive() (bool, string)
+	// Ready reports what stands against starting a change on this host now, in either channel.
+	Ready() (Activity, string)
 }
 
 type Engine struct {
@@ -165,8 +224,13 @@ func (e Engine) Run(ctx context.Context, offer *Offer) error {
 
 func (e Engine) validOffer(o Offer) bool {
 	if !idPattern.MatchString(o.ID) || !reservationPattern.MatchString(o.Reservation) || o.Deadline <= 0 ||
-		len(o.Packages) > 50 || len(o.Excluded) > 2500 {
+		len(o.Packages) > 50 || len(o.Excluded) > 2500 || o.Attempt < 0 || o.Attempt > 6 {
 		return false
+	}
+	for name, version := range o.Versions {
+		if !slices.Contains(o.Packages, name) || version == "" || len(version) > 65536 {
+			return false
+		}
 	}
 	if o.Action == "reboot" {
 		return e.Channel == "windows-update" && len(o.Packages) == 0 && len(o.Excluded) == 0
@@ -206,9 +270,18 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 	if e.Now().UnixMilli() >= current.Offer.Deadline {
 		return e.finish(ctx, current, Result{State: "action", Code: "START_WINDOW_EXPIRED", Message: "The maintenance start window expired."})
 	}
-	if active, why := e.active(nil); active {
-		return e.finish(ctx, current, Result{State: "action", Code: "PACKAGE_MANAGER_BUSY",
-			Message: "Another installation is running (" + why + "). Nothing was started."})
+	switch activity, why := e.Host.Ready(); activity {
+	case Idle:
+	case Busy:
+		busy := Result{State: "action", Code: "PACKAGE_MANAGER_BUSY", Message: "Another installation is running (" + why + "). Nothing was started.", RetryDisposition: SafeBusy}
+		return e.finish(ctx, current, busy)
+	case RestartOpen:
+		return e.finish(ctx, current, Result{State: "action", Code: "RESTART_PENDING", Message: "A restart of the host is open (" + why + "). Nothing was started."})
+	case Unsettled:
+		return e.finish(ctx, current, Result{State: "action", Code: "HOST_HELD", Message: "The other Windows channel is not settled (" + why + "). Nothing was started. Check the host and release the hold there."})
+	default:
+		return e.finish(ctx, current, Result{State: "action", Code: "PACKAGE_STATE_UNREADABLE",
+			Message: "Could not determine whether another installation is running (" + why + "). Nothing was started."})
 	}
 	if current.Offer.Action == "reboot" {
 		return e.restart(ctx, current)
@@ -219,7 +292,7 @@ func (e Engine) claimAndRun(ctx context.Context, current *entry) error {
 		return err
 	}
 	result, err := e.Host.Execute(ctx, current.Offer)
-	if err != nil || !validState(result.State) || result.Message == "" {
+	if err != nil || !validState(result.State) || result.Message == "" || !result.consistent() {
 		result = Result{State: "unknown", Code: "OUTCOME_UNKNOWN",
 			Message: "The installation outcome could not be determined. Verify the host locally and request a fresh inventory."}
 	}
@@ -303,12 +376,22 @@ func NewBootObserved(recorded, current string) bool {
 	return oldID != "" && newID != "" && oldID != newID || newTick < oldTick
 }
 
+// retryable: another attempt could only install what the first one was for. For a named WinGet package that
+// depends on the module installing exactly the version and source that were compared (-Version). Until that is
+// shown on real Windows with the SYSTEM account, such a job is not tried again.
+func retryable(o Offer) bool {
+	return o.Action == "windows-update" || o.Action == "winget" && len(o.Packages) == 0
+}
+
 // finish ends a job in the journal. An unknown outcome closes the host first: a stop between the two
 // writes leaves the earlier phase with the hold, and the next run decides again. The other order
 // left a finished job on an open host. Delivery never sets a hold, so one that a local
 // administrator released does not come back while the result still waits for the server.
 func (e Engine) finish(ctx context.Context, current *entry, result Result) error {
 	result.ID = current.Offer.ID
+	if !retryable(current.Offer) {
+		result.RetryDisposition = ""
+	}
 	if result.State == "unknown" {
 		h := Hold{Schema: 1, Code: HoldOutcomeUnknown, Since: e.Now().UnixMilli(), Job: result.ID, Detail: result.Message}
 		if result.Code == HoldRestart {
@@ -344,8 +427,24 @@ func classify(err error) (string, int) {
 	return "retry", 0
 }
 
-func (e Engine) publish(ctx context.Context, current *entry) error {
+var notStarted = false
+
+// report is what the server gets: the same bytes every time that a result is sent again.
+func report(current *entry) Result {
 	result := current.Result
+	if current.Offer.Attempt == 0 {
+		result.RetryDisposition = "" // the server does not know attempts
+		return result
+	}
+	result.Reservation = current.Offer.Reservation
+	if result.RetryDisposition != "" {
+		result.MutationStarted = &notStarted
+	}
+	return result
+}
+
+func (e Engine) publish(ctx context.Context, current *entry) error {
+	result := report(current)
 	backoff := e.Backoff
 	if backoff == nil {
 		backoff = defaultBackoff

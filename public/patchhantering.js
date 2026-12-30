@@ -1,7 +1,7 @@
-import {refreshed} from './workspace.js?v=3.4.0';
+import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, refreshMarkup } from './auto-refresh.js';
-import { id, isDemoMode } from './model.js';
+import { id, intentTexts, isDemoMode } from './model.js';
 
 const e = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const demo = isDemoMode();
@@ -180,12 +180,12 @@ async function openTargets(patch, opener) {
     if (attempt!==targetRead || !opener.isConnected) return;
     message.textContent='';
     request={patch,distribution:currentFilter.distribution,hosts:new Map(hosts.map(host=>[host.host,host])),requestId:demo?null:id(),opener};
-    const canSchedule = hosts.some(host=>host.selectable);
+    const newest = hosts.some(host=>host.latestId), canSchedule = newest || hosts.some(host=>host.selectable);
     const lines=hosts.map(host=>'<tr><td><input type="checkbox" name="patch-host" value="'+e(host.host)+'" '+
-      'aria-label="'+e('Select '+[host.name,host.site,host.env].filter(Boolean).join(' · '))+'" '+(host.selectable?'':'disabled')+'></td>'+
+      'aria-label="'+e('Select '+[host.name,host.site,host.env].filter(Boolean).join(' · '))+'" disabled></td>'+
       '<td><a href="/?host='+encodeURIComponent(host.host)+'#hosts">'+display(host.name)+'</a><small>'+e([host.os,host.site,host.env,host.group].filter(Boolean).join(' · '))+'</small></td>'+
       '<td>'+display(host.installed)+'</td><td>'+display(host.version)+(host.source?'<small>'+display(host.source)+'</small>':'')+'</td>'+
-      '<td>'+e(host.reason || (host.reboot?'May require a restart':''))+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
+      '<td><span data-patch-reason="'+e(host.host)+'"></span>'+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
     dialog.innerHTML = '<form id="patch-job"><header class="dialog-head"><div><h2 id="patch-dialog-heading">'+display(patch.package)+'</h2><p>'+
       e(channels[patch.channel] || patch.channel)+(canSchedule?(demo?' · host selection preview.':' · select hosts and a start time.'):' · details for each host.')+'</p></div></header><div class="dialog-body">'+
       (canSchedule?'<div class="actions">'+button('Select all eligible','select-all')+button('Clear selection','clear-selection')+'<span id="patch-selected" class="muted" role="status"></span></div>':'')+
@@ -193,19 +193,38 @@ async function openTargets(patch, opener) {
       (canSchedule&&!demo?'<div class="form-grid schedule-filters"><label class="field"><span>Start</span><select name="when"><option value="now">Now</option>'+
         '<option value="scheduled">Scheduled time</option></select></label>'+
         '<label class="field" id="patch-wall" hidden><span>Start time ('+timeZone+')</span><input type="datetime-local" name="wall" disabled></label>'+
+        '<label class="field"><span>Install</span><select name="intent">'+[['latest',newest],['exact',hosts.some(host=>host.selectable)]].map(([key,possible])=>'<option value="'+key+'" '+(possible?'':'disabled')+'>'+e(intentTexts[key][0])+'</option>').join('')+'</select></label>'+
         '<label class="field"><span>Maximum concurrent hosts</span><input type="number" name="parallel" min="1" max="100" value="10" required></label></div>'+
-        '<p class="muted">For immediate starts, the agent picks up the job on its next contact within 60 minutes. Linux and WinGet install the version offered when the job runs.</p>':'')+
+        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Action required.</p>'+
+        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required.</p>'+
+        '<p class="muted">For an immediate start the agent picks up the job on its next contact within 60 minutes. Jobs of one host run one at a time, the oldest first. Other hosts do not wait for them.</p>'+
+        (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older" hidden>An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
       (!demo && canSchedule?'<details><summary>Defer package for a host group</summary><label>Group <select id="exception-group">'+options([...new Set(hosts.map(h=>h.group).filter(Boolean))].map(g=>[g,g]))+'</select></label> <label>Days <input id="exception-days" type="number" min="1" max="365" value="7"></label> <label>Reason <input id="exception-reason" maxlength="500"></label> '+button('Save exception','defer')+'</details>':'')+
       (demo?'<p class="muted">Demo selection is for preview only. Open the live workspace to queue updates.</p>':'')+
       '<p class="form-error" id="patch-error" role="alert"></p></div><footer>'+button('Close','close')+
       (canSchedule&&!demo?'<button class="button primary" type="submit" id="patch-submit">Queue patching</button>':'')+'</footer></form>';
-    summarizeSelection();
+    chooseIntent();
     dialog.showModal();
   } catch(error) {
     if (attempt===targetRead) message.textContent=error.message;
   } finally { opener.disabled=false; }
 }
 
+// Which hosts can take the chosen order, and why the others cannot. A host that can take both stays selected.
+function chooseIntent() {
+  const field=$d('[name="intent"]');
+  if (field?.selectedOptions[0]?.disabled) field.value=[...field.options].find(option=>!option.disabled)?.value;
+  const latest=field?.value==='latest'; // the sample data has no such choice
+  for (const box of dialog.querySelectorAll('[name="patch-host"]')) {
+    const host=request.hosts.get(box.value), possible=latest?host.latestId:host.selectable;
+    box.disabled=!possible;
+    if (!possible) box.checked=false;
+    box.closest('tr').querySelector('[data-patch-reason]').textContent=[possible?'':latest?host.latestReason:host.reason,
+      possible&&!latest&&!host.exact?'Older agent: the offer is not checked on the host':'', possible&&host.reboot?'May require a restart':''].filter(Boolean).join(' · ');
+  }
+  for (const [name,shown] of [['latest',latest],['exact',!latest],['older',!latest]]) { const text=$d('#patch-'+name); if (text) text.hidden=!shown; }
+  summarizeSelection();
+}
 const selected = () => [...dialog.querySelectorAll('[name="patch-host"]:checked:not(:disabled)')];
 function summarizeSelection() {
   const counter=$d('#patch-selected');
@@ -229,6 +248,7 @@ document.addEventListener('change',event=>{
   const key=input.dataset.patchFilter;
   if (key) { filter[key]=input.type==='checkbox'?(input.checked?'1':''):input.value;page=0;syncDistributionFilter();clearTimeout(searchTimer);loadPatches(); }
   if (dialog.contains(input) && input.name==='patch-host') summarizeSelection();
+  if (dialog.contains(input) && input.name==='intent') chooseIntent();
   if (dialog.contains(input) && input.name==='when') {
     const scheduled=input.value==='scheduled';
     $d('#patch-wall').hidden=!scheduled;
@@ -265,10 +285,11 @@ dialog.addEventListener('submit',async event=>{
   const form=new FormData(event.target);
   const targetHosts=selected().map(field=>task.hosts.get(field.value)).filter(Boolean);
   if (!targetHosts.length) return;
+  const intent=form.get('intent');
   const body={
-    channel:task.patch.channel,distribution:task.distribution,package:task.patch.package,requestId:task.requestId,
+    intent,channel:task.patch.channel,distribution:task.distribution,package:task.patch.package,requestId:task.requestId,
     when:form.get('when'),wall:form.get('wall')||'',parallel:Number(form.get('parallel')),
-    selected:targetHosts.map(host=>({host:host.host,version:host.version}))
+    selected:targetHosts.map(host=>({host:host.host,version:host.version,candidate:intent==='latest'?host.latestId:host.candidateId}))
   };
   task.pending=true; summarizeSelection();
   const error=$d('#patch-error');

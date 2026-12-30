@@ -269,7 +269,7 @@ class World:
         (self.src / 'release/published-packages.json').write_text('{"schema": "patchplan-home-published-packages-v1", "releases": []}\n')
         # The story below starts with the first release of the generation, whatever this source is numbered now.
         package = json.loads((self.src / 'package.json').read_text())
-        (self.src / 'package.json').write_text(json.dumps({**package, 'version': '3.3.0'}, indent=2) + '\n')
+        (self.src / 'package.json').write_text(json.dumps({**package, 'version': '3.3.0', 'agentVersion': '3.3.0'}, indent=2) + '\n')
         first = self.commit('first')
         policy = json.loads((self.src / 'release/risk-policy.json').read_text())
         policy['initialBaseline'] = first

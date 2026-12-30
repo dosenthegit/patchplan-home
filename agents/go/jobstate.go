@@ -69,8 +69,8 @@ const (
 	holdJournalMissing     = "JOURNAL_MISSING"
 	holdOutcomeUnknown     = "OUTCOME_UNKNOWN"
 	holdRestart            = "RESTART_NOT_OBSERVED" // lifted by a new boot or by the local administrator
-	holdExecutorActive     = "EXECUTOR_ACTIVE"    // dynamic, never persisted
-	holdResultUndelivered  = "RESULT_UNDELIVERED" // dynamic, never persisted
+	holdExecutorActive     = "EXECUTOR_ACTIVE"      // dynamic, never persisted
+	holdResultUndelivered  = "RESULT_UNDELIVERED"   // dynamic, never persisted
 	holdUpgradeIncomplete  = "UPGRADE_INCOMPLETE"
 )
 
@@ -205,7 +205,7 @@ func loadJournal(path string) (*journal, error) {
 
 func validJournal(entry journal) bool {
 	if !uuidPattern.MatchString(entry.ID) || entry.Job == nil || entry.Job.ID != entry.ID ||
-		entry.Schema != journalSchema {
+		entry.Schema != journalSchema || !entry.Result.consistent() {
 		return false
 	}
 	if entry.Job.Action != "linux" && entry.Job.Action != "reboot" {
@@ -252,7 +252,7 @@ func readExecutorResult(dir, id string) (*result, bool) {
 		return nil, true
 	}
 	var r executorResult
-	if err != nil || strictDecode(b, &r, 1<<20) != nil || r.ID != id {
+	if err != nil || strictDecode(b, &r, 1<<20) != nil || r.ID != id || !r.Result.consistent() {
 		return nil, false
 	}
 	switch r.Result.State {
@@ -373,8 +373,11 @@ func lockedPaths(paths []string) (map[string]bool, error) {
 	want := map[key]string{}
 	for _, p := range paths {
 		st, err := os.Stat(p)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err // it may exist and be locked
 		}
 		sys := st.Sys().(*syscall.Stat_t)
 		dev := uint64(sys.Dev)
@@ -386,7 +389,7 @@ func lockedPaths(paths []string) (map[string]bool, error) {
 	if len(want) == 0 {
 		return out, nil
 	}
-	f, err := os.Open("/proc/locks")
+	f, err := os.Open(lockTable)
 	if err != nil {
 		return nil, err
 	}
@@ -422,31 +425,56 @@ var packageLockFiles = []string{
 // Process names (as in /proc/<pid>/comm, truncated to 15 bytes) of package-manager frontends.
 // packagekitd is excluded: it idles permanently on desktops; its transactions take the locks above.
 var packageProcessNames = map[string]bool{"apt": true, "apt-get": true, "aptitude": true, "dpkg": true,
-	"unattended-upgr": true, "dnf": true, "dnf5": true, "yum": true, "microdnf": true, "rpm": true,
+	"unattended-upgr": true, "dnf": true, "dnf5": true, "dnf-automatic": true, "yum": true, "microdnf": true, "rpm": true,
 	"zypper": true, "apk": true}
 
 var procRoot = "/proc"
+var lockTable = "/proc/locks"
+var zyppPid = "/run/zypp.pid"
 
-// packageManagerBusy reports whether any package-manager lock is held or a frontend runs.
-// It is conservative: an administrator's interactive apt also counts as busy.
-func packageManagerBusy() (bool, string) {
+// What can be said about other package operations. Only a confirmed one is a reason to wait and to
+// try again; a host that cannot be read starts nothing, and nobody is told that it is merely busy.
+type activity int
+
+const (
+	pmIdle activity = iota
+	pmConfirmed
+	pmUnreadable
+)
+
+// packageManagerState looks for a held package-manager lock and for a running frontend. A lock file
+// without a lock and a process that has ended (a zombie) are no activity. It is conservative: an
+// administrator's interactive apt also counts, and so does one in a container of this host.
+func packageManagerState() (activity, string) {
 	locked, err := lockedPaths(packageLockFiles)
 	if err != nil {
-		return true, "lock table unreadable"
+		return pmUnreadable, "lock table unreadable"
 	}
 	for p := range locked {
-		return true, "lock held: " + p
+		return pmConfirmed, "lock held: " + p
 	}
-	if b, err := os.ReadFile("/run/zypp.pid"); err == nil {
+	state, why := pmIdle, ""
+	unreadable := func(what string) {
+		if state == pmIdle {
+			state, why = pmUnreadable, what
+		}
+	}
+	if b, err := os.ReadFile(zyppPid); err == nil {
 		if pid := strings.TrimSpace(string(b)); regexp.MustCompile(`^[0-9]{1,10}$`).MatchString(pid) {
 			if _, err := os.Stat(filepath.Join(procRoot, pid)); err == nil {
-				return true, "zypp lock owner running"
+				return pmConfirmed, "zypp lock owner running"
+			} else if !errors.Is(err, os.ErrNotExist) {
+				unreadable("zypp lock owner unreadable")
 			}
+		} else if pid != "" {
+			unreadable("zypp lock file invalid")
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		unreadable("zypp lock file unreadable")
 	}
 	entries, err := os.ReadDir(procRoot)
 	if err != nil {
-		return true, "process table unreadable"
+		return pmUnreadable, "process table unreadable"
 	}
 	self := strconv.Itoa(os.Getpid())
 	for _, e := range entries {
@@ -454,11 +482,103 @@ func packageManagerBusy() (bool, string) {
 			continue
 		}
 		comm, err := os.ReadFile(filepath.Join(procRoot, e.Name(), "comm"))
-		if err == nil && packageProcessNames[strings.TrimSpace(string(comm))] {
-			return true, "package manager process running: " + strings.TrimSpace(string(comm))
+		if err != nil {
+			if !gone(err) {
+				unreadable("process " + e.Name() + " unreadable")
+			}
+			continue
+		}
+		if name := strings.TrimSpace(string(comm)); packageProcessNames[name] && !ended(e.Name()) && !waitsForShutdown(e.Name(), name) {
+			return pmConfirmed, "package manager process running: " + name
 		}
 	}
-	return false, ""
+	return state, why
+}
+
+// gone: the process ended while the table was read.
+func gone(err error) bool { return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) }
+
+// waitsForShutdown reports the service of the package unattended-upgrades. It runs all the time on a host with
+// that package, has the same short name as a running update, and only waits for the computer to shut down. What
+// it starts then has a command line of its own. Only the exact command line of the service counts, which is the
+// same in Debian 12 and 13 and in Ubuntu 20.04 to 26.04; anything else with that name is an update. The locks of
+// the package manager are asked first and count for every process. Until 3.4.0 the service made such a host busy
+// forever.
+func waitsForShutdown(pid, name string) bool {
+	if name != "unattended-upgr" {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(procRoot, pid, "cmdline"))
+	if err != nil {
+		return false
+	}
+	args := strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
+	return len(args) == 3 && pythonPath.MatchString(args[0]) &&
+		args[1] == "/usr/share/unattended-upgrades/unattended-upgrade-shutdown" && args[2] == "--wait-for-signal"
+}
+
+var pythonPath = regexp.MustCompile(`^/usr/bin/python3(\.[0-9]{1,3})?$`)
+
+// ended reports a process that has exited and only waits for its parent. Any doubt means that it runs.
+func ended(pid string) bool {
+	b, err := os.ReadFile(filepath.Join(procRoot, pid, "stat"))
+	if err != nil {
+		return false
+	}
+	// "123 (name) Z 1 ...": the name can contain anything, so the state follows the last bracket.
+	i := strings.LastIndexByte(string(b), ')')
+	fields := strings.Fields(string(b)[i+1:])
+	return i > 0 && len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
+// safeBusy says that another package operation is confirmed and that this attempt has started nothing that
+// changes a package. Only the code that has not yet reached the package manager may say it, never a
+// conclusion from an exit code or a text. The server then offers a new attempt with a new ID.
+const safeBusy = "SAFE_PRE_MUTATION_BUSY"
+
+// refusal is nil when a package operation may start now.
+func refusal() *result {
+	switch state, why := pmProbe(); state {
+	case pmConfirmed:
+		return &result{State: "action", Code: "PACKAGE_MANAGER_BUSY", RetryDisposition: safeBusy, Message: "Another package operation is active: " + why}
+	case pmUnreadable:
+		return &result{State: "action", Code: "PACKAGE_STATE_UNREADABLE", Message: "Could not determine whether another package operation is active: " + why}
+	}
+	return nil
+}
+
+// refusalFor is the refusal of one job. Named packages are tried again only where the exact version is given to the
+// package manager. APK cannot take one. DNF can since 3.4.1, but retries stay off for it: they are a decision of
+// their own, after a test on Fedora and RHEL.
+func refusalFor(j job) *result {
+	r := refusal()
+	if m := managerName(); r != nil && r.RetryDisposition != "" && len(j.Packages) > 0 && (m == "dnf" || m == "dnf5" || m == "apk") {
+		r.RetryDisposition = ""
+	}
+	return r
+}
+
+var managerName = detectManager
+
+// orBusy is for a preparation that failed before the package manager was started: when another operation is
+// confirmed that is the reason, otherwise the failure stands.
+func orBusy(j job, failed result) result {
+	if r := refusalFor(j); r != nil && r.Code == "PACKAGE_MANAGER_BUSY" {
+		return *r
+	}
+	return failed
+}
+
+// consistent: a result that claims that nothing was started contains nothing that was.
+func (r result) consistent() bool {
+	return r.RetryDisposition == "" || r.RetryDisposition == safeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
+		r.Installed == "" && r.PackageOutput == "" && !r.Reboot && r.Changes == nil && r.Outcomes == nil
+}
+
+// pmBusy: any doubt counts as active. For observing a job, never for a retry.
+func pmBusy() (bool, string) {
+	state, why := pmProbe()
+	return state != pmIdle, why
 }
 
 // Indirection for tests.
@@ -468,7 +588,7 @@ var (
 		return err != nil || locked[statePath(dir, "executor.lock")]
 	}
 	unitActive        = systemdUnitActive
-	pmBusy            = packageManagerBusy
+	pmProbe           = packageManagerState
 	executorStartWait = 90 * time.Second
 )
 

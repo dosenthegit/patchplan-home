@@ -79,26 +79,39 @@ const base = registeredRunners => `
 const eligible = o => o.kind==='offered' && o.registered && o.update_state==='ok' && o.scan_error_at==null && !o.truncated
   && (o.channel==='linux'?o.os==='Linux':o.os==='Windows') && o.reported_id === o.package && isPatchPackage(o.channel,o.package);
 
-const asTargets = (rows, now) => {
+// describe: "exact": the agent installs exactly what the job is for or nothing (an older one installs what the host
+// offers when the job runs, and the page says so); "bound": its package manager takes a version at all;
+// "candidate": names exactly this offer, '' when the report does not identify it; "latest": the same for an order of
+// the latest allowed version, without the version itself.
+const asTargets = (rows, now, describe) => {
   const grouped = Map.groupBy(rows,row=>row.host);
   return [...grouped.values()].map(variants=>{
     const offered = variants.filter(v=>v.kind==='offered');
     const row = offered[0] ?? variants[0];
     const stale = now-row.received > 12*3600000;
     const duplicate = new Set(offered.map(v=>JSON.stringify([v.version,v.installed]))).size > 1;
+    const {exact,bound,candidate,latest} = describe(row);
+    const usable = eligible(row) && !duplicate && !stale && !row.needs_scan;
+    const candidateId = usable && bound ? candidate() : '', newest = usable ? latest() : {id:''};
     const repoNote = row.source.includes('-backports') ? 'Backports · unavailable as a standard update' :
       'Version difference · unavailable as a standard update';
+    const reason = row.kind==='repository'?repoNote:row.scan_error_at!=null?'Latest inventory scan failed':row.needs_scan?'Waiting for inventory after maintenance':stale?'Report older than 12 hours. Request a new scan.':duplicate?'Multiple package versions on the same host':!row.registered?'No registered agent':
+        row.reported_id !== row.package || !isPatchPackage(row.channel,row.package)?'No unambiguous package ID':!eligible(row)?'Review the inventory scan':'';
+    const unclear = 'The report does not identify this update with certainty. Request a new scan.';
     return {
       host:row.host, name:row.host_name, os:row.os, site:row.site, env:row.env, group:row.host_group,
       installed:row.installed, category:row.category, version:row.version, source:row.source, candidate:row.candidate, kind:row.kind, received:row.received, reboot:variants.some(v=>v.reboot),
-      selectable:eligible(row) && !duplicate && !stale && !row.needs_scan,
-      reason:row.kind==='repository'?repoNote:row.scan_error_at!=null?'Latest inventory scan failed':row.needs_scan?'Waiting for inventory after maintenance':stale?'Report older than 12 hours. Request a new scan.':duplicate?'Multiple package versions on the same host':!row.registered?'No registered agent':
-        row.reported_id !== row.package || !isPatchPackage(row.channel,row.package)?'No unambiguous package ID':!eligible(row)?'Review the inventory scan':''
+      selectable:candidateId!=='', candidateId, exact,
+      reason:reason || (!bound?'Alpine Linux cannot install one chosen version. Order the latest allowed version instead.':!candidateId?unclear:''),
+      // The same for an order of the latest allowed version. The two differ: Alpine takes only that, an older agent only the other.
+      latestId:newest.id,
+      latestReason:reason || (newest.id?'':newest.state==='agent'?'The agent is older than 3.4.1 and cannot find the latest allowed version itself. Upgrade it, or order the exact version.':
+        newest.state==='held'?'Locked on the host':unclear)
     };
   });
 };
 
-export function patchManagement(db, registeredRunners, clock) {
+export function patchManagement(db, registeredRunners, clock, describe) {
   db.function('host_distribution',{deterministic:true},hostDistribution);
   const cte = base(registeredRunners);
   const listBase = cte+`
@@ -140,10 +153,10 @@ export function patchManagement(db, registeredRunners, clock) {
     },
     targets(params) {
       return asTargets(details.all({...args(params),package:text(params.get('package')),
-        security:params.get('security')==='1'?1:0,state:state(params)}),clock());
+        security:params.get('security')==='1'?1:0,state:state(params)}),clock(),describe);
     },
     selected(channel, packageId, hostIds, distribution = '') {
-      return asTargets(current.all({...blank,distribution,channel,package:packageId,selected:JSON.stringify(hostIds)}),clock());
+      return asTargets(current.all({...blank,distribution,channel,package:packageId,selected:JSON.stringify(hostIds)}),clock(),describe);
     }
   };
 }

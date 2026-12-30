@@ -40,8 +40,20 @@ switch ($GoWorker) {
         if ($request.reservation -cne '0123456789abcdef0123456789abcdef') { exit 3 }
         '{"accepted":true}'
     }
-    'execute' { '{"state":"installed","message":"Installed"}' }
+    'execute' {
+        if (Test-Path -LiteralPath "$Config.busy") {
+            if ($request.attempt -ne 2) { exit 5 }
+            '{"state":"action","message":"Busy","installed":"","reboot":false,"packageOutput":"","code":"PACKAGE_MANAGER_BUSY","retryDisposition":"SAFE_PRE_MUTATION_BUSY"}'
+        } else { '{"state":"installed","message":"Installed"}' }
+    }
     'report' {
+        if (Test-Path -LiteralPath "$Config.busy") {
+            # 3.4.1: an attempt that started nothing, bound to its reservation.
+            if ($request.state -cne 'action' -or $request.retryDisposition -cne 'SAFE_PRE_MUTATION_BUSY' -or $request.mutationStarted -isnot [bool] -or
+                $request.mutationStarted -or $request.reservation -cne '0123456789abcdef0123456789abcdef') { exit 6 }
+            '{"ok":true}'
+            exit 0
+        }
         if ($request.state -cne 'installed') { exit 4 }
         if (-not (Test-Path -LiteralPath "$Config.reconnect")) {
             # Authentication rejection intentionally retains the journal without transient retries.
@@ -77,7 +89,14 @@ switch ($GoWorker) {
     if (((Get-Content -LiteralPath "$config.events") -join ',') -ne 'claim,execute,report,report') {
         throw 'Unexpected Windows adapter operation sequence.'
     }
-    Write-Output 'PASS: native Windows Go bridge, journal retention and report-only recovery.'
+    New-Item -ItemType File -Path "$config.busy" | Out-Null
+    $attempt = $offer | ConvertFrom-Json
+    $attempt | Add-Member -NotePropertyName attempt -NotePropertyValue 2
+    $third = Invoke-BridgeFixture ($attempt | ConvertTo-Json -Compress)
+    if ($third.code -ne 0 -or (Test-Path -LiteralPath $pending) -or (Test-Path -LiteralPath (Join-Path $root 'hold.json'))) {
+        throw "A busy attempt must end without a journal and without a hold: $($third.code) $($third.err)"
+    }
+    Write-Output 'PASS: native Windows Go bridge, journal retention, report-only recovery and a busy attempt.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

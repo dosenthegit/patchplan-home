@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / 'lab'))
 NAME, HOST, NET, LAB = 'pph-lab-container', 'patchplan-lab.example', 'pph-lab-net', 'pph-lab-ci'
 # Not here: inventory and patch-* (need updates of the distribution), kernel-update, reboot, power-loss,
 # upgrade-interrupted, full-disk (need a machine) and long-running-install (90 minutes).
-CASES = ('install-clean', 'local-policy', 'patch-exact', 'interrupted-job', 'agent-crash', 'claim-abandoned', 'outcome-unknown', 'offline-repair', 'online-uninstall',
+CASES = ('install-clean', 'local-policy', 'patch-exact', 'busy-queue', 'last-look', 'interrupted-job', 'agent-crash', 'claim-abandoned', 'outcome-unknown', 'offline-repair', 'online-uninstall',
          'offline-uninstall', 'signed-upgrade', 'rollback', 'revoked-token', 'tampered-package', 'compromised-server')
 now = lambda: datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
@@ -45,7 +45,8 @@ def guest_image(work, base):
     d = work / 'guest'; d.mkdir()
     shutil.copy(work / 'ca.pem', d / 'lab.crt')
     (d / 'Dockerfile').write_text(f'''FROM {base}
-RUN export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps python3 curl ca-certificates tzdata
+RUN export DEBIAN_FRONTEND=noninteractive; apt-get update -q && apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps python3 curl ca-certificates tzdata unattended-upgrades
+# Its service waits for a shutdown all the time, as on most Debian and Ubuntu hosts. That is no activity (3.4.1).
 COPY lab.crt /usr/local/share/ca-certificates/
 RUN update-ca-certificates && echo {LAB} > /etc/patchplan-lab && systemctl mask apt-daily.timer apt-daily-upgrade.timer
 # No repository but the one that a case makes: the machine has no way out.
@@ -131,12 +132,44 @@ def cases_module(system, arch):
 dpkg-deb --root-owner-group -b b lab-other_$v.deb >/dev/null; done; rm -r b; dpkg -i lab-other_1.0.deb >/dev/null; rm lab-other_1.0.deb
 printf '%s\\nFilename: ./lab-other_2.0.deb\\nSize: %s\\nSHA256: %s\\n\\n' "$(dpkg-deb -f lab-other_2.0.deb)" "$(stat -c %s lab-other_2.0.deb)" "$(sha256sum lab-other_2.0.deb | cut -d' ' -f1)" >> Packages""")
         L.scan(); before = L.pm.packages(); need(L.pm.updates() == {'lab-slow': '2.0', 'lab-other': '2.0'}, 'exactly two updates are due')
-        L.exclude('linux', 'lab-slow'); L.plan('linux'); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        L.exclude('linux', 'lab-slow'); p = L.plan('linux', **L.pilot()); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified') and changed(before, after) == {'lab-other': '2.0'}, 'the bulk job installs the other package and leaves the excluded one alone')
-        L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); L.plan('linux', ['lab-slow']); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
+        need(L.gate(p) == 'pending', 'the second host of the rollout still waits for an inventory'); L.scan(); need(L.pm.updates() == {'lab-slow': '2.0'} and L.gate(p) == 'released', 'verified as a pilot although the excluded update is still offered')
+        L.install('managed'); L.pm.slow(1); L.scan(); before = L.pm.packages(); p = L.plan('linux', ['lab-slow'], **L.pilot()); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown'); after = L.pm.packages()
         need(j['state'] in ('installed', 'verified'), 'the server records the installation'); need(changed(before, after) == {'lab-slow': '2.0'}, 'exactly the ordered package and version changed')
-        need(L.pm.audit() == '', 'package database is consistent')
-    return Container, {**m['CASES'], 'patch-exact': patch_exact}
+        need(L.gate(p) == 'pending', 'a result alone verifies no pilot'); L.scan(); need(L.gate(p) == 'released', 'the new inventory shows the ordered version')
+        need(L.pm.audit() == '', 'package database is consistent'); time.sleep(66); m['CASES']['exact-version'](L)
+        time.sleep(66); m['CASES']['latest-version'](L)
+    def last_look(L):
+        """3.4.1: what changes on the host while apt reads its indexes counts, up to the moment before the installation and not after it."""
+        L.install('managed'); L.pm.slow(100); L.scan(); before = L.pm.packages(); config, policy = '/etc/patchplan-home-agent/runner.json', '/etc/patchplan-home-guard/linux.json'
+        L.sh("""echo 'APT::Update::Pre-Invoke {"/opt/labhook";};' > /etc/apt/apt.conf.d/99labhook""")
+        def during(script): L.sh('rm -f /opt/labhook.ran; cat > /opt/labhook; chmod 755 /opt/labhook', stdin='#!/bin/sh\n[ "$(id -u)" = 0 ] || exit 0\necho x >> /opt/labhook.ran\n' + script + '\n')
+        def minute(): time.sleep(61 - time.time() % 60)  # Guard admits one job per minute
+        def edit(path, change): return f"python3 -I -c 'import json; p=\"{path}\"; d=json.load(open(p)); d.update({change}); open(p, \"w\").write(json.dumps(d))'"
+        def refused(what, code, script, restore=None, **k):
+            minute(); during(script)
+            if restore: L.sh(f'cp -a {restore} /root/kept')
+            try: L.denied(what, code, packages=['lab-slow'], **k)
+            finally:
+                if restore: L.sh(f'cp -a /root/kept {restore}')
+            need(L.exists('/opt/labhook.ran') and L.pm.packages() == before and not L.slow_running(), 'the preparation had begun, and no package changed')
+            need(not L.exists(f"{m['AG']}/hold.json") and not L.exists(f"{m['AG']}/pending.json"), 'nothing is left behind')
+        end = int(61 - time.time() % 60 + time.time()) + 45  # the agent ends a refresh that takes 90 seconds
+        refused('the start window closes during the preparation', 'START_WINDOW_EXPIRED', f'while [ "$(date +%s)" -lt {end + 1} ]; do sleep 1; done', deadline=end * 1000)
+        refused('the right is withdrawn during the preparation', 'PATCH_NOT_ALLOWED', edit(config, 'allowPatch=False,allowPatchAll=False'), config)
+        refused("Guard's hours end during the preparation", 'OUTSIDE_MAINTENANCE_WINDOW', edit(policy, 'startUTC=0,endUTC=1'), policy)
+        refused('another version than the job is for', 'CANDIDATE_CHANGED', ':', versions={'lab-slow': '1.5'})
+        # The real server: version 2.0 is ordered, and the repository offers 3.0 when the job starts.
+        minute(); L.upstream('real'); L.scan(); L.choose('linux', 'lab-slow')
+        during("sed -i 's/^Version: 2.0/Version: 3.0/' /opt/labrepo/Packages"); j = L.wait_result('installed', 'verified', 'failed', 'action', 'unknown')
+        need(j['state'] == 'action' and L.pm.packages() == before and L.pm.updates() == {'lab-slow': '3.0'}, 'the version came after the order: Action required, nothing installed')
+        during(':'); L.sh("sed -i 's/^Version: 3.0/Version: 2.0/' /opt/labrepo/Packages")  # later scans must not change it again
+        # The window closes while the package manager works: it finishes, and its result is reported.
+        minute(); end = int(time.time()) + 90; L.offer(packages=['lab-slow'], versions={'lab-slow': '2.0'}, deadline=end * 1000); L.meet(); r = [x['body'] for x in L.stub_log() if x['kind'] == 'report']
+        need(r and r[-1]['state'] == 'installed' and int(L.sh('cat /var/lib/lab-slow.done')) > end, 'an installation that started in time ends after the window and is installed')
+        need(L.sh('grep -c start /var/lib/lab-slow.runs') == '1' and changed(before, L.pm.packages()) == {'lab-slow': '2.0'} and L.pm.audit() == '', 'once, and nothing else changed'); L.upstream('real')
+    return Container, {**m['CASES'], 'patch-exact': patch_exact, 'last-look': last_look}
 
 
 def main():

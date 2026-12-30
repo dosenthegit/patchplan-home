@@ -72,14 +72,19 @@ func testAgent(t *testing.T, f *fakeServer) *agent {
 
 // quiet stubs: no executor, no package manager activity, fast backoff.
 func stubActivity(t *testing.T, lockHeld, unit, busy bool) {
-	oldLock, oldUnit, oldBusy, oldBackoff, oldWait := executorLockHeld, unitActive, pmBusy, deliveryBackoff, executorStartWait
+	oldLock, oldUnit, oldBusy, oldBackoff, oldWait := executorLockHeld, unitActive, pmProbe, deliveryBackoff, executorStartWait
 	executorLockHeld = func(string) bool { return lockHeld }
 	unitActive = func(string) bool { return unit }
-	pmBusy = func() (bool, string) { return busy, "stub" }
+	pmProbe = func() (activity, string) {
+		if busy {
+			return pmConfirmed, "stub"
+		}
+		return pmIdle, ""
+	}
 	deliveryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
 	executorStartWait = 0
 	t.Cleanup(func() {
-		executorLockHeld, unitActive, pmBusy, deliveryBackoff, executorStartWait = oldLock, oldUnit, oldBusy, oldBackoff, oldWait
+		executorLockHeld, unitActive, pmProbe, deliveryBackoff, executorStartWait = oldLock, oldUnit, oldBusy, oldBackoff, oldWait
 	})
 }
 
@@ -287,6 +292,24 @@ func TestDeliveryClassification(t *testing.T) {
 			t.Fatal("unknown result rejected without hold")
 		}
 	})
+	t.Run("the evidence arrives with the result", func(t *testing.T) {
+		for _, n := range []int{1, maxChanges} {
+			dir, e, many := t.TempDir(), base, map[string]string{}
+			for i := range n {
+				many[fmt.Sprintf("package-%d", i)] = "1.2.3-4ubuntu5.6"
+			}
+			e.Result = result{State: "installed", Message: "x", Installed: strings.Repeat(map[bool]string{true: "x"}[n == 1]+"<", n*14), Changes: listChanges(nil, many), Outcomes: []outcome{{ID: "curl", State: "updated", From: "1", To: "2"}}}
+			f := &fakeServer{}
+			if class, err := testAgent(t, f).deliver(journalAt(t, dir, e), e); class != delivered || err != nil {
+				t.Fatal(class, err)
+			}
+			raw, _ := json.Marshal(f.reports[0])
+			list := f.reports[0]["changes"].(map[string]any)
+			if complete := n == 1; list["complete"] != complete || len(list["rows"].([]any)) != map[bool]int{true: 1}[complete] || !strings.Contains(string(raw), `"outcomes":[{"from":"1","id":"curl","state":"updated","to":"2"}]`) {
+				t.Fatal(n, list["complete"], len(raw))
+			}
+		}
+	})
 	t.Run("401 keeps journal", func(t *testing.T) {
 		dir := t.TempDir()
 		e := base
@@ -459,11 +482,11 @@ func TestPackageProcessDetection(t *testing.T) {
 	t.Cleanup(func() { procRoot = old })
 	_ = os.MkdirAll(filepath.Join(root, "4242"), 0700)
 	_ = os.WriteFile(filepath.Join(root, "4242", "comm"), []byte("bash\n"), 0600)
-	if busy, why := packageManagerBusy(); busy && strings.Contains(why, "process") {
+	if state, why := packageManagerState(); state != pmIdle && strings.Contains(why, "process") {
 		t.Fatal("bash counted as package manager")
 	}
 	_ = os.WriteFile(filepath.Join(root, "4242", "comm"), []byte("dpkg\n"), 0600)
-	if busy, _ := packageManagerBusy(); !busy {
+	if state, _ := packageManagerState(); state != pmConfirmed {
 		t.Fatal("dpkg not detected")
 	}
 }

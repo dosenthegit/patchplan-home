@@ -9,16 +9,83 @@ Hosts are maintained locally. Nothing here needs the server unless it says so. C
 3. If the release has a newer database schema, the server first writes `/data/backups/before-schema-<n>-<time>.sqlite`, checks that copy and then migrates in one transaction. An interruption leaves the old schema; start the server again.
 4. Check that you can sign in, that hosts report, and `docker compose logs workspace` for `PPH_` messages.
 
-**Go back:** restore the earlier approved image reference and compatible deployment configuration, pull it and start with `docker compose up -d --no-build workspace`. Keep the same data volume. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: stop it, move `patchplan-home.sqlite*` aside, copy the newest `before-schema` file (the log names it; an older one can be the unfinished copy of an interrupted start) to `patchplan-home.sqlite` (owner 1000:1000), start again. Everything recorded after the upgrade is then missing, and tokens revoked after the copy must be revoked again.
+**Go back:** restore the earlier approved image reference and compatible deployment configuration, pull it and start with `docker compose up -d --no-build workspace`. Keep the same data volume. If the schema did not change, that is all. If it did, the older server says `PPH_DATABASE_NEWER` and changes nothing: go back [through the restore of the older release](#go-back-over-a-database-schema).
 
 | Message | Meaning and action |
 |---|---|
-| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
-| `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or the copy from before its migration. |
+| `PPH_DATABASE_UNSUPPORTED` | The database was not created by 3.3.0 or later, or by an unpublished test build of 3.4.1. Nothing was changed, also no `-wal` or `-shm` file beside it. Keep the volume and use a new one. |
+| `PPH_DATABASE_NEWER` | A newer server has used this database. Use that release, or [go back](#go-back-over-a-database-schema). |
 | `PPH_DATABASE_UNREADABLE` | Damaged file. Nothing was changed. Restore a snapshot. |
 | `PPH_DATABASE_NOT_CHECKED` | After an unclean stop the check needs room for a temporary copy in the data folder. Nothing was changed. Make room or correct the permissions, then start again. |
 
 Restore a snapshot: README, *Restore a backup*.
+
+### Go back over a database schema
+
+**Never put a `before-schema` copy in place yourself.** It still contains every job that waited and every schedule that was on when the upgrade began. The older server would start them again, also those that have run or were cancelled since, and it would accept agent tokens that were revoked since. The restore of the older release prevents that: it cancels what waited, marks what ran as unknown, switches every schedule and report off, and compares the agent tokens with the newer database.
+
+1. Order nothing more, cancel what waits and let running jobs end.
+2. Put the image reference and the configuration of the older release back, but do not start it.
+3. Stop the server, restore with the older release and start it:
+
+   ```bash
+   docker compose stop workspace
+   docker compose pull workspace
+   docker compose run --rm --no-deps --entrypoint sh workspace -c '
+     set -e; cd /data/backups
+     old=$(ls before-schema-*.sqlite | sort -t- -k4 | tail -n 1)
+     new=patchplan-$(date +%s)000-$(cat /proc/sys/kernel/random/uuid).sqlite
+     cp "$old" "$new"; cd /app; node backup.mjs "$new" --tokens=keep
+     cd /data; d=pre-rollback-$(date +%s); mkdir "$d"
+     mv patchplan-home.sqlite* "$d"/; mv restored.sqlite patchplan-home.sqlite'
+   docker compose up -d --no-build workspace
+   ```
+
+   If one step fails, the next ones do not run and the newer database stays in place: start the newer release again. `--tokens=keep` keeps a token only when the newer database still has the same one. Use `--tokens=revoke` when that database cannot be read; every host then enrolls again.
+4. Compare with the hosts before you order anything. What happened after the upgrade is not in this database; it is kept in `pre-rollback-<time>/`. A job that ran at the upgrade is *unknown* and blocks its host until it is checked and released. Request a new inventory of every host. Enroll hosts again that were enrolled or got a new token after the upgrade.
+5. Switch the schedules on again one by one, with a new start time.
+
+Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
+
+### From 3.4.0 to 3.4.1
+
+The database changes (schema 3) and both agents change. Upgrade the server first, then the hosts.
+
+1. Do not order new jobs. Wait until no job is running and look at *Agent management* for local holds and open restarts. Waiting jobs may stay: they keep their start window.
+2. Take a snapshot and upgrade the server as above. It writes `before-schema-2-….sqlite` and then migrates in two steps to schema 3.
+3. Everything works with agents of 3.3.0, but a busy package manager still ends their jobs. Upgrade one Linux host and one Windows host locally, order a job on each, then upgrade the rest. Until a host has agent 3.4.1 it takes no job for the latest allowed version. On a Windows host upgrade both channels; until then they still exclude each other.
+
+What is different afterwards:
+
+- Named packages can be ordered in two ways. *Latest allowed version* is the default of a new order: the host takes the newest version that it allows when the job starts, from the same source. *Exact version* is this one or nothing. **Your schedules from before stay exact.** For updates that change often, edit the schedule and choose *Latest allowed version*; hosts with an older agent have to be upgraded first.
+- Jobs of one host run one at a time over all channels, at least 65 seconds apart in one channel.
+- A job that meets a busy package manager waits. *View host results* shows why, the attempts and the next possible time. Cancel the schedule to end the waiting; an installation that has started is never stopped.
+- *Action required* with `PACKAGE_MANAGER_BUSY_TIMEOUT`: the retries ended. Look at what occupies the package manager of the host. Order the job again when it is idle.
+- `RETRY_NOT_POSSIBLE`: the package manager was busy once, and then something else kept the retry from starting for half an hour. The result names it: no contact, a local hold, a closed maintenance window or no complete inventory. A host that offers more than 500 updates never sends a complete one: update it on the host first.
+- `QUEUE_LIMIT`: all 100 places in the queue of the host were taken; a running job that may have to wait again keeps one. Work jobs off or cancel some. If a host has more waiting jobs than that from an earlier version, all of them stay and are worked off, and *View host results* says so.
+- *Rollout paused. Pilot host … was not verified*: the pilot said that it had installed the updates, but its next inventory does not show them, still offers one, or the host needs a restart. Look at the host. The other hosts were not touched. *Another job of it is offered, running or not verified* means that something else goes on there: the gate waits for its end and for a new inventory, which the server requests. *Its agent could not list everything* means more than about 500 changed packages at once: look at the host yourself and order the others without a pilot. A pilot is never verified while an update of its job is held back on the host (`apt-mark hold`, a lock, a pin) without an exception in Patchplan, nor on a host with more than 2,500 packages, because its list is cut off there.
+- *Skipped · no eligible hosts*: a schedule was due, but its group was empty or its hosts were removed. Nothing is made up for when the hosts return. After a longer stop of the server the history has the first missed start and the one whose window is still open, not every day between.
+- `PACKAGE_STATE_UNREADABLE`: the agent could not read the process table, the lock table or a lock file. That is no busy host: look at the protected log of the agent.
+- A Debian or Ubuntu host on which *every* job ended with `PACKAGE_MANAGER_BUSY` needs agent 3.4.1: older agents take the waiting service of unattended-upgrades for a running update. There is no need to stop that service.
+- `CANDIDATE_CHANGED`: the host no longer offers the version that was ordered in *Patches*, or that this run of a schedule was bound to. Look at the current updates and order again. For updates that change every day choose *Latest allowed version*. Orders placed before the upgrade name packages only and are bound at their first offer.
+- `CANDIDATE_UNCLEAR`: the host cannot make sure that exactly the versions of the job would be installed, for example because the inventory names two or gives no revision. Request a new inventory and order again. On **Alpine Linux** every job for an exact version ends like this: edit such schedules and choose *Latest allowed version* when the agent there is upgraded.
+- *The offer has changed since this page was loaded*: reload *Patches*, look at the offer and order again. Nothing was ordered for any host.
+- *No update is offered for …*: a run of a schedule installs all of its named packages or none. Give packages that are not always due a schedule of their own.
+- A WinGet schedule that names programs needs Microsoft.WinGet.Client with the parameter `-Version`, like an order from *Patches*. Without it the job is refused.
+- `SOURCE_CHANGED`: the update now comes from another repository, catalog, architecture or UpdateID than the one that was approved. Check why on the host, then order it again from *Patches*. On Debian and Ubuntu a security update can appear first in the security archive and later in the normal one; a job for the latest version accepts it as long as one approved archive has it.
+- `PACKAGE_NOT_INSTALLED`, `PACKAGE_HELD`, `PACKAGE_STATUS_UNKNOWN`: a selected package is not installed, is locked or excepted, or the host cannot say that it is current, for example because no configured repository has the installed version. The result names the package. Nothing was started, also not for the others.
+- `PARTIAL_RESULT`: some selected packages were updated and some were not. The list says which. Nothing is repeated: find the reason, then order the rest.
+- `PLAN_NOT_ALLOWED` (Alpine Linux): the update would also remove or downgrade a package or touch an excepted one. Look with `apk upgrade --simulate -- PACKAGE` and do it by hand, or change the schedule to all updates.
+- `SOURCE_NOT_CONFIRMED` (DNF): the ordered version is installed, but DNF does not say that it came from the approved repository. Look with `dnf repoquery --installed --qf '%{name} %{from_repo}' PACKAGE`.
+- `INTENT_UNSUPPORTED`: the agent of the host is too old. Upgrade it, or order the exact version.
+- `VERSION_NOT_CONFIRMED`: the package manager ended without an error, but the host does not have the ordered version. Compare *View host results* with the installed packages.
+- A WinGet job is *Outcome unknown* when the program does not show exactly the expected version afterwards, also when WinGet said *Ok*. Look at the program on the host, then release the hold. Programs that register another version number than their catalog entry can do this every time: exclude them and update them by hand.
+- `HOST_HELD`, or a job that waits with *An agent of this host reports a local hold*: the other Windows channel has an outcome that nobody has verified. Check the host, then release the hold of that channel there. A Windows installation that ends without a final answer now holds the host.
+- On a Docker host a package manager inside a container is visible to the agent and counts as busy.
+
+**Switch the retries off:** `"busyRetries": 0` in the [server policy](SERVER-POLICY.md), or *Settings* when the policy is not deployment-managed. Waiting retries end at the next contact or page load; nothing that runs is touched.
+
+**Back to 3.4.0:** stop ordering jobs, cancel what waits, let running jobs end, then [go back over the schema](#go-back-over-a-database-schema). Remove `busyRetries` from the policy file first: 3.4.0 refuses to start with a key that it does not know. All waiting jobs are cancelled and all schedules are off afterwards. Agents of 3.4.1 work with server 3.4.0.
 
 ### From 3.3.0 to 3.4.0
 
@@ -159,7 +226,7 @@ If the tool itself is damaged, run setup from a verified package with `--resume`
 
 | Code | Cause | What to do on the host |
 |---|---|---|
-| `OUTCOME_UNKNOWN` | An operation may have run but left no verifiable result | Check the packages (`dpkg --audit`, `dnf check`, `zypper verify`, `apk fix --simulate`, Windows Update history). Repair if needed, then release. |
+| `OUTCOME_UNKNOWN` | An operation may have run but left no verifiable result. A restart does not end this hold | Check the packages (`dpkg --audit`, `dnf check`, `zypper verify`, `apk fix --simulate`, Windows Update history). Repair if needed, then release. |
 | `RESTART_NOT_OBSERVED` | A requested restart did not come within ten minutes and may still come | Restart the host; the hold then ends by itself. Or release it: the tool first cancels a restart that is still waiting. |
 | `JOURNAL_QUARANTINED`, `HOLD_UNREADABLE` | Damaged state file | Keep the quarantined file, check as above, then release. |
 | `UPGRADE_INCOMPLETE` | Interrupted upgrade | Repair as above. |

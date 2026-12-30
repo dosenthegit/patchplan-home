@@ -35,6 +35,12 @@ func TestLocalProfileMatrix(t *testing.T) {
    o:=job{Action:row.action,Packages:row.packages,Deadline:2000}
    if (c.localDenial(o,1000)=="")!=row.allow{t.Fatalf("%s %s %v",profile.name,row.action,row.packages)}
    if c.localDenial(o,2000)==""{t.Fatal("expired offer allowed")}
+   // N07: what the user has approved gives no right on the host. Fields that do not fit it take the job away.
+   named:=map[string]string{};for _,n:=range row.packages{named[n]="x"}
+   for _,p:=range []struct{intent string;versions,sources map[string]string;fits bool}{{"latest",nil,named,len(named)>0},{"exact",named,named,len(named)>0},{"all",nil,nil,len(named)==0},{"everything",nil,nil,false}}{
+    o.Intent,o.Versions,o.Sources=p.intent,p.versions,p.sources
+    if (c.localDenial(o,1000)=="")!=(row.allow&&p.fits&&row.action=="linux"){t.Fatalf("%s %s %v %s",profile.name,row.action,row.packages,p.intent)}
+   }
   }
  }
 }

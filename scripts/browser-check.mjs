@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {randomBytes, X509Certificate, createHash} from 'node:crypto';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {request} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -124,13 +125,66 @@ async function main() {
   assert.equal(await b.run(`document.querySelector('${field}')?.value`), 'Kept while the page refreshes', 'the form keeps what was typed');
   // The same form orders a job for the host. It is due tomorrow, and there is no agent: nothing runs.
   await b.run(`(() => { const f = document.querySelector('#schedule-dialog form'), t = new Date(Date.now() + 86400000);
-    f.elements.wall.value = new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); f.elements.all.checked = true;
+    f.elements.wall.value = new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); f.elements.intent.value = 'all'; f.elements.intent.dispatchEvent(new Event('change', {bubbles: true}));
     f.querySelector('[name="target"]').click(); f.requestSubmit(f.querySelector('[type="submit"]')); })()`);
   await until('the schedule is saved and shown', () => b.run('!document.querySelector("#schedule-dialog").open && document.querySelector("#schedule-content").innerText.includes("Kept while the page refreshes")'));
   assert.deepEqual(b.problems, []);
   const before = b.requests.filter(u => u.startsWith('/api/schedule')).length;
   await until('the page refreshes by itself again', () => b.requests.filter(u => u.startsWith('/api/schedule')).length > before, 15);
   console.log('ok   an open form is kept, saves a schedule, and the page refreshes by itself afterwards');
+
+  // An order from Patches is for the offer on the page. Version and package stay the same, only the origin differs.
+  // The agent speaks from outside the browser: the server refuses its addresses to web pages.
+  const agent = (path, body, token) => new Promise((done, failed) => {
+    const r = request(origin + '/api/runner/' + path, {method: 'POST', ca: readFileSync(at('cert.pem')), headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token}}, reply => {
+      let text = ''; reply.on('data', d => { text += d; }).on('end', () => done(JSON.parse(text))); });
+    r.on('error', failed).end(JSON.stringify(body));
+  });
+  const code = await b.run(`(async () => { const w = await (await fetch('/api/workspace')).json();
+    return (await (await fetch('/api/schedule/runner', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: w.data.hosts[0].id, channel: 'linux'})})).json()).token; })()`);
+  const {token} = await agent('enroll', {channel: 'linux'}, code);
+  const report = async (source, candidate = '3.0.2') => { const answer = await agent('poll', {agentVersion: '3.4.1', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true, jobIntentV1: true,
+    inventory: {system: {os: 'Ubuntu 24.04 LTS'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [{id: 'openssl', name: 'openssl (amd64)', current: '3.0.1', candidate, source}], total: 1,
+      installedPackages: {state: 'ok', total: 1, rows: [{name: 'openssl', installed: '3.0.1'}]}}}, token); assert.equal(answer.inventoryAccepted, true, JSON.stringify(answer)); };
+  const dialog = async () => {
+    await b.open('/patches');
+    await until('the patch is listed', () => b.run('!!document.querySelector(\'[data-patch-action="targets"]\')'));
+    await b.run('document.querySelector(\'[data-patch-action="targets"]\').click()');
+    await until('its hosts are shown', () => b.run('!!document.querySelector(\'[name="patch-host"]:not(:disabled)\')'));
+    return b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")');
+  };
+  const choose = intent => b.run(`(() => { const s = document.querySelector('#patch-job [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+  const submit = () => b.run(`(() => { document.querySelector('[name="patch-host"]').click(); const f = document.querySelector('#patch-job'); f.requestSubmit(f.querySelector('[type="submit"]')); })()`);
+  await report('noble-updates');
+  assert.match(await dialog(), /^Updates the selected packages to the latest version that the host allows when the job runs\. The version shown now can change\./, 'the latest allowed version is the default');
+  await choose('exact');
+  assert.match(await b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")'), /^This orders exactly the offers shown here.*Action required\.$/);
+  await report('noble-security');
+  b.problems.length = 0;
+  await submit();
+  await until('the old offer is refused', () => b.run('/has changed since this page was loaded, on browser\\. Nothing was ordered\\. Reload/.test(document.querySelector("#patch-error")?.textContent)'));
+  assert.ok(b.problems.length === 1 && /409/.test(b.problems[0]), JSON.stringify(b.problems)); // the refusal itself, which the browser reports
+  b.problems.length = 0;
+  // The same for the latest version: a newer one leaves the open page valid, another source does not.
+  await dialog();
+  await report('noble-updates', '3.0.3');
+  await submit();
+  await until('another source is refused', () => b.run('/has changed since this page was loaded/.test(document.querySelector("#patch-error")?.textContent)'));
+  b.problems.length = 0;
+  await dialog();
+  await report('noble-updates', '3.0.4');
+  await submit();
+  await until('the reviewed offer is ordered', () => b.run('/Patch job queued for 1 hosts/.test(document.querySelector("#patch-list-status")?.textContent)'));
+  assert.deepEqual(b.problems, []);
+  await b.open('/schedules');
+  await until('the schedule names what was approved', () => b.run('/openssl\\s*Latest allowed version/.test(document.querySelector("#schedule-content")?.innerText)'));
+  await b.run('document.querySelector("#create").click()');
+  await until('the choice for a schedule', () => b.run('!!document.querySelector("#schedule-dialog [name=intent]")'));
+  const text = async intent => { await b.run(`(() => { const s = document.querySelector('#schedule-dialog [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#schedule-dialog [name=packages]").closest("label").hidden])'); };
+  assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
+  await b.run('document.querySelector("#schedule-dialog").close()');
+  console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
 
   await b.run('localStorage.setItem("patchplan-mode", "demo")');
   await visit(b, 'sample data');

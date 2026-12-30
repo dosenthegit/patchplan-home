@@ -1,16 +1,17 @@
-import {refreshed} from './workspace.js?v=3.4.0';
+import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { isDemoMode, jobStates as states } from './model.js?v=3.4.0';
+import { intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.1';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const actions = {linux:'Linux · package updates','windows-update':'Windows Update',winget:'WinGet',reboot:'Restart',trivy:'Trivy vulnerability scan'};
 const recurrence = {once:'One time',daily:'Daily',weekly:'Weekly'};
 const planStates = {
-  paused:['Pilot rollout paused','amber'], pilot:['Awaiting pilot verification','amber'], active:['Active','green'], waiting:['Waiting for an agent','amber'], running:['Running','blue'],
+  paused:['Pilot rollout paused','amber'], pilot:['Awaiting pilot verification','amber'], active:['Active','green'], waiting:['Waiting','amber'], running:['Running','blue'],
   issues:['Completed with issues','amber'], finished:['Completed','neutral'], cancelled:['Cancelled','neutral']
 };
+const runStates = {...planStates, skipped:['Skipped · no eligible hosts','amber'], retrying:['Waiting for package manager','amber']};
 const channel = h => h.os === 'Linux' ? ['linux'] : ['windows-update','winget'];
 const dialog = $('#schedule-dialog');
 let hostsById, registeredChannels, info, submit, focused, currentRun = '', resultPage = 0, messageTimer;
@@ -153,15 +154,15 @@ function render() {
     const status = tag(...planStates[p.status]);
     const cancellable = !p.cancelled && (p.next_due || p.waiting);
     const controls = !info.canSchedule?'':button('Edit','edit',p.id)+(cancellable?button('Cancel','cancel',p.id):'')+button('Delete','delete',p.id);
-    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates'))+
+    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates')+(p.packages.length?'<small>'+e(intentLabel(p.intent))+'</small>':''))+
       '</td><td>'+button(hostsLabel(p.targetCount),'targets',p.id)+'</td><td>'+e(recurrence[p.repeat])+'</td><td>'+time(p.next_due)+'</td><td>'+p.window_minutes+' min · '+p.parallel+' concurrent · '+(p.host_delay_minutes||0)+' min between hosts</td><td>'+status+
       '</td><td><div class="actions">'+controls+'</div></td></tr>';
   }).join('');
   const runs = selection.runs.map(r=>{
-    const state = r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
+    const state = r.total===0?'skipped':r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.retrying?'retrying':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
     return '<tr><td><b>'+e(r.name)+'</b><small>'+e(actions[r.action])+(r.pilotCount?' · Pilot verification required':'')+(r.hostDelayMinutes?' · '+r.hostDelayMinutes+' min between host starts':'')+'</small></td><td>'+time(r.due)+'</td><td>'+time(r.deadline)+
     '</td><td>'+r.done+' / '+r.total+'</td><td>'+r.waiting+'</td><td>'+r.running+'</td><td>'+r.issues+
-    '</td><td>'+tag(...planStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';
+    '</td><td>'+tag(...runStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';
   }).join('');
   out.innerHTML = panel('Schedules','Start times use '+timeZone+'. Fixed lists are saved at creation. Dynamic groups resolve at each run.',
     plans?table(['Job','Package / KB','Hosts','Recurrence','Next start','Start window / limit','Status',''],plans):empty(selection.filtered?'No schedules match the filters.':'Create a schedule for patching or restarting hosts.'),false)+
@@ -176,13 +177,16 @@ async function results(run, requestedPage, background = false) {
   const sequence=++resultRequest;
   const params=new URLSearchParams({id:run,page:requestedPage,state:resultGroup,q:resultSearch});
   if(scopedHost)params.set("host",scopedHost);
-  const {rows,total,name,page} = await api('/result?'+params);
+  const {rows,total,name,page,deadline} = await api('/result?'+params);
   if (sequence!==resultRequest || background && !canRefreshInBackground()) return;
   resultPage=page;
   const filters='<form id="result-filter" class="filter-bar schedule-filters"><input type="search" name="query" maxlength="200" aria-label="Search host results" placeholder="Search hostname" value="'+e(resultSearch)+'">'+
     '<select name="state" aria-label="Result status">'+options(resultFilters,resultGroup)+'</select><button class="button" type="submit">Apply filters</button></form>';
   const lines = rows.map(r=>{
     const [label,tone] = states[r.state] || [r.state,'neutral'];
+    const wait = jobWait(r,time), attempts = jobAttempts(r,deadline,time);
+    const waiting = (wait?'<p class="inventory-notes">'+e(wait.text)+'</p>':'')+
+      (attempts?'<p class="inventory-notes">'+e(attempts.summary)+'</p><details><summary>View attempts</summary><ul class="job-attempts">'+attempts.lines.map(line=>'<li>'+e(line)+'</li>').join('')+'</ul></details>':'');
     const verification = ['unknown','running'].includes(r.state) ? '<p class="inventory-notes">'+e(r.verification==='fresh'?
       'Fresh complete inventory received · '+time(r.inventory_received)+' · '+r.inventory_total+' updates reported. Review this evidence before releasing the host.':
       r.verification==='failed'?'The latest inventory scan failed · '+time(r.inventory_scan_error_at)+' · '+(r.inventory_scan_error || 'No scan details reported')+'. Queue another inventory scan.':
@@ -193,11 +197,12 @@ async function results(run, requestedPage, background = false) {
       (r.lateReport?'<p class="inventory-notes">'+e('Late agent result kept as evidence only: '+r.lateReport.state+' · '+time(r.lateReport.received)+'. It does not release the host.')+'</p>':'') : '';
     const detail = (r.report ? '<details><summary>View job result</summary><pre>'+e((r.report.code?r.report.code+'\n':'')+r.report.message)+
       (r.report.operatorNote?' '+e(r.report.operatorNote):'')+'</pre>'+
+      (r.report.outcomes?'<b>Selected packages</b><ul class="job-attempts">'+packageLines(r.report).map(line=>'<li>'+e(line)+'</li>').join('')+'</ul>':'')+
       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
         '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
-          '<p>No package manager output was reported for this run.</p>'):'')+'</details>' : '—')+verification;
-    return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
+          '<p>'+e(noOutput(r.report))+'</p>'):'')+'</details>' : wait || attempts ? '' : '—')+waiting+verification;
+    return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(wait?.label ?? label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
       '</td><td>'+time(r.started)+'</td><td>'+time(r.finished)+'</td><td class="schedule-results">'+detail+
       (r.blocking_id?'<div class="schedule-action"><small>Blocked by '+e(r.blocking_name)+' · '+e(states[r.blocking_state][0])+'</small>'+
       button('View blocking run','run',r.blocking_id)+'</div>':'')+
@@ -224,6 +229,13 @@ function open(title, intro, html, label, handler) {
 }
 const matches = (h, action) => !h.removing && (action==='reboot'||channel(h).includes(action==='trivy'?'linux':action));
 const val = (form, key) => String(form.get(key)??'').trim();
+// What each choice means for a schedule, before it is saved.
+const scheduleTexts = {
+  latest:intentTexts.latest[1]+' Every selected package has to be installed and either offered or confirmed as current, otherwise the host starts nothing. Needs an agent of 3.4.1.',
+  exact:'Each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered any more, the host installs nothing. '+
+    'Alpine Linux cannot do that. An agent older than 3.4.1 installs what is offered at that moment.',
+  all:'All updates: whatever the host offers when it starts, within its local rights and exceptions. New packages can come along when an update needs them.'
+};
 function planForm(plan, rebootHost = null, presetAction = 'reboot') {
   if (!info?.inventory.length) return notify('Add hosts to your inventory first.');
   const available = info.inventory;
@@ -253,13 +265,15 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
     '</div><div id="host-picker"><div class="picker-search schedule-host-search"><input type="search" id="schedule-search" placeholder="Search by host, group, site or environment" aria-label="Search hosts">'+
     button('Select visible','pick','yes','')+button('Clear visible','pick','no','')+'</div><div id="target-hosts" class="picker-items"></div></div>'+
     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
+    field('Install',combo('intent',[['latest','Selected packages · '+intentTexts.latest[0].toLowerCase()],['exact','Selected packages · '+intentTexts.exact[0].toLowerCase()],['all',intentTexts.all[0]]],
+      plan&&intentTexts[plan.intent]?plan.intent:'latest'),true)+
     field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
-    '<label class="field full"><span><input type="checkbox" name="all" '+(plan&&!plan.packages.length?'checked':'')+'> Install all available updates when the list is empty</span></label></div>'+
+    '<p class="muted full" id="package-versions"></p></div>'+
     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
     'Save schedule',async form=>{
       const saved=await api(plan?'/edit':'/plans',{id:plan?.id,revision:plan?.revision,reschedule:form.has('reschedule'),name:val(form,'name'),action:val(form,'action'),wall:val(form,'wall'),repeat:val(form,'repeat'),window:Number(val(form,'window')),
         pilots:form.getAll('pilots'),dynamic:val(form,'scope')==='group' && val(form,'membership')==='dynamic',parallel:Number(val(form,'parallel')),hostDelay:Number(val(form,'hostDelay')),scope:val(form,'scope'),distribution:val(form,'distribution'),group:val(form,'group'),site:val(form,'site'),env:val(form,'env'),
-        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),all:form.has('all'),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
+        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),...(['reboot','trivy'].includes(val(form,'action'))?{}:val(form,'intent')==='all'?{packages:'',all:true,intent:'all'}:{intent:val(form,'intent')}),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
       dialog.close();
       await refresh();
       // N-10: a start time inside a daylight-saving gap moves forward; say so explicitly.
@@ -297,6 +311,9 @@ function buildPicker(initialTargets) {
   $('#host-picker').hidden=groupMode;
   $('#package-fields').hidden=['reboot','trivy'].includes(action);
   updateStartFields(form);
+  const intent=form.elements.intent.value;
+  form.elements.packages.closest('label').hidden=intent==='all';
+  $('#package-versions').textContent=scheduleTexts[intent];
   form.elements.packages.placeholder={linux:'openssl curl',winget:'Microsoft.PowerToys', 'windows-update':'KB5060000'}[action]||'';
   $('#target-hosts').innerHTML=eligible.map(h=>{
     const visible=[h.name,h.group,h.site,h.env,h.os].join(' ').toLowerCase().includes(search);
@@ -362,7 +379,7 @@ $('#create').addEventListener('click',()=>planForm());
 dialog.addEventListener('input',event=>{if(event.target.id==='schedule-search') buildPicker();});
 dialog.addEventListener('change',event=>{
   const target=event.target;
-  if (['action','scope','distribution'].includes(target.name)) buildPicker();
+  if (['action','scope','distribution','intent'].includes(target.name)) buildPicker();
   if (target.name==='reschedule') updateStartFields(target.form);
   if (['target','group','site','env','membership'].includes(target.name)) updateCount();
 });

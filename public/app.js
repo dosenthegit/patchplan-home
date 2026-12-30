@@ -1,8 +1,8 @@
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.0';
+import { jobStatus, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.1';
 
-import {icon,renderNavigation,views} from './navigation.js?v=3.4.0';
+import {icon,renderNavigation,views} from './navigation.js?v=3.4.1';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const $ = selector => document.querySelector(selector);
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle:'short', timeStyle:'short', timeZone });
@@ -21,7 +21,7 @@ const tones = {
 };
 const tag = (label, tone = tones[label] ?? 'neutral') => '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 const btn = (label, action, glyph, kind = '') => '<button type="button" class="button '+kind+'" data-action="'+action+'">'+(glyph ? icon(glyph,17) : '')+esc(label)+'</button>';
-import {operationsTabs,refreshed} from './workspace.js?v=3.4.0';
+import {operationsTabs,refreshed} from './workspace.js?v=3.4.1';
 const currentRoute = () => {
   const route = location.hash.slice(1);
   return route === 'issues' ? 'agents' : views.has(route) ? route : 'overview';
@@ -457,7 +457,7 @@ function agentRow(host) {
     const labels={current:'Component matches target',available:'Component update available',required:'Component update required',newer:'Newer component than target',unknown:'Version unknown'};
     const updateStatus=runner && runner.agent_version ? (labels[runner.versionStatus]||'Version unknown')+
       (runner.versionStatus==='available'?' ('+runner.target+')':'')+' · Guard '+(runner.guard_version?runner.guard_version+' · '+labels[runner.guardStatus]:'unreported')+
-      ' · API '+(runner.agent_api||'unreported')+(runner.update_available?' · Upgrade locally':'') : '';
+      ' · API '+(runner.agent_api||'unreported')+(runner.busyRetry?' · Waits while the package manager is busy':' · No automatic retry while the package manager is busy')+(runner.update_available?' · Upgrade locally':'') : '';
     return '<div class="agent-channel"><b>'+esc(channelName[channel])+'</b>'+
       '<div class="agent-channel-status">'+tag(status.status)+'<div class="agent-channel-details">'+
       (runner?.uninstalled_at ? '<small>Removal reported '+fmt(runner.uninstalled_at)+'</small>' : runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+
@@ -720,7 +720,7 @@ async function agentLogs(host){
       (report.installed ? '<h4>Reported package changes</h4><pre class="host-activity-output">'+esc(report.installed)+'</pre>' : '')+
       (key==='installation' ? '<h4>Package manager output</h4>'+
         (report.packageOutput ? '<pre class="host-activity-output" tabindex="0">'+esc(report.packageOutput)+'</pre>' :
-          '<p class="muted">No package manager output was reported for this run.</p>') : '')+
+          '<p class="muted">'+esc(noOutput(report))+'</p>') : '')+
       (report.reboot ? '<p>Agent reported that a restart is required.</p>' : '');
   }
 
