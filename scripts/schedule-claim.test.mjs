@@ -943,7 +943,7 @@ test('partial Windows coverage can have offers and host installs are atomic and 
 
 test('pilot rollout waits for a new complete channel report and pauses on failure',t=>{
   for (const fail of [true,false]) {
-    const f=setup(t), pilot=f.register('one','windows-update'), production=f.register('two','windows-update');
+    const identity='00000000-0000-4000-8000-000005000001.1', f=setup(t), pilot=f.register('one','windows-update'), production=f.register('two','windows-update');
     f.inventory(pilot); f.inventory(production);
     const payload={name:'Pilot rollout',action:'windows-update',targets:['one','two'],pilots:['one'],window:60,parallel:2,
       wall:wallTime(f.time()+minute),repeat:'daily',scope:'selected',all:true};
@@ -952,11 +952,12 @@ test('pilot rollout waits for a new complete channel report and pauses on failur
     assert.equal(f.poll(production),null);
     const job=f.poll(pilot);
     assert.ok(job && f.claim(pilot,job));
-    f.api('runner/report',{id:job.id,state:fail?'failed':'installed',message:'Test outcome'},pilot);
+    f.api('runner/report',{id:job.id,state:fail?'failed':'installed',message:'Test outcome',
+      changes:{complete:true,rows:[{id:'KB5000001',identity}]}},pilot);
     assert.equal(f.poll(production),null);
     f.advance(minute);
-    f.poll(pilot,{inventory:{system:{},repos:[],updateState:'ok',repoState:'ok',total:0,updates:[]}});
-    assert.equal(Boolean(f.poll(production)),!fail);
+    f.poll(pilot,{inventory:{system:{},repos:[],updateState:'ok',repoState:'ok',total:0,updates:[],installedPackages:{state:'ok',total:1,rows:[{id:'KB5000001',name:'Update',installed:'KB5000001',identity}]}}});
+        assert.equal(Boolean(f.poll(production)),!fail);
     assert.equal(f.api('schedule').runs[0].gateState,fail?'paused':'released');
     if (fail) assert.equal(f.api('schedule').plans[0].next_due,null);
   }

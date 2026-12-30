@@ -33,12 +33,15 @@ const comparison = item => ['current','different'].includes(item.comparison) &&
   ? item.comparison : 'unknown';
 
 // Windows Update: UpdateID and revision, the only proof that two reports speak of the same update.
-const updateIdentity = item => typeof item.identity==='string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9][0-9]{0,9}$/.test(item.identity) ? {identity:item.identity} : {};
+export const updateIdentity = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9][0-9]{0,9}$/;
+const identityOf = item => typeof item.identity==='string' && updateIdentity.test(item.identity) ? {identity:item.identity} : {};
+// Linux: the agent's fingerprint of the repository addresses that an offered version comes from. It holds no address.
+const originOf = item => typeof item.origin==='string' && /^[0-9a-f]{32}$/.test(item.origin) ? {origin:item.origin} : {};
 
 function normalizeInstalledPackages(raw) {
   if (!record(raw) || !states.has(raw.state) || !Array.isArray(raw.rows)) return undefined;
   const rows = raw.rows.slice(0,2500).filter(record).map(item=>({
-    ...packageMeta(item),...fields(item,['id','name','installed','latest','latestSource']), ...updateIdentity(item), comparison:comparison(item),
+    ...packageMeta(item),...fields(item,['id','name','installed','latest','latestSource']), ...identityOf(item), comparison:comparison(item),
   })).filter(item=>item.name && item.installed);
   const total = Math.max(raw.rows.length,maximum(raw.total,100000));
   return {state:raw.state==='ok' && total>rows.length ? 'partial' : raw.state,total,rows};
@@ -67,7 +70,7 @@ export function normalizeInventory(raw) {
     ips: uniqueText(raw.system.ips, 30)
   };
   const updates = raw.updates.slice(0,maxUpdates).filter(record).map(item=>({
-    ...fields(item,['id','name','current','candidate','source','category']), ...updateIdentity(item),
+    ...fields(item,['id','name','current','candidate','source','category']), ...identityOf(item), ...originOf(item),
     security:item.security === true, reboot:item.reboot === true
   })).filter(item=>item.id || item.name);
   const repos = raw.repos.slice(0,maxRepos).filter(record).map(item=>({
@@ -132,7 +135,7 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
   ]));
   const registrations = db.prepare(registeredRunners);
   const get = db.prepare('SELECT host,channel,received,update_state,payload,scan_requested,scan_error,scan_error_at,scan_started_at,scan_offered_at FROM runner_inventory WHERE host=? ORDER BY received DESC,channel');
-  const last = db.prepare('SELECT received,update_state,scan_requested,scan_error,scan_error_at,scan_attempt FROM runner_inventory WHERE host=? AND channel=?');
+  const last = db.prepare('SELECT received,update_state,scan_requested,scan_error,scan_error_at,scan_started_at,scan_attempt FROM runner_inventory WHERE host=? AND channel=?');
   const packageSnapshot = db.prepare("SELECT json_type(payload,'$.repoPackages') AS type, json_extract(payload,'$.packageComparison') AS comparison FROM runner_inventory WHERE host=? AND channel=?");
   const save = db.prepare(`INSERT INTO runner_inventory (host,channel,received,update_state,total,payload,scan_requested,scan_error,scan_error_at,scan_started_at) VALUES(?,?,?,?,?, ?,NULL,NULL,NULL,NULL)
     ON CONFLICT(host,channel) DO UPDATE SET received=excluded.received,update_state=excluded.update_state,total=excluded.total,payload=excluded.payload,scan_requested=NULL,scan_error=NULL,scan_error_at=NULL,scan_started_at=NULL,scan_attempt=NULL,scan_offered_at=NULL`);
@@ -159,7 +162,9 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
       return time-row.received >= interval || completed.get(runner.host,runner.channel).finished > row.received;
     },
     save(runner, snapshot, time) {
-      save.run(runner.host,runner.channel,time,snapshot.updateState,snapshot.total,JSON.stringify(snapshot));
+      // When the agent began to read, in this server's time. Another channel of the host can change something meanwhile.
+      const begun = last.get(runner.host,runner.channel)?.scan_started_at ?? 0;
+      save.run(runner.host,runner.channel,time,snapshot.updateState,snapshot.total,JSON.stringify({...snapshot,begun}));
       if (['ok','partial'].includes(snapshot.updateState)) {
         const offers=JSON.stringify(snapshot.updates.map(u=>({pkg:u.id || u.name,version:u.candidate || '',installed:u.current || '',security:Number(u.security)})));
         if (snapshot.updateState==='ok' && !snapshot.truncated) {

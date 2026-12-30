@@ -193,7 +193,7 @@ const waitTexts = {
   pause:['Queued','The local Guard admits one job per minute and channel.'],
   parallel:['Queued','The concurrency limit of this run is reached.'],
   delay:['Queued','The delay between hosts runs from when the previous host started its job, or when the job ended there without a start.'],
-  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet. That takes a complete inventory after their jobs that shows what was ordered as installed.'],
+  pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet. That takes a complete inventory after their jobs that shows everything that the jobs were for and changed, and no other change going on there.'],
   window:['Waiting for maintenance window','No maintenance window is open for this host.'],
   inventory:['Waiting for inventory','A complete and current inventory of the host is needed first.'],
   permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Action required at the next contact.']
@@ -202,10 +202,12 @@ export const waitReasons = Object.keys(waitTexts);
 /** {label, text} for a waiting result, or null. "time" formats an instant. Texts are plain; the page escapes them. */
 export function jobWait(row, time) {
   if (row.state !== 'waiting' || !row.wait) return null;
-  const {reason, position, behind, until, detail} = row.wait;
+  const {reason, position, behind, until, detail, full} = row.wait;
   const [label,text] = Object.hasOwn(waitTexts,reason) ? waitTexts[reason] : ['Waiting','The reason is not known to this page.'];
   return {label, text:[text, detail, behind ? 'Next on this host: '+behind+'.' : '', position ? 'Position '+position+' on this host.' : '',
-    until ? 'Not before '+time(until)+'.' : ''].filter(Boolean).join(' ')};
+    until ? 'Not before '+time(until)+'.' : '',
+    full ? (full.over ? 'This host has more jobs than its queue allows: '+full.waiting+' waiting, the limit is '+full.limit+'. All of them are kept.' : 'The queue of this host is full (limit '+full.limit+').')+
+      ' A new job is refused until there is room.' : ''].filter(Boolean).join(' ')};
 }
 /** Why a result shows no output of the package manager. */
 export function noOutput(report) {

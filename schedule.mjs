@@ -1,4 +1,4 @@
-import {windowOpen,operations as createOps} from './operations.mjs';
+import {windowOpen,changeList,operations as createOps} from './operations.mjs';
 import {prepareDatabase} from './database.mjs';
 import {packageInventory} from './package-inventory.mjs';
 import { timeZone } from './timezone.mjs';
@@ -52,18 +52,19 @@ const localResultMessages=Object.freeze({
   // 3.4.1: a busy package manager is waited for; these end the job.
   CANDIDATE_UNCLEAR:'The host cannot make sure that exactly the versions of this job would be installed. Nothing was started, and the job is not tried again. Request a new inventory, review the current updates and create a new job. Alpine Linux cannot install one chosen version: use a job for all updates there.',
   VERSION_NOT_CONFIRMED:'The installation ended, but the host does not have the ordered version. Compare the installed packages with the order.',
+  SOURCE_NOT_CONFIRMED:'The installation ended with the ordered version, but the package manager does not confirm that it came from the ordered repository. Check the package on the host.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
   PACKAGE_MANAGER_BUSY_TIMEOUT:'The package manager on the host was still busy when the automatic retries ended. No attempt started a change. Check the package manager on the host. Create a new job after it is idle.',
   PACKAGE_STATE_UNREADABLE:'The agent could not determine whether another package operation is active. The job was not started. Check the protected host logs.',
   RESTART_PENDING:'A requested restart of the host is not finished. The job was not started.',
   CANDIDATE_CHANGED:'The host no longer offers the versions that this job is for. Nothing was started. Review the current updates and create a new job.',
-  QUEUE_LIMIT:'The host already had '+queueLimit+' waiting jobs when this one was due. It was not queued and starts nothing. Work off or cancel waiting jobs, then schedule it again.',
+  QUEUE_LIMIT:'All '+queueLimit+' places in the queue of the host were taken when this job was due (a running job that may have to wait again keeps its place). It was not queued and starts nothing. Work off or cancel waiting jobs, then schedule it again.',
   RETRY_NOT_POSSIBLE:'The package manager was busy, and no other attempt could start in time. No attempt started a change. Create a new job when the reason is gone.',
   EXECUTOR_START_FAILED:'The local package executor could not be started. The job was not started.',
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'
 });
 // With these codes the package manager has run, or may have. Its output then belongs to the result.
-const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
+const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
 // Automatic retries when the package manager of a host is busy (3.4.1). Hard limits: a setting can only
 // lower the number of retries. All times are server time and are written once for each accepted result.
 export const busyPolicy=Object.freeze({
@@ -268,7 +269,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       WHERE r.host=? AND r.channel=?`).get(row.host,row.channel);
     const exact=['current','newer'].includes(componentStatus(agent?.agent_version,exactAgent));
     // APK takes no version, so agent 3.4.1 refuses such a job (agents/go: bindsVersions).
-    return {exact,bound:!exact || row.channel!=='linux' || linuxDistribution(agent.os)!=='Alpine Linux',candidate:()=>ops.candidate(row.host,row.channel,row.package,row)};
+    return {exact,bound:!exact || row.channel!=='linux' || linuxDistribution(agent.os)!=='Alpine Linux',candidate:()=>ops.candidate(row.host,row.channel,row.package,row,exact)};
   });
   const packages = packageInventory(db,clock);
   const ops=createOps(db,clock,workspace,registeredRunners,InputError,serverPolicy?.settings);
@@ -542,14 +543,21 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   const withVersions=(targets,versions)=>JSON.stringify(JSON.parse(targets).map(t=>versions.get(t.id)?.version?{...t,...versions.get(t.id)}:t));
   /** versions: by host, for an order that was placed on one offered version of one package. "exact": the agent
    *  of the host installs this version or nothing. */
+  /** The places in the queue of each host. A running job that can come back because the package manager was busy
+   *  keeps its place until it has ended: so its return never needs a new one, and nobody else has taken it. That
+   *  holds whatever the number of retries is set to, because the setting can change while the job runs. A host with
+   *  more jobs than places (from a version without the limit) keeps them all and gets no new one until it is below. */
+  const queuePlaces=()=>new Map(query(`SELECT q.host,sum(q.state='waiting') AS waiting,sum(q.state='running') AS kept
+    FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id WHERE q.channel<>'trivy'
+      AND (q.state='waiting' OR q.state='running' AND q.retry_protocol=1 AND r.action<>'reboot') GROUP BY q.host`).all()
+    .map(row=>[row.host,{waiting:row.waiting,kept:row.kept,used:row.waiting+row.kept}]));
   function addPlan(body, now, immediate = false, versions = new Map()) {
     const fields = planValues(body,now,undefined,immediate);
     fields[5]=withVersions(fields[5],versions);
     if (body.action!=='trivy') {
-      const full=new Set(query(`SELECT host FROM schedule_result WHERE state='waiting' AND channel<>'trivy'
-        GROUP BY host HAVING count(*)>=?`).all(queueLimit).map(row=>row.host));
-      const target=JSON.parse(fields[5]).find(item=>full.has(item.id));
-      if (target) throw new InputError(target.name+' already has '+queueLimit+' waiting jobs. Wait for them or cancel some first.',409);
+      const places=queuePlaces(), target=JSON.parse(fields[5]).find(item=>places.get(item.id)?.used>=queueLimit);
+      if (target) throw new InputError(target.name+' already has '+places.get(target.id).waiting+' waiting jobs'+
+        (places.get(target.id).kept?' and one running that may have to wait again':'')+'. The limit is '+queueLimit+'. Wait for them or cancel some first.',409);
     }
     const id = randomUUID();
     query('INSERT INTO schedule_plan (id,membership,pilots,name,action,packages,targets,wall,repeat,window_minutes,parallel,host_delay_minutes,next_due) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
@@ -585,7 +593,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const changed = offers.filter(item=>item.version+' '+item.candidateId!==expected.get(item.host));
       if (changed.length) throw new InputError('The offer has changed since this page was loaded, on '+changed.slice(0,3).map(item=>item.name).join(', ')+
         (changed.length>3?' and '+(changed.length-3)+' more':'')+'. Nothing was ordered. Reload the patch list, review the patch and order it again.',409);
-      const immediate = when==='now', versions=new Map(offers.map(item=>[item.host,{version:ops.version(item.host,channel,packageId),exact:item.exact}]));
+      const immediate = when==='now', versions=new Map(offers.map(item=>[item.host,{version:ops.version(item.host,channel,packageId,item.exact),exact:item.exact}]));
       const plan = addPlan({
         name:packageId,action:channel,packages:packageId,scope:'selected',targets:[...expected.keys()],
         wall:immediate?wallTime(now):body.wall,repeat:'once',window:60,parallel:body.parallel
@@ -651,7 +659,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const activeHosts=new Set(hosts().map(host=>host.id).filter(id=>!excluded.has(id)));
       // The limit holds for whatever makes the job: an order can be checked when it is made, a recurring schedule or
       // a group cannot.
-      const queued=new Map(query("SELECT host,count(*) n FROM schedule_result WHERE state='waiting' AND channel<>'trivy' GROUP BY host").all().map(row=>[row.host,row.n]));
+      const queued=new Map([...queuePlaces()].map(([host,places])=>[host,places.used]));
       for (const plan of due) {
         const targets=planTargets(plan).filter(target=>activeHosts.has(target.id));
         query('UPDATE schedule_plan SET next_due=?,revision=revision+1 WHERE id=?')
@@ -698,13 +706,34 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   // A pilot is verified when its result is good and the host proves it afterwards: a new complete inventory shows
   // exactly what the job was for as installed, nothing of it is offered any more, and nothing is open on the host.
   // Every doubt keeps the other hosts waiting; at the end of the start window it pauses the rollout.
+  //
+  // The whole host has to be at rest at that moment, not only this job: in every channel nothing that changes it is
+  // offered, running or unverified, no agent reports a hold, and no restart is still to come. What another job did
+  // meanwhile is not in an inventory that began before that job ended, so such an inventory proves nothing any more.
+  // Not in the way: jobs that only wait, because they have started nothing and may themselves wait for this gate, and
+  // everything that only reads (inventory, Trivy). Other hosts never count.
+  function lastOther(run,pilot) {
+    return query(`SELECT MAX(finished) AS at FROM schedule_result WHERE host=? AND run_id<>? AND channel<>'trivy' AND started IS NOT NULL`).get(pilot.host,run.id).at ?? 0;
+  }
+  const evidence=pilot=>query(`SELECT received,scan_requested,scan_attempt,scan_error_at,payload->>'$.begun' begun,payload->>'$.system.boot' boot
+    FROM runner_inventory WHERE host=? AND channel=?`).get(pilot.host,pilot.channel);
   function pilotDoubt(run,pilot,now) {
     if (!['verified','installed','noop'].includes(pilot.state)) return 'its job has not ended';
-    const report=JSON.parse(pilot.report ?? '{}'), seen=query(`SELECT received,payload->>'$.system.boot' boot FROM runner_inventory WHERE host=? AND channel=?`).get(pilot.host,pilot.channel);
+    const report=JSON.parse(pilot.report ?? '{}'), seen=evidence(pilot);
     if (hostHold(pilot.host)) return 'an agent of it reports a local hold';
+    if (query(`SELECT 1 FROM schedule_result WHERE host=? AND run_id<>? AND channel<>'trivy'
+      AND (state IN ('running','unknown') OR (state='waiting' AND reservation_expires>?)) LIMIT 1`).get(pilot.host,run.id,now)) return 'another job of it is offered, running or not verified';
     if (!(seen?.received>pilot.finished) || !inventory.patchReady(pilot,now)) return 'there is no complete inventory from after its job';
-    if (report.reboot===true && !(seen.boot>pilot.finished && seen.boot<=now)) return 'it has not restarted since';
+    const other=lastOther(run,pilot);
+    if (other && !(Math.min(seen.received,seen.begun ?? 0)>other)) return 'another job of it has ended since its last inventory began';
+    if (report.reboot===true && !(seen.boot>pilot.finished && seen.boot<=now) || rebootRequiredHosts(pilot.host).length) return 'it has not restarted since';
     return ops.doubt(pilot,JSON.parse(run.packages),JSON.parse(pilot.excluded),report);
+  }
+  /** Asks for the inventory that a pilot still needs because of another job. Its own job has asked for one already. */
+  function refreshPilot(run,pilot,now) {
+    const seen=evidence(pilot), other=lastOther(run,pilot), last=Math.max(seen?.received ?? 0,seen?.scan_error_at ?? 0);
+    if (!other || occupied(pilot.host,now) || !seen || seen.scan_requested!==null || seen.scan_attempt!==null || Math.min(seen.received,seen.begun ?? 0)>other) return;
+    if (last<=other || now-last>=5*minute || seen.begun<=other && seen.received>other) queueInventory(pilot.host,pilot.channel,now);
   }
   const pilotEnds={failed:'failed',action:'needs action',unknown:'has an outcome that nobody has verified',missed:'missed its start window',cancelled:'was cancelled'};
   const pilotsOf=run=>query(`SELECT q.host,q.hostname,q.channel,q.state,q.finished,q.report,q.excluded,q.run_id FROM schedule_pilot p
@@ -721,6 +750,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const bad=pilots.find(pilot=>Object.hasOwn(pilotEnds,pilot.state));
       if (bad) { pauseRollout(run,now,'The job of pilot host '+bad.hostname+' '+pilotEnds[bad.state]+'.'); continue; }
       const open=pilots.map(pilot=>({pilot,why:pilotDoubt(run,pilot,now)})).find(({why})=>why);
+      if (!late) for (const pilot of pilots) refreshPilot(run,pilot,now);
       if (late) pauseRollout(run,now,open?'Pilot host '+open.pilot.hostname+' was not verified before the start window closed: '+open.why+'.':'The start window closed.');
       else if (pilots.length && !open) {
         query("UPDATE pilot_gate SET state='released' WHERE run_id=?").run(run.id);
@@ -796,7 +826,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     return null;
   }
   function pilotWait(row,now) {
-    const run={packages:row.packages};
+    const run={id:row.run_id,packages:row.packages};
     const open=pilotsOf(row.run_id).map(pilot=>({pilot,why:pilotDoubt(run,pilot,now)})).find(({why})=>why);
     return open ? 'Pilot host '+open.pilot.hostname+': '+open.why+'.' : undefined;
   }
@@ -807,7 +837,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   }
   /** Why each waiting job of a host waits, by the same rules as nextJob. For the pages only. */
   function waitReasons(host,now) {
-    const reasons=new Map(), busy=occupied(host,now), open=ops.permitted(host,now);
+    const reasons=new Map(), busy=occupied(host,now), open=ops.permitted(host,now), places=queuePlaces().get(host);
+    const full=places?.used>=queueLimit ? {waiting:places.waiting,limit:queueLimit,over:places.used>queueLimit} : undefined;
     let position=0, first=null;
     for (const row of waitingJobs(host,now,false)) {
       const why=held(row,now,false), queued=!why || keepsPlace(row,why);
@@ -815,7 +846,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const gate=['pilot','delay','parallel','busy'].includes(why);
       const reason=row.reservation_expires>now ? 'offered' : gate ? why : busy ? 'blocked' : queued && first ? 'queue' :
         !open ? 'window' : denied ? 'permission' : why ?? (row.first_busy_at!==null && !currentInventory(row,now) ? 'inventory' : 'ready');
-      reasons.set(row.run_id,{reason,position:queued?++position:undefined,
+      reasons.set(row.run_id,{reason,full,position:queued?++position:undefined,
         behind:reason==='queue'?first:undefined, code:reason==='permission'?denied:undefined,
         detail:reason==='pilot'?pilotWait(row,now):reason==='delay'&&row.after===Number.MAX_SAFE_INTEGER?delayWait(row):undefined,
         until:reason==='delay'?(row.after===Number.MAX_SAFE_INTEGER?undefined:row.after):reason==='pause'?guardFree(host,row.channel):undefined});
@@ -852,7 +883,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     if (row.attempt_count===0 && !ops.expected(row.host,row.run_id)) return 'same';
     return ops.compare(row,row.run_id,packages);
   }
-  const versionList=row=>Object.entries(ops.expected(row.host,row.run_id)??{}).map(([id,v])=>id+' '+v.replaceAll('\n',', ')).join('; ').slice(0,600);
+  const versionList=row=>Object.entries(ops.expected(row.host,row.run_id)??{}).map(([id,v])=>id+' '+(row.channel==='linux'?
+    v.split('\n').map((line,i)=>i?line.split('\t')[1]:line).filter(Boolean).join(', '):v.replaceAll('\n',', '))).join('; ').slice(0,600);
   /** Requests that inventory when a retry is due. After a scan that did not help, again after five minutes. */
   function refreshForRetry(runner,now) {
     const row=query(`SELECT q.host,q.channel,q.first_busy_at,q.last_busy_at,i.received,i.scan_error_at,i.scan_requested,i.scan_attempt
@@ -1052,7 +1084,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         job.excluded=excluded;
       }
       // The agent compares these with its own fresh scan right before it installs. They only narrow the job.
-      if (exact && patch && job.packages.length) job.versions=ops.expected(runner.host,run);
+      if (exact && patch && job.packages.length) Object.assign(job,ops.order(runner.host,run,runner.channel));
       if (capable) Object.assign(job,offerAttempt(candidate,now,excluded));
       else if (body.reserveJob === true) {
         job.reservation=randomBytes(16).toString('hex');
@@ -1093,6 +1125,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       .get(id,runner.host,runner.channel,reservation))};
   }
 
+  // The list of changes is evidence for the server. The pages show the text of the agent and how much the list holds.
+  const shownReport=value=>{ const {changes,...rest}=JSON.parse(value); return changes ? {...rest,changes:{complete:changes.complete,count:changes.rows?.length}} : rest; };
   function report(runner, body, now) {
     requireValue(['installed','verified','failed','action','noop','unknown'].includes(body.state), 'Invalid run result.');
     const attempt = query('SELECT * FROM schedule_attempt WHERE attempt_id=? AND host=? AND channel=?').get(text(body.id,80),runner.host,runner.channel);
@@ -1106,7 +1140,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     let state = body.state, code = typeof body.code==='string' && Object.hasOwn(localResultMessages,body.code) && ['action','failed','unknown'].includes(state) ? body.code : null;
     // "Busy, nothing was started" and a trace of a change exclude each other: such a report proves nothing about the host.
     const given = value => value!==undefined && value!==null && value!=='' && value!==false;
-    if (attempt && code==='PACKAGE_MANAGER_BUSY' && [body.mutationStarted,body.installed,body.packageOutput,body.reboot].some(given)) { state='unknown'; code='OUTCOME_UNKNOWN'; }
+    if (attempt && code==='PACKAGE_MANAGER_BUSY' && [body.mutationStarted,body.installed,body.changes,body.packageOutput,body.reboot].some(given)) { state='unknown'; code='OUTCOME_UNKNOWN'; }
     const message = code ? localResultMessages[code] : text(body.message,6000);
     requireValue(message, 'Provide result details.');
     requireValue(state !== 'verified' || run.action === 'reboot', 'Only restart jobs can report a verified restart.');
@@ -1124,7 +1158,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         .replace(/\b[a-f0-9]{32,}\b/gi,'[hidden]').trim().slice(-16000)
       : '';
     const detail = JSON.stringify({message,...(code?{code}:{}), installed:text(body.installed,16000), reboot:body.reboot === true,
-      ...(packageOutput ? {packageOutput} : offeredOutput ? {outputWithheld:true} : {})});
+      ...(packageOutput ? {packageOutput} : offeredOutput ? {outputWithheld:true} : {}),
+      ...(patchChannels.includes(run.action) && ['installed','noop','action'].includes(state) && body.changes ? {changes:changeList(runner.channel,body.changes)} : {})});
     if (attempt) {
       const hash = digest(JSON.stringify([state,detail,body.retryDisposition ?? null,body.mutationStarted ?? null]));
       const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
@@ -1486,7 +1521,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
           WHERE q.host=? AND q.started IS NOT NULL AND q.report IS NOT NULL AND ${predicate}
           ORDER BY q.started DESC,q.finished DESC,r.id DESC LIMIT 1`).get(host);
-        return row ? {...row,report:JSON.parse(row.report)} : null;
+        return row ? {...row,report:shownReport(row.report)} : null;
       };
       return {
         installation:latest("r.action IN ('linux','windows-update','winget')"),
@@ -1653,7 +1688,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         )
         LEFT JOIN schedule_run blocked ON blocked.id=b.run_id
         WHERE ${where} ORDER BY q.hostname,q.host LIMIT 50 OFFSET ?`).all(key,target,target,search,page*50)
-        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,...row})=>({...row,report:row.report?JSON.parse(row.report):null,
+        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,...row})=>({...row,report:row.report?shownReport(row.report):null,
           wait:row.state==='waiting' && row.channel!=='trivy' ? wait(row) : undefined,
           attempts:retry_protocol!==1 ? undefined : {count:attempt_count,max:patchChannels.includes(row.action)?Math.max(allowedAttempts(),attempt_count):1,
             next:row.state==='waiting' && next_eligible_at!==null ? Math.max(next_eligible_at,guardFree(row.host,row.channel)) : undefined,

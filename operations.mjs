@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {timeZone} from './timezone.mjs';
-import {inventoryMaxAge,inventoryChangingStates} from './inventory.mjs';
+import {inventoryMaxAge,inventoryChangingStates,updateIdentity} from './inventory.mjs';
 import {applicationKey} from './windows-central.mjs';
 
 const day=86400000;
@@ -51,6 +51,28 @@ export function validateSettings(s) {
     typeof s.alerts==='string' && s.alerts.length<=1000 && (!s.alerts||!alertRecipients(s.alerts).invalid.length);
 }
 
+/** What an agent of 3.4.1 lists as changed by a job: the packages of the package manager before and after it, or
+ *  the updates that Windows installed. Undefined from an older agent, which has only text for people. A list that is
+ *  cut off, too long, or has one row that identifies nothing is not complete, and then nothing of it is kept. */
+export const changeLimit=500;
+export function changeList(channel,raw){
+  if(raw===undefined||raw===null)return undefined;
+  const words=(value,limit=360)=>typeof value==='string'&&value.length<=limit&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
+  const rows=[], seen=new Set();
+  if(raw.complete!==true||!Array.isArray(raw.rows)||raw.rows.length>changeLimit)return {complete:false};
+  for(const item of raw.rows){
+    const {id='',to='',source='',identity=''}=item??{};
+    if(![id,to,source,identity].every(value=>words(value)))return {complete:false};
+    const good=channel==='windows-update'?updateIdentity.test(identity)&&(!id||id.split(', ').every(kb=>/^KB[0-9]{1,10}$/.test(kb))):
+      channel==='winget'?/^[A-Za-z0-9][\w.+-]*$/.test(id)&&source&&to:/^[A-Za-z0-9][\w.+:~-]*$/.test(id);
+    const key=channel==='windows-update'?identity:channel==='winget'?id.toLowerCase():id;
+    if(!good||seen.has(key))return {complete:false};
+    seen.add(key);
+    rows.push(channel==='windows-update'?{id,identity}:channel==='winget'?{id,to,source}:{id,to});
+  }
+  return {complete:true,rows};
+}
+
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {
   const q=sql=>db.prepare(sql);
   const settings=()=>{if(lockedPolicy)return {...structuredClone(lockedPolicy),revision:0,locked:true};const r=q('SELECT * FROM ops_config WHERE id=1').get();const saved=r&&JSON.parse(r.settings);
@@ -99,6 +121,15 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     if(channel==='winget')return rows.length===1&&rows[0].candidate&&rows[0].source?rows[0].candidate+'\n'+rows[0].source:'';
     return new Set(rows.map(o=>o.candidate)).size===1?rows[0].candidate||'':'';
   }
+  // What a job of named packages is bound to. Linux: also where every offer comes from, one line for each
+  // architecture: its name with the architecture, the repository as the package manager names it, and the agent's
+  // fingerprint of the address of that repository. The same version from elsewhere is another offer.
+  function bound(snap,channel,id){
+    const value=offered(snap,channel,id);
+    return channel!=='linux'||!value?value:[value,...new Set((snap.updates||[]).filter(o=>names(channel,o,id))
+      .map(o=>[o.name,o.source,o.origin??''].join('\t')).sort())].join('\n');
+  }
+  const sourced=value=>value.split('\n').slice(1).every(line=>line.split('\t')[1]);
   // The installed packages that a Linux update is about. APT and Zypper name an update without its architecture,
   // the installed list can have it: "libc6" is "libc6:amd64" and also "libc6:i386", "timezone" is "timezone.noarch".
   const rpmArch=/\.(noarch|x86_64|i[3-6]86|aarch64|armv7hl|ppc64le|s390x|riscv64)$/;
@@ -106,26 +137,42 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const exact=rows.filter(row=>(row.id||row.name)===id);
     return exact.length?exact:rows.filter(row=>{const name=row.id||row.name; return name.startsWith(id+':')||name.replace(rpmArch,'')===id;});
   }
-  /** A complete inventory shows exactly this offer as installed. The same KB or another version is no proof.
-   *  An id of null stands for a Windows update without a KB number. */
-  function installed(snap,channel,id,version){
+  /** The installed packages of an inventory, null when their list is not complete. */
+  function installedRows(snap){
     const section=snap.installedPackages??snap.repoPackages;
-    if(!version||section?.state!=='ok'||section.total>section.rows.length||snap.truncated)return false;
-    if(channel==='windows-update')return version.split('\n').every(identity=>section.rows.some(row=>row.identity===identity&&(id===null||names(channel,row,id))));
+    return section?.state==='ok'&&section.total<=section.rows.length&&!snap.truncated?section.rows:null;
+  }
+  /** A complete inventory shows exactly this offer as installed. The same KB or another version is no proof.
+   *  An id of null stands for a Windows update by its identity alone. */
+  function installed(snap,channel,id,version){
+    const section=installedRows(snap);
+    if(!version||!section)return false;
+    if(channel==='windows-update')return version.split('\n').every(identity=>section.some(row=>row.identity===identity&&(id===null||names(channel,row,id))));
     if(channel==='winget'){
-      const rows=section.rows.filter(row=>spelled(channel,row.id||row.name)===spelled(channel,id));
+      const rows=section.filter(row=>spelled(channel,row.id||row.name)===spelled(channel,id));
       return rows.length===1&&rows[0].installed+'\n'+rows[0].latestSource===version;
     }
-    const rows=linuxRows(section.rows,id);
+    const rows=linuxRows(section,id);
+    version=version.split('\n')[0]; // no list of installed packages says where they came from
     // Of one name several versions can be installed (kernels). Several architectures all have to have it.
     return rows.length>0&&(rows[0].name===id||rows[0].id===id?rows.some(row=>row.installed===version):rows.every(row=>row.installed===version));
   }
   const lastScan=(host,channel)=>JSON.parse(q('SELECT payload FROM runner_inventory WHERE host=? AND channel=?').get(host,channel)?.payload||'{}');
+  /** What the agent gets with a job: the versions, and for Linux where each of them has to come from. */
+  function order(host,run,channel){
+    const values=expected(host,run);
+    if(channel!=='linux')return {versions:values};
+    const part=pick=>Object.fromEntries(Object.entries(values).map(([id,value])=>[id,pick(value.split('\n'))]));
+    return {versions:part(([version])=>version),sources:part(([,...lines])=>lines.join('\n'))};
+  }
   /** For an order: the offer that it is for, '' when it cannot be identified, null when the agent of the host is
-   *  older than 3.4.1 and reports no identities (Windows Update). Such an order names the KB only, as before. */
-  function version(host,channel,id){
+   *  older than 3.4.1 and reports no identities (Windows Update). Such an order names the KB only, as before.
+   *  "exact": the agent installs exactly this or nothing, and so has to know the source as well. */
+  function version(host,channel,id,exact){
     const snap=lastScan(host,channel);
-    return channel==='windows-update'&&!snap.updateIdentities?null:offered(snap,channel,id);
+    if(channel==='windows-update'&&!snap.updateIdentities)return null;
+    const value=bound(snap,channel,id);
+    return exact&&channel==='linux'&&!sourced(value)?'':value;
   }
   const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
   // Bound while the agent of the host could install exact versions. (The column kept its name of the first draft.)
@@ -146,8 +193,8 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     if(!job.packages.length||expected(runner.host,job.id))return open;
     const snap=lastScan(runner.host,runner.channel), values=Object.create(null);
     for(const id of job.packages){
-      const value=offered(snap,runner.channel,id);
-      if(value)values[id]=value;
+      const value=bound(snap,runner.channel,id);
+      if(value&&(!exact||runner.channel!=='linux'||sourced(value)))values[id]=value;
       else open[snap.updateState==='ok'&&!snap.truncated&&!(snap.updates||[]).some(o=>names(runner.channel,o,id))?'missing':'unclear'].push(id);
     }
     if(!open.missing.length&&!open.unclear.length)remember(runner.host,job.id,values,exact);
@@ -156,11 +203,12 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   /** What one offer in the list of a host is, for an order from that list: a fingerprint of the host, the channel,
    *  the package and everything that identifies the offer. The page sends it back and never reads it. Any other
    *  offer, also with the same version, KB and title, has another one. '' when the offer cannot be identified. */
-  function candidate(host,channel,id,shown){
-    const value=version(host,channel,id);
+  function candidate(host,channel,id,shown,exact){
+    const value=version(host,channel,id,exact);
     return value===''?'':createHash('sha256').update(JSON.stringify([host,channel,id,value,shown.version,shown.source])).digest('hex');
   }
   // The offers that a job for everything leaves alone, by the same rule as the agent: one KB of an update is enough.
+  const numbers=id=>(id||'').split(', ').filter(Boolean).sort().join(', ');
   const excepted=(channel,o,excluded)=>channel==='windows-update'?(o.id||'').split(', ').some(kb=>excluded.includes(kb)):
     excluded.some(e=>spelled(channel,e)===spelled(channel,o.id||o.name));
   /** A pilot with a job for everything: when it starts, that is these offers, as [id, what identifies it]. Written
@@ -175,27 +223,41 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     });
     if(snap.updateState==='ok'&&!snap.truncated&&list.every(([,value])=>value))remember(runner.host,run,list,false);
   }
-  /** Why the last inventory does not prove that a pilot has what its job was for. '' when it does. That nothing is
-   *  offered any more is no proof: an update can be withdrawn. "report": what the agent said about this job. */
+  // The installed update with this identity. UpdateID and revision decide. The KB numbers have to be the same ones,
+  // in any order: two reports that name one identity with other numbers contradict each other.
+  const sameUpdate=(snap,id,identity)=>installed(snap,'windows-update',null,identity)&&
+    installedRows(snap).some(row=>row.identity===identity&&numbers(row.id)===numbers(id));
+  /** Why the last inventory does not prove that a pilot has what its job was for and what its job did. '' when it
+   *  does. That nothing is offered any more is no proof: an update can be withdrawn. "report": the agent's result.
+   *  A job for everything takes what is offered when it starts, and what that brings along. So three things have to
+   *  agree: what was offered when it was claimed, the complete list of changes of the agent, and the inventory. */
   function doubt(pilot,packages,excluded,report){
-    const {host,channel}=pilot, snap=lastScan(host,channel), intent=expected(host,pilot.run_id);
+    const {host,channel}=pilot, snap=lastScan(host,channel), intent=expected(host,pilot.run_id), changes=report?.changes;
     const some=list=>list.slice(0,3).join(', ')+(list.length>3?' and '+(list.length-3)+' more':'');
+    const label=(id,value)=>[id,value.replaceAll('\n',', ')].filter(Boolean).join(' ');
     if(!intent||packages.some(id=>!intent[id]))return 'what its job was for is not known exactly';
     const left=(snap.updates||[]).filter(o=>packages.length?packages.some(id=>names(channel,o,id)):!excepted(channel,o,excluded));
     if(left.length)return 'it still offers '+some(left.map(o=>o.id||o.name));
-    // A job for everything can meet a later version than the inventory before it. Then two sources have to agree:
-    // the agent says that this job installed it, and the inventory from afterwards shows it.
-    const reported=(id,value)=>{
-      if(packages.length||channel==='windows-update')return false;
-      for(const line of String(report?.installed??'').split('\n')){
-        const [,name,to]=/^(\S+) .*(?:→|->) (\S+)$/.exec(line)??[];
-        if(name&&(channel==='winget'?spelled(channel,name)===spelled(channel,id):linuxRows([{name}],id).length)&&
-          installed(snap,channel,id,channel==='winget'?to+'\n'+value.split('\n')[1]:to))return true;
-      }
-      return false;
-    };
-    const missing=(packages.length?packages.map(id=>[id,intent[id]]):intent).filter(([id,value])=>!installed(snap,channel,id,value)&&!reported(id,value));
-    return missing.length?'its inventory does not show '+some(missing.map(([id,value])=>[id,value.replaceAll('\n',', ')].filter(Boolean).join(' ')))+' as installed':'';
+    if(!packages.length&&!changes)return 'its agent did not list what the job changed';
+    if(changes&&!changes.complete)return 'its agent could not list everything that the job changed';
+    if(!packages.length&&!installedRows(snap))return 'its inventory does not list all installed packages';
+    if(!packages.length&&(pilot.state==='installed')!==changes.rows.length>0)return 'its result and its list of changes contradict each other';
+    const rows=changes?.rows??[], value=row=>channel==='windows-update'?row.identity:channel==='winget'?row.to+'\n'+row.source:row.to;
+    const removed=rows.filter(row=>channel!=='windows-update'&&!row.to);
+    if(removed.length)return 'its job removed '+some(removed.map(row=>row.id));
+    const unwanted=rows.filter(row=>channel==='linux'?excluded.some(e=>linuxRows([{name:row.id}],e).length):excepted(channel,row,excluded));
+    if(unwanted.length)return 'its job changed '+some(unwanted.map(row=>row.id))+' in spite of an exception';
+    const shown=row=>channel==='windows-update'?sameUpdate(snap,row.id,row.identity):channel==='winget'?installed(snap,channel,row.id,value(row)):
+      Boolean(installedRows(snap)?.some(found=>(found.id||found.name)===row.id&&found.installed===row.to));
+    const every=id=>{const found=linuxRows(installedRows(snap)??[],id);return found.length>0&&found.every(row=>rows.some(change=>change.id===(row.id||row.name)));};
+    // The job can meet a later version than the inventory before it. Then the list of the agent says which one.
+    const replaced=(id,wanted)=>!packages.length&&(channel==='linux'?every(id):channel==='winget'&&rows.some(row=>spelled(channel,row.id)===spelled(channel,id)&&row.source===wanted.split('\n')[1]));
+    const missing=(packages.length?packages.map(id=>[id,intent[id]]).filter(([id,wanted])=>!installed(snap,channel,id,wanted)):
+      intent.filter(([id,wanted])=>!(channel==='windows-update'?sameUpdate(snap,id,wanted):installed(snap,channel,id,wanted))&&!replaced(id,wanted)))
+      .map(([id,wanted])=>label(id,channel==='linux'?wanted.split('\n')[0]:wanted));
+    const unseen=rows.filter(row=>!shown(row)).map(row=>label(row.id,value(row)));
+    const open=[...new Set([...missing,...unseen])];
+    return open.length?'its inventory does not show '+some(open)+' as installed':'';
   }
   /** Named packages against the last inventory: 'same' when every offer of the job is still there, 'installed'
    *  when a complete inventory shows all of them installed, 'unclear' when the job or the inventory does not
@@ -204,7 +266,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const versions=expected(runner.host,run), snap=lastScan(runner.host,runner.channel);
     if(!versions||packages.some(id=>!versions[id]))return 'unclear';
     const states=packages.map(id=>{
-      const now=offered(snap,runner.channel,id);
+      const now=bound(snap,runner.channel,id);
       if(now===versions[id])return 'same';
       if((snap.updates||[]).some(o=>names(runner.channel,o,id)))return now?'changed':'unclear';
       return installed(snap,runner.channel,id,versions[id])?'installed':'changed';
@@ -283,7 +345,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,bind,candidate,compare,intend,doubt,expected,exact,remember,version,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,bind,order,candidate,compare,intend,doubt,expected,exact,remember,version,settings,permitted,track,observe,health,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();
