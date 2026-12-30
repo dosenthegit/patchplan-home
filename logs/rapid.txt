@@ -1,0 +1,41 @@
+   0.0 s exit=0 Exactly the commit of this run
+   0.1 s exit=0 The ledger of published packages is valid and only longer than before
+   1.0 s exit=0 Workflows, shell scripts, files, shared sources and PowerShell structure
+  47.3 s exit=0 Go modules (vet + test, Windows cross-vet)
+ 104.0 s exit=0 Node suite, database tests as root, and known vulnerabilities of the server dependencies
+ 101.4 s exit=0 Python suites (four at a time; any failure fails the step)
+  65.3 s exit=0 The host tool for the second factor (as root, with the Python of the system)
+   0.1 s exit=0 Summary
+PASS  0 s  actionlint
+PASS  41 s  go.agent-linux
+PASS  1 s  go.guard
+PASS  4 s  go.helper-windows
+PASS  0 s  go.release-sign
+PASS  0 s  node.database-root
+PASS  102 s  node.suite
+PASS  0 s  npm-audit
+PASS  0 s  python.acceptance-catalogue
+PASS  0 s  python.agent-menu
+PASS  0 s  python.check-git-files
+PASS  0 s  python.check-ps-structure
+PASS  0 s  python.check-shared-sources
+PASS  87 s  python.ci-evidence
+PASS  1 s  python.ci-workflow
+PASS  2 s  python.home-build
+PASS  0 s  python.home-enrollment
+PASS  1 s  python.home-online
+PASS  1 s  python.image-packages
+PASS  31 s  python.integration-scan
+PASS  0 s  python.lab-observations
+PASS  0 s  python.local-guard-policy
+PASS  9 s  python.production-pipeline
+PASS  101 s  python.release-gate
+PASS  3 s  python.release-verify
+PASS  36 s  python.risk-release
+PASS  1 s  python.security-hardening
+PASS  0 s  python.uninstall-receipt
+PASS  81 s  python.upgrade-recovery
+PASS  0 s  python.windows-task-policy
+PASS  0 s  shell-syntax
+
+319 s in total

@@ -1,0 +1,821 @@
+{
+ "base": "acdb66144200849220388c4fe37454eed4b47cb7",
+ "changes": [
+  {
+   "after": "100644 acd836002fcc0fa8124dfd37a4037c5058b3e955",
+   "before": "100644 a1b9f8ab972662eb9d01d0de3b85e22e6505c947",
+   "components": [
+    "verification"
+   ],
+   "path": ".github/dependabot.yml"
+  },
+  {
+   "after": "100644 0aa1d9a4d7cdb49bb42c7a2227f3d4131d5ad566",
+   "before": "100644 3e5a6512d5746d766ca051d3395f417d7e70cf8d",
+   "components": [
+    "verification"
+   ],
+   "path": ".github/workflows/ci.yml"
+  },
+  {
+   "after": "100644 cf081be432f5602c7db97569a182f8e98e441ac1",
+   "before": "100644 3357ea7927a047ee3a96139c1ce5449dacea4374",
+   "components": [
+    "verification"
+   ],
+   "path": ".github/workflows/production-release.yml"
+  },
+  {
+   "after": "100644 706f3866e25bd083f46cbde7545f3bedf44b874e",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": ".github/workflows/rapid-ci.yml"
+  },
+  {
+   "after": "100644 feb59822139b14ab0f7cbbd34c0f301958a8bee9",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": ".github/workflows/security-scan.yml"
+  },
+  {
+   "after": "100644 a2d8550e6dc829a2f780b55a323714e162ed997a",
+   "before": "100644 54098fafe03214022f1cc1e301196f604c55aec1",
+   "components": [
+    "documentation"
+   ],
+   "path": "CHANGELOG.md"
+  },
+  {
+   "after": "100644 6344bca922f539a755bb43d13d9df0141d2f7c61",
+   "before": "100644 54b39c16b9e5d3824f876157b7a4a2e0e4671362",
+   "components": [
+    "documentation"
+   ],
+   "path": "README.md"
+  },
+  {
+   "after": "100644 f06b5cd0f77576b11d9b9d741e113d489ccd87d4",
+   "before": "100644 1f6853b98df00e0b45f4c260bdd75adb722a05e7",
+   "components": [
+    "documentation"
+   ],
+   "path": "SECURITY.md"
+  },
+  {
+   "after": "100644 d5092757092948c0fd273cb6c7433f5f8328e1e1",
+   "before": null,
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/busy_test.go"
+  },
+  {
+   "after": "100644 d8cf7f9604cfd8ae4079825b20a80ff6628f4cce",
+   "before": "100644 477d130c9572a23fd1444f802ccbbaa8b35e4172",
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/executor.go"
+  },
+  {
+   "after": "100644 025a4966c16299b5904df0609aa733c330a8bb73",
+   "before": "100644 227b15e553092b09b2b52750510e3838fbb50ba3",
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/jobstate.go"
+  },
+  {
+   "after": "100644 1a91b6d4aa99c2d355482db63d492c30ba437902",
+   "before": "100644 60d9a14819884338f6f8c1f4a90270f4c22b4e7c",
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/jobstate_test.go"
+  },
+  {
+   "after": "100644 88113d505c9ae6f46d579e3e492f318ab804dfc8",
+   "before": null,
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/latest.go"
+  },
+  {
+   "after": "100644 d7e30a977b9826bc38228721ca39820d49802d10",
+   "before": null,
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/latest_test.go"
+  },
+  {
+   "after": "100644 65900d6f96a9e46a0ec6221dc2d19dfc3deb7a0f",
+   "before": "100644 580830edd0b6c316b699de363d61b90554c3e264",
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/local_policy_test.go"
+  },
+  {
+   "after": "100644 675490998a9827f7bc9e871049dfd1d30e7e768f",
+   "before": "100644 e6a7ba4916c58d0a9eadbe7bed704def2a9d803f",
+   "components": [
+    "agent-linux"
+   ],
+   "path": "agents/go/main.go"
+  },
+  {
+   "after": "100644 e69abf5b942ada851616e11c5cf91eada336b0de",
+   "before": "100644 6809235377101550a248bd87994cdb35bbf10af3",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/Inventory.ps1"
+  },
+  {
+   "after": "100644 a1877aa82583f6ea28c459eff6bb92fc3ac96a4c",
+   "before": "100644 cb04282d94183cf0d8b2e79787e32efae931234a",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/Runner.ps1"
+  },
+  {
+   "after": "100644 9495ffd533fbb1064432d44e32926fc1b07a7b71",
+   "before": null,
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/job/busy_test.go"
+  },
+  {
+   "after": "100644 1c9fc7491e701cbba9d567615b36afc6ebf05620",
+   "before": "100644 7ef933971f238908c91e3db9609399ebd777d893",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/job/job.go"
+  },
+  {
+   "after": "100644 7203a560e3960928b58d320078056bff05cea087",
+   "before": "100644 c8e464fcf04d5283a42e6a0f39548b7019f5c864",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/job/job_test.go"
+  },
+  {
+   "after": "100644 1d162ddddef061a8c36a6a4db736b4f6f74d3fe6",
+   "before": "100644 6ba897d7b754068ab25a00d4ae77fe59977ba25d",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/job/journal.go"
+  },
+  {
+   "after": "100644 ce1a6a7ea543d3e8d4b9fee7094441171bfbff88",
+   "before": "100644 d10444cbaeeb5b7f5686c0d6ba9fa42aeae79b95",
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/runner_windows.go"
+  },
+  {
+   "after": "100644 f5b9f025a42cac5e57ea1748eb47a23434e2aab8",
+   "before": null,
+   "components": [
+    "agent-windows"
+   ],
+   "path": "agents/windows/go/runner_windows_test.go"
+  },
+  {
+   "after": "100644 d44e101299ffa95ab95993637a718d21212e013b",
+   "before": "100644 c537f726a9cce9a2688a1734df2a1eb41389613b",
+   "components": [
+    "server-deployment"
+   ],
+   "path": "compose.totp.yaml"
+  },
+  {
+   "after": "100644 b40bf746e6d62bc02f01a929d35e668f04078bb6",
+   "before": "100644 127b0c2598fbf036d64c85f8c3e83800fccde9e7",
+   "components": [
+    "server-deployment"
+   ],
+   "path": "compose.yaml"
+  },
+  {
+   "after": "100644 7e040d11c49b6504a944ca5fec15bd8a963f017e",
+   "before": "100644 ff8b6be68e8fcb891268c1c954112ad2d4bfd5c9",
+   "components": [
+    "server-boundary"
+   ],
+   "path": "database.mjs"
+  },
+  {
+   "after": "100644 98cb81d2c33eb12690f529448489acf69d54c86b",
+   "before": null,
+   "components": [
+    "server-boundary"
+   ],
+   "path": "database/migrate-2.sql"
+  },
+  {
+   "after": "100644 df60a14cce456b1335d6321bcf55bd2680e5656d",
+   "before": null,
+   "components": [
+    "server-boundary"
+   ],
+   "path": "database/migrate-3.sql"
+  },
+  {
+   "after": "100644 b34c8008317846f25a6410ed1c5f3abae769d431",
+   "before": "100644 9943f477706b98b3ea3e924c0be99a70437c8f22",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/AGENT-PROTOCOL.md"
+  },
+  {
+   "after": "100644 4c946f3d47cb4697d99a5131dafe478363e8c15c",
+   "before": "100644 625849341c857b99c55a514f0dcc40a890bb1d4e",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/COMPATIBILITY.md"
+  },
+  {
+   "after": "100644 7cb401213383c89a9a59fc10bc3150f346b9f6a4",
+   "before": "100644 debba471b9b49711a0bf3c751f1a5033ceaa8969",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/MAINTENANCE.md"
+  },
+  {
+   "after": "100644 5700d04cfc0e0f0498745e1dd96187582626b8ab",
+   "before": "100644 7498e77da28a985d119d1c34995bfc7a24d34fba",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/PRODUCTION-RELEASE.md"
+  },
+  {
+   "after": "100644 d0648f8c1f6f343cbf4fc48980f1395b2776583f",
+   "before": "100644 e1dc960d4edb20dd5660632e8410e54e2fc48380",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/RELEASE-ACCEPTANCE.md"
+  },
+  {
+   "after": "100644 2c66cccbca82bb7c5e2d264472a8ebe16b6f4dbb",
+   "before": "100644 7b8c63185daa4fc882096f29322cc98bc0e5b5ab",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/RISK-BASED-RELEASE.md"
+  },
+  {
+   "after": "100644 b07dff7f0641f3a42cfa848161cc25bf4486abd3",
+   "before": "100644 4bf782c3d54a470a308b5b2f133790d27d8b2f75",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/SECURITY-MODEL.md"
+  },
+  {
+   "after": "100644 9ad4eba4ae493051c29c50a51b3bf4ca84ba3fa7",
+   "before": "100644 f3294709e42e7d9e6b1f292b43d247f3c4802b6d",
+   "components": [
+    "documentation"
+   ],
+   "path": "docs/SERVER-POLICY.md"
+  },
+  {
+   "after": "100644 a75800f24ba8a3a15ad6d5bd2073753dcaa5b13d",
+   "before": null,
+   "components": [
+    "guard"
+   ],
+   "path": "guard/attempts_test.go"
+  },
+  {
+   "after": "100644 59a12f30cc9dde78952d5f98dc4412a829bea5b5",
+   "before": "100644 5fff843140bd026e5ee2e082af583715f6a64375",
+   "components": [
+    "server-boundary"
+   ],
+   "path": "inventory.mjs"
+  },
+  {
+   "after": "100644 6fa5c8fd77ad33462cf990664aafea7f6be124a1",
+   "before": "100644 6a05129aca901855584ef57315ceb986f214cd4a",
+   "components": [
+    "verification"
+   ],
+   "path": "lab/README.md"
+  },
+  {
+   "after": "100644 2f852ffdfd3100aba6e8c5ef68ee56bf2d5af275",
+   "before": "100644 22030af8ea0625eeaa95169e31cdbeb2c312241d",
+   "components": [
+    "verification"
+   ],
+   "path": "lab/common.py"
+  },
+  {
+   "after": "100644 87c63858a5301ffee0e4db8a777106ad8fa42e00",
+   "before": "100644 3671b30f36334c66b93e1b9a7cbd6da9ae7353d9",
+   "components": [
+    "verification"
+   ],
+   "path": "lab/linux/cases.py"
+  },
+  {
+   "after": "100644 d96f78ca81feca7d1b5e4030a06feed87361404a",
+   "before": "100644 a41ab0c48bf7426077067a4b874446a328ae5bd1",
+   "components": [
+    "verification"
+   ],
+   "path": "lab/server/upgrade.py"
+  },
+  {
+   "after": "100644 0262acca3c51847eba4fc0d4cd96ff7465168dd0",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "lab/windows/native-check.ps1"
+  },
+  {
+   "after": "100644 2433211bed1dc66784f8e8e534fdd6cb086efb95",
+   "before": "100644 218e9ca2b214b73a0a2c8511430edf062026ac1a",
+   "components": [
+    "server-boundary"
+   ],
+   "path": "operations.mjs"
+  },
+  {
+   "after": "100644 5350655106f1163d18e07d2dee8b09368c26f4ab",
+   "before": "100644 2de745d0ece2ec3bad1a7d80eb39a4724ed1d3a8",
+   "components": [
+    "release-identity"
+   ],
+   "path": "package-lock.json"
+  },
+  {
+   "after": "100644 744d9cd8b66f72d1d4599bf0462aea4d12eeae1a",
+   "before": "100644 1b4b55176718fd602c6d4fa0064f968d30b85c7a",
+   "components": [
+    "release-identity"
+   ],
+   "path": "package.json"
+  },
+  {
+   "after": "100644 8b54f76099b7c3d1eac8e8a350db06fc5ebacd9c",
+   "before": "100644 d901cc8e2fcb0c484aa6ec748afcb77e2a3f42c1",
+   "components": [
+    "server-boundary"
+   ],
+   "path": "patch-management.mjs"
+  },
+  {
+   "after": "100644 a1ddf3a13e5598447b3e5b841c28c379474e2520",
+   "before": "100644 8b69304556c52486beb5d4b9ff2d1f73bb914a97",
+   "components": [
+    "interface"
+   ],
+   "path": "public/app.js"
+  },
+  {
+   "after": "100644 0c1f644e268faf0b7c47deb96d79c67cf3786419",
+   "before": "100644 a579f2514461ddbf00c3965b48f768ce3b68e1ee",
+   "components": [
+    "interface"
+   ],
+   "path": "public/index.html"
+  },
+  {
+   "after": "100644 a42ea5da9563b27916141e1a01008ea1ed0a7d0c",
+   "before": "100644 e5c611ac1b4dc9f9499be41de38c5541dfa47458",
+   "components": [
+    "interface"
+   ],
+   "path": "public/inventering.html"
+  },
+  {
+   "after": "100644 8a384532cdb9bffa7c050b997bab1ee0d4a6851c",
+   "before": "100644 c5efd51ae2c0cd92e848bb3984055ea659629879",
+   "components": [
+    "interface"
+   ],
+   "path": "public/inventering.js"
+  },
+  {
+   "after": "100644 1c9bbc149c7944d3c0ab970c366c78c7d39fa641",
+   "before": "100644 b55c1b8416ae27419bbce26c55b78e433327b1eb",
+   "components": [
+    "interface"
+   ],
+   "path": "public/model.js"
+  },
+  {
+   "after": "100644 e2c32fc7c3324abaebab112151b74d458f916327",
+   "before": "100644 773c4d6b648e605b91ece6f6b13742c4f37fc28e",
+   "components": [
+    "interface"
+   ],
+   "path": "public/navigation.js"
+  },
+  {
+   "after": "100644 c769fb6309511c737ed795e26d384707fcb1548f",
+   "before": "100644 75dace813fb6e6712468c1a90c29e8e390389f77",
+   "components": [
+    "interface"
+   ],
+   "path": "public/operations.html"
+  },
+  {
+   "after": "100644 42321318c807068cea056719890602c9c6e8753c",
+   "before": "100644 4968ded9c4b2b6f3960bebec6b8756bb6a3bcc13",
+   "components": [
+    "interface"
+   ],
+   "path": "public/operations.js"
+  },
+  {
+   "after": "100644 74348bba22605c4cbfb2cb2db2930b3908f63c98",
+   "before": "100644 b1e8568aba69391d52fad3be0e8e274bdd777344",
+   "components": [
+    "interface"
+   ],
+   "path": "public/package-inventory.html"
+  },
+  {
+   "after": "100644 49777b0cb6977624e5b36e021d2fcd2108aec5a2",
+   "before": "100644 5292ff1ada10b5adb94648270f1b74e144865a8a",
+   "components": [
+    "interface"
+   ],
+   "path": "public/package-inventory.js"
+  },
+  {
+   "after": "100644 9860c4d2b22b2d21bf58998742984694284fa3c5",
+   "before": "100644 58fd4b93122e22f82b4f5d1273ac8d5c953d1722",
+   "components": [
+    "interface"
+   ],
+   "path": "public/patchhantering.js"
+  },
+  {
+   "after": "100644 3274f2786c69e9cb40e51333e9c4ce52ff0c6cd2",
+   "before": "100644 b47d9edd738753364cf3344f1b2e3200afc3489d",
+   "components": [
+    "interface"
+   ],
+   "path": "public/reports.html"
+  },
+  {
+   "after": "100644 b204ea2eea10bc33710a6a43c882de88754911fd",
+   "before": "100644 5c67db05666cd290ce0fe52effc217100404a5ad",
+   "components": [
+    "interface"
+   ],
+   "path": "public/reports.js"
+  },
+  {
+   "after": "100644 8e3c184b4ead80e05f1a539712c004658bbf5b6c",
+   "before": "100644 2f163381b5ce594580306bf78e979595e8fab845",
+   "components": [
+    "interface"
+   ],
+   "path": "public/scheman.html"
+  },
+  {
+   "after": "100644 8a376e01669adc1038b0c00d1eb36999f38412c6",
+   "before": "100644 228fab90fda4d839c1d7ec19a5656c831f7ce427",
+   "components": [
+    "interface"
+   ],
+   "path": "public/scheman.js"
+  },
+  {
+   "after": "100644 b7a07e776669486357d4d02dffb7a421d63845f0",
+   "before": "100644 5aaf7713e7d24c3f81d01b16e29f961bd93e1904",
+   "components": [
+    "interface"
+   ],
+   "path": "public/styles.css"
+  },
+  {
+   "after": "100644 24eb67b56ad3e981f03ada9867fe9bce0843bcc3",
+   "before": "100644 9603d8c8de641d66f4f2eb358d52b07cba27a76d",
+   "components": [
+    "interface"
+   ],
+   "path": "public/vulnerabilities.html"
+  },
+  {
+   "after": "100644 24f1d7fb2888fff5e5c8ee29414801304e9f1d47",
+   "before": "100644 25a4d90704385cc2fbb3b0bf365c11a4e10447c0",
+   "components": [
+    "interface"
+   ],
+   "path": "public/vulnerabilities.js"
+  },
+  {
+   "after": "100644 e0641a0586b335dca8229dbe106f300d48d25d1a",
+   "before": "100644 42ce24cd0df03f6a045d19aeb51def0372d8bc64",
+   "components": [
+    "verification"
+   ],
+   "path": "release/ci-contract.json"
+  },
+  {
+   "after": "100644 6cf146586e772cac229bee8ca208b10c58a5cf29",
+   "before": "100644 d39cfb946638a12244448c43927ae3327a2d9243",
+   "components": [
+    "ledger"
+   ],
+   "path": "release/published-packages.json"
+  },
+  {
+   "after": "100644 797f4eab270837234137d66024e750ccabfb503e",
+   "before": "100644 d47b435a7cacca36bcd385bfb27b103b7878887f",
+   "components": [
+    "server-process"
+   ],
+   "path": "report-pdf.mjs"
+  },
+  {
+   "after": "100644 86089e74d675c9258696ca8f5d5d37fc310b5692",
+   "before": "100644 eb60167e4a9154a0391aea48b6339729b89380dd",
+   "components": [
+    "server-process"
+   ],
+   "path": "reports.mjs"
+  },
+  {
+   "after": "100644 a65f04ed2daf369a54e4b24972b4382e62f7c83b",
+   "before": "100644 6c0329dee653da569bd8af53a4f8180ea6fd4431",
+   "components": [
+    "server-boundary"
+   ],
+   "path": "schedule.mjs"
+  },
+  {
+   "after": "100644 3787ea552dec6701a0301b3a01ec1085362b199a",
+   "before": "100644 cd3df6704e349ed01e82314e0c02eef282ee089c",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/acceptance_fixture.py"
+  },
+  {
+   "after": "100644 c0dcfa2178cd4880e5716861c9764b06330ac726",
+   "before": "100644 64cdd9a4730d4f2e27816e470f1d8d3052cd3bd3",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/agent-container.test.py"
+  },
+  {
+   "after": "100644 59f6dea2acd0af5a1279316ef0d184a3f19e76cd",
+   "before": "100644 b78456506c229ad76003a70e7de74eb7f80b98f9",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/browser-check.mjs"
+  },
+  {
+   "after": "100644 fcc0c83de2c9addaff4007a1fd651fbf733a7467",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/check-ledger.py"
+  },
+  {
+   "after": "100644 5d9da7d6615a9ea73a40377035e59a654dd37cbd",
+   "before": "100644 49a016c2adefdf2fff51a7030d2de117c6d54f8e",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/ci-evidence.test.py"
+  },
+  {
+   "after": "100644 e6aa4ced0d44b54d4571292d3469e7898fa650b3",
+   "before": "100644 dd3435a9fa1fbfbfa2396d88bd7c0609dc89687a",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/ci-workflow.test.py"
+  },
+  {
+   "after": "100644 beb44869610cb19241824a28e4b1bba3b6e27f32",
+   "before": "100644 e753170237a93a00c78e9c5db974667bde7c2d91",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/database.test.mjs"
+  },
+  {
+   "after": "100755 7dbed61331a2dd1e0c37fbca6a191b854bc1c190",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/home-totp.py"
+  },
+  {
+   "after": "100644 aa2619dca9ac5dd51abfc5bb078be3482b5cab6b",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/home-totp.test.py"
+  },
+  {
+   "after": "100644 c20a48859e2c0851f60af72b5f10d27f48775165",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/job-queue.test.mjs"
+  },
+  {
+   "after": "100644 f17a86adeb67816416d8a8cd42dc085bd7aa43dd",
+   "before": "100644 86feae7cdd1deb451b41f883744478f40c1fd377",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/production-pipeline.py"
+  },
+  {
+   "after": "100644 75de5254592484794964b68911a6e03fb01906ea",
+   "before": "100644 2ade8f20548c0d60fd2f06d254f618def9e5a8a9",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/production-pipeline.test.py"
+  },
+  {
+   "after": "100755 122fd9a70918338bee7058036bef46d548de8942",
+   "before": "100755 4cbbebc05fb17c6279fa521e8169a98419d21d1b",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/production-publish.sh"
+  },
+  {
+   "after": "100644 356d3f48efcf746cf574ced45a53aee32b23f196",
+   "before": "100644 0b41fe6ade6e4b5986af07cfcf1403d061b4a721",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/release-flow.test.py"
+  },
+  {
+   "after": "100644 42073b24012fbc4b6deccc6ec57f7aa522a89eed",
+   "before": "100644 c7155fd2cfa4b3374697d4351a8d04e7b3a5b3f6",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/release-gate.py"
+  },
+  {
+   "after": "100644 d647c851766b310746ce971bf98aa6d1b4208de4",
+   "before": "100644 231052ef2dcce2f81ca61e5d325b9ce2464c52bc",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/release-gate.test.py"
+  },
+  {
+   "after": "100644 1bc6faa84f117a34f034be510e2bc2a40192dce5",
+   "before": "100644 8dbf5a84c0244c7462ebd154a339403cb9bf03bd",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/risk-release.py"
+  },
+  {
+   "after": "100644 2da5f14320f781da09076be411492480dfb1e822",
+   "before": "100644 5cf93951670b6c1c27bf39dc693a26443ef4d81e",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/schedule-claim.test.mjs"
+  },
+  {
+   "after": "100644 3de3bb16b737de8b6c06a649c4e71fc17a999ca1",
+   "before": null,
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/windows-busy.test.ps1"
+  },
+  {
+   "after": "100644 3b7f9ae53c1f556994fba7dc559687eb0d4f8fa7",
+   "before": "100644 9213be78c771eddb0a2a7a3071cd02e0fed7c4b4",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/windows-go-bridge.test.ps1"
+  },
+  {
+   "after": "100644 cd2af0a55b227763c89782c87d22c5cc9e0cca5f",
+   "before": "100644 9c7dbf29d86b2cddd5459b8d06ed262cd0fdc858",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/windows-maintenance-entry.test.ps1"
+  },
+  {
+   "after": "100644 25875b1840ef5e9a7c7af95e8c0196b4d8e9166c",
+   "before": "100644 d1408c8b8b98177cb73d8d30b4dab757ae16229e",
+   "components": [
+    "verification"
+   ],
+   "path": "scripts/windows-restart-worker.test.ps1"
+  }
+ ],
+ "commit": "b55b5e7197b2131233bb5ec4b449226b68d0128e",
+ "comparison": "compared with the published release 3.4.0",
+ "components": [
+  "agent-linux",
+  "agent-windows",
+  "documentation",
+  "guard",
+  "interface",
+  "ledger",
+  "release-identity",
+  "server-boundary",
+  "server-deployment",
+  "server-process",
+  "verification"
+ ],
+ "groups": [
+  "R-BUILD",
+  "R-INTEGRATION",
+  "R-LINUX",
+  "R-POLICY",
+  "R-SECURITY",
+  "R-SERVER",
+  "R-UI",
+  "R-WINDOWS"
+ ],
+ "packageInputsChanged": true,
+ "policySha256": "76cc16608465dce5013bfb55027cfe9e04b31c3076d0fa77e121bfdc143859da",
+ "protectedChanges": [
+  ".github/dependabot.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/production-release.yml",
+  ".github/workflows/rapid-ci.yml",
+  ".github/workflows/security-scan.yml",
+  "agents/go/busy_test.go",
+  "agents/go/jobstate_test.go",
+  "agents/go/latest_test.go",
+  "agents/go/local_policy_test.go",
+  "agents/windows/go/job/busy_test.go",
+  "agents/windows/go/job/job_test.go",
+  "agents/windows/go/runner_windows_test.go",
+  "guard/attempts_test.go",
+  "lab/README.md",
+  "lab/common.py",
+  "lab/linux/cases.py",
+  "lab/server/upgrade.py",
+  "lab/windows/native-check.ps1",
+  "release/ci-contract.json",
+  "scripts/acceptance_fixture.py",
+  "scripts/agent-container.test.py",
+  "scripts/browser-check.mjs",
+  "scripts/check-ledger.py",
+  "scripts/ci-evidence.test.py",
+  "scripts/ci-workflow.test.py",
+  "scripts/database.test.mjs",
+  "scripts/home-totp.py",
+  "scripts/home-totp.test.py",
+  "scripts/job-queue.test.mjs",
+  "scripts/production-pipeline.py",
+  "scripts/production-pipeline.test.py",
+  "scripts/production-publish.sh",
+  "scripts/release-flow.test.py",
+  "scripts/release-gate.py",
+  "scripts/release-gate.test.py",
+  "scripts/risk-release.py",
+  "scripts/schedule-claim.test.mjs",
+  "scripts/windows-busy.test.ps1",
+  "scripts/windows-go-bridge.test.ps1",
+  "scripts/windows-maintenance-entry.test.ps1",
+  "scripts/windows-restart-worker.test.ps1"
+ ],
+ "releaseApproved": false,
+ "schema": "patchplan-home-risk-plan-v2"
+}

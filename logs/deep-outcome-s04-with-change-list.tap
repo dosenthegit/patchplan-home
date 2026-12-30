@@ -1,0 +1,38 @@
+The observation S04 of the reviewer with one change: the agent also sends its list of changes, as agent 3.4.1 does.
+TAP version 13
+# Subtest: S04 observed: bulk pilot waits for an intentionally excepted update
+not ok 1 - S04 observed: bulk pilot waits for an intentionally excepted update
+  ---
+  duration_ms: 85.922876
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-s04.test.mjs:102:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'released'
+    - 'pending'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'pending'
+  actual: 'released'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-s04.test.mjs:109:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.start (node:internal/test_runner/test:1306:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:363:17)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 248.20756
+exit 1

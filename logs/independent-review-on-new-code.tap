@@ -1,0 +1,143 @@
+TAP version 13
+# Subtest: RNEW1 observed: complete Windows bulk pilot with multi-KB update remains pending
+not ok 1 - RNEW1 observed: complete Windows bulk pilot with multi-KB update remains pending
+  ---
+  duration_ms: 85.295299
+  type: 'test'
+  location: '/tmp/deep/scripts/independent-review.test.mjs:103:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The input did not match the regular expression /does not show/. Input:
+    
+    'Pilot host one: its agent did not list what the job changed.'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected:
+  actual: 'Pilot host one: its agent did not list what the job changed.'
+  operator: 'match'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/independent-review.test.mjs:109:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.start (node:internal/test_runner/test:1306:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:363:17)
+  ...
+# Subtest: RNEW2 observed: gate releases while a prior verified pilot has another change running
+not ok 2 - RNEW2 observed: gate releases while a prior verified pilot has another change running
+  ---
+  duration_ms: 101.107019
+  type: 'test'
+  location: '/tmp/deep/scripts/independent-review.test.mjs:112:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'pending'
+    - 'released'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'released'
+  actual: 'pending'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/independent-review.test.mjs:120:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3)
+  ...
+# Subtest: RNEW3 observed: Linux named offer can change source with same version after binding
+not ok 3 - RNEW3 observed: Linux named offer can change source with same version after binding
+  ---
+  duration_ms: 50.45421
+  type: 'test'
+  location: '/tmp/deep/scripts/independent-review.test.mjs:123:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    The expression evaluated to a falsy value:
+    
+      assert.ok(next)
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: ~
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/independent-review.test.mjs:131:30)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: RNEW4 observed: a running job returning safe busy can exceed the waiting limit
+not ok 4 - RNEW4 observed: a running job returning safe busy can exceed the waiting limit
+  ---
+  duration_ms: 70.157447
+  type: 'test'
+  location: '/tmp/deep/scripts/independent-review.test.mjs:133:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    99 !== 100
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 100
+  actual: 99
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/independent-review.test.mjs:139:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: RNEW5 observed: bulk pilot releases without checking changes reported beyond pre-claim intent
+not ok 5 - RNEW5 observed: bulk pilot releases without checking changes reported beyond pre-claim intent
+  ---
+  duration_ms: 44.368436
+  type: 'test'
+  location: '/tmp/deep/scripts/independent-review.test.mjs:145:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'pending'
+    - 'released'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'released'
+  actual: 'pending'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/independent-review.test.mjs:149:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 0
+# fail 5
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 519.567036
+exit 1

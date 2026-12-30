@@ -1,0 +1,13 @@
+{
+  "hosts": ["replace-with-host-id"],
+  "names": false,
+  "inventory": true,
+  "findings": true,
+  "reader": {
+    "ip": "192.0.2.20",
+    "fingerprint": "REPLACE_WITH_SHA256_FINGERPRINT",
+    "hash": "REPLACE_WITH_SHA256_TOKEN_HASH",
+    "expires": "2027-01-15T00:00:00Z",
+    "paths": ["/v1/health", "/v1/inventory", "/v1/sbom", "/v1/findings", "/v1/checkmk", "/metrics"]
+  }
+}

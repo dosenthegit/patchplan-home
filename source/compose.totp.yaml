@@ -1,0 +1,15 @@
+# Optional two-factor sign-in (3.4.0). Add this file to COMPOSE_FILE in .env, then run scripts/home-totp.py setup:
+# docs/MAINTENANCE.md, "Two-factor sign-in".
+# A missing, unreadable or weak secret stops the server; it never switches the second factor off.
+services:
+  workspace:
+    environment:
+      PATCHPLAN_HOME_TOTP_FILE: /run/secrets/patchplan_home_totp
+    secrets:
+      - source: patchplan_home_totp
+        uid: "1000"
+        gid: "1000"
+        mode: 0400
+secrets:
+  patchplan_home_totp:
+    file: ${PATCHPLAN_HOME_TOTP_SECRET:-./secrets/home-totp}

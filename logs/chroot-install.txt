@@ -1,0 +1,12 @@
+PASS: an installation from before 3.3.0 is refused unchanged; an unfinished old job also blocks its removal
+PASS: signed upgrade within the 3.3 generation: failed upgrade restored, policy, token, replay state and job result preserved, same version refused, rollback to the exact previous release
+PASS: unreadable job journal blocks uninstall; removal preserves Guard and removes agent credentials
+PASS: retained state, refused enrollment, tamper, recover, full removal, clean inventory and managed reinstall
+PASS: /tmp, tampered package, 401, Guard failure, recovery, idempotency, runtime tampering, Inventory and symlink rejection
+PASS: fixture 3.4.1 -> 3.4.2; same-version and signed downgrade rejected without mutation
+PASS: offline repair, maintenance file tampering, own-key server rejected, failed upgrade unchanged, signed upgrade, no downgrade
+PASS: locally verified rollback (tampered backup refused, one step only), crash during upgrade recovered by offline repair
+PASS: offline uninstall refuses during a possible mutation, retains idle job evidence, keeps Guard and trust store
+PASS: local full removal via CLI retires exact pins and preserves protected history
+PASS: actual menu full removal, setup lock, recover and clean inventory re-enrollment
+exit 0

@@ -1,0 +1,40 @@
+RELEASE GATE (signing scope): signatures and files verified for 3.4.1 - NOT a release approval (NOT RELEASE-APPROVED)
+--- install-clean
+PASS install-clean (6 s)
+--- local-policy
+PASS local-policy (88 s)
+--- patch-exact
+Failed to connect to bus: No such file or directory
+PASS patch-exact (668 s)
+--- busy-queue
+PASS busy-queue (491 s)
+--- last-look
+PASS last-look (468 s)
+--- interrupted-job
+PASS interrupted-job (118 s)
+--- agent-crash
+Failed to connect to bus: No such file or directory
+PASS agent-crash (118 s)
+--- claim-abandoned
+PASS claim-abandoned (9 s)
+--- outcome-unknown
+Failed to connect to bus: No such file or directory
+PASS outcome-unknown (181 s)
+--- offline-repair
+PASS offline-repair (9 s)
+--- online-uninstall
+PASS online-uninstall (90 s)
+--- offline-uninstall
+PASS offline-uninstall (144 s)
+--- signed-upgrade
+PASS signed-upgrade (95 s)
+--- rollback
+PASS rollback (16 s)
+--- revoked-token
+PASS revoked-token (12 s)
+--- tampered-package
+PASS tampered-package (22 s)
+--- compromised-server
+Failed to connect to bus: No such file or directory
+PASS compromised-server (24 s)
+PASS: 17 cases with the real agent in a container (linux-amd64); key 718fb03f73da67af

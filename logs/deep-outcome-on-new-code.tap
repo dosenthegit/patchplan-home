@@ -1,0 +1,261 @@
+TAP version 13
+# Subtest: S01 observed: future plans can exceed 100 waiting jobs after materialization
+not ok 1 - S01 observed: future plans can exceed 100 waiting jobs after materialization
+  ---
+  duration_ms: 70.844785
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:79:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    100 !== 101
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 101
+  actual: 100
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:83:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.start (node:internal/test_runner/test:1306:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:363:17)
+  ...
+# Subtest: S02 observed: a denied predecessor with no claim indefinitely holds a delayed successor
+not ok 2 - S02 observed: a denied predecessor with no claim indefinitely holds a delayed successor
+  ---
+  duration_ms: 40.603512
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:85:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + {
+    +   action: 'linux',
+    +   attempt: 1,
+    +   deadline: 1796122860000,
+    +   id: 'fab10032-6fc7-4752-9557-1939a14264d1',
+    +   packages: [
+    +     'openssl'
+    +   ],
+    +   reservation: '6f71e534612265fad33e4e8697ef6355',
+    +   sources: {
+    +     openssl: 'openssl\twinget\t'
+    +   },
+    +   versions: {
+    +     openssl: '2'
+    +   }
+    + }
+    - null
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: ~
+  actual:
+    id: 'fab10032-6fc7-4752-9557-1939a14264d1'
+    action: 'linux'
+    packages:
+      0: 'openssl'
+    deadline: 1796122860000
+    versions:
+      openssl: '2'
+    sources:
+      openssl: 'openssl\twinget\t'
+    reservation: '6f71e534612265fad33e4e8697ef6355'
+    attempt: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:91:30)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:363:3)
+  ...
+# Subtest: S03 observed: pilot releases despite inventory showing previous rather than approved version
+not ok 3 - S03 observed: pilot releases despite inventory showing previous rather than approved version
+  ---
+  duration_ms: 34.915454
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:94:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + '2\nopenssl\twinget\t'
+    - '2'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: '2'
+  actual: |-
+    2
+    openssl	winget	
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:97:31)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: S04 observed: bulk pilot waits for an intentionally excepted update
+ok 4 - S04 observed: bulk pilot waits for an intentionally excepted update
+  ---
+  duration_ms: 46.621621
+  type: 'test'
+  ...
+# Subtest: S05 observed: truncated update inventory prevents retry without bounded refresh
+not ok 5 - S05 observed: truncated update inventory prevents retry without bounded refresh
+  ---
+  duration_ms: 37.469899
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:113:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    
+    true !== false
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: false
+  actual: true
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:120:30)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: S06 observed: dynamic group becomes empty; scheduled occurrence has no run history
+not ok 6 - S06 observed: dynamic group becomes empty; scheduled occurrence has no run history
+  ---
+  duration_ms: 28.573176
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:122:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'e81b5f5c-727b-4c47-bff1-5a1380b69642'
+    - undefined
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  actual: 'e81b5f5c-727b-4c47-bff1-5a1380b69642'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:126:18)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: S03-WU observed: a pilot releases although an approved multi-KB update remains offered
+not ok 7 - S03-WU observed: a pilot releases although an approved multi-KB update remains offered
+  ---
+  duration_ms: 41.122995
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:129:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'pending'
+    - 'released'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'released'
+  actual: 'pending'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:137:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: S03-WG observed: a pilot releases despite wrong installed version or source
+not ok 8 - S03-WG observed: a pilot releases despite wrong installed version or source
+  ---
+  duration_ms: 38.82273
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:140:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'pending'
+    - 'released'
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 'released'
+  actual: 'pending'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:146:10)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+# Subtest: S07 observed: known failure code discards actual package-manager diagnostic output
+not ok 9 - S07 observed: known failure code discards actual package-manager diagnostic output
+  ---
+  duration_ms: 31.684577
+  type: 'test'
+  location: '/tmp/deep/scripts/deep-outcome.test.mjs:149:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+    + actual - expected
+    
+    + 'Package manager returned a diagnostic.'
+    - undefined
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  actual: 'Package manager returned a diagnostic.'
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///tmp/deep/scripts/deep-outcome.test.mjs:153:60)
+    Test.runInAsyncScope (node:internal/test_runner/test:896:14)
+    Test.run (node:internal/test_runner/test:1446:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:1018:18)
+    Test.postRun (node:internal/test_runner/test:1588:19)
+    Test.run (node:internal/test_runner/test:1511:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:1018:7)
+  ...
+1..9
+# tests 9
+# suites 0
+# pass 1
+# fail 8
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 488.868298
+exit 1

@@ -1,0 +1,59 @@
+agents/windows/go tests as windows/amd64 programs under Wine 9.0 on Linux. Wine is not Windows; the CI runs them on Windows Server 2025.
+=== RUN   TestReadyAsksBothChannelsAndTheInstaller
+--- PASS: TestReadyAsksBothChannelsAndTheInstaller (0.02s)
+PASS
+=== RUN   TestBusyBeforeTheWorkerIsSafe
+--- PASS: TestBusyBeforeTheWorkerIsSafe (0.02s)
+=== RUN   TestOpenRestartAndUnreadableHostAreNotBusy
+--- PASS: TestOpenRestartAndUnreadableHostAreNotBusy (0.07s)
+=== RUN   TestWorkerResultIsSafeOnlyWithoutAnyChange
+--- PASS: TestWorkerResultIsSafeOnlyWithoutAnyChange (0.14s)
+=== RUN   TestBusyResultIsDeliveredAgainUnchanged
+--- PASS: TestBusyResultIsDeliveredAgainUnchanged (0.02s)
+=== RUN   TestInterruptedAttemptIsNeverSafe
+--- PASS: TestInterruptedAttemptIsNeverSafe (0.03s)
+=== RUN   TestNotSettled
+--- PASS: TestNotSettled (0.04s)
+=== RUN   TestVersionsBelongToPackagesOfTheJob
+--- PASS: TestVersionsBelongToPackagesOfTheJob (0.02s)
+=== RUN   TestANamedWinGetPackageIsNotRetried
+--- PASS: TestANamedWinGetPackageIsNotRetried (0.05s)
+=== RUN   TestClaimAndResultCanBeRetriedWithoutInstallingTwice
+--- PASS: TestClaimAndResultCanBeRetriedWithoutInstallingTwice (0.04s)
+=== RUN   TestInterruptedInstallIsUnknownWithHoldAndNeverRepeated
+--- PASS: TestInterruptedInstallIsUnknownWithHoldAndNeverRepeated (0.01s)
+=== RUN   TestOtherJournalFormatIsQuarantined
+--- PASS: TestOtherJournalFormatIsQuarantined (0.01s)
+=== RUN   TestRestartIsRequestedAtMostOnce
+--- PASS: TestRestartIsRequestedAtMostOnce (0.16s)
+=== RUN   TestUnobservedRestartBlocksUntilBootOrRelease
+--- PASS: TestUnobservedRestartBlocksUntilBootOrRelease (0.05s)
+=== RUN   TestHoldIsWrittenBeforeUnknownResult
+--- PASS: TestHoldIsWrittenBeforeUnknownResult (0.06s)
+=== RUN   TestReleasedHoldStaysReleasedWhileResultWaits
+--- PASS: TestReleasedHoldStaysReleasedWhileResultWaits (0.02s)
+=== RUN   TestInterruptedBeforeMutationIsAction
+--- PASS: TestInterruptedBeforeMutationIsAction (0.01s)
+=== RUN   TestActiveExecutorIsObservedNotFinalised
+--- PASS: TestActiveExecutorIsObservedNotFinalised (0.02s)
+=== RUN   TestExecuteFailureIsUnknownWithHold
+--- PASS: TestExecuteFailureIsUnknownWithHold (0.03s)
+=== RUN   TestDeliveryClassification
+--- PASS: TestDeliveryClassification (0.14s)
+=== RUN   TestRestartUsesBootCounterAndMonotonicUptime
+--- PASS: TestRestartUsesBootCounterAndMonotonicUptime (0.01s)
+=== RUN   TestExpiredStartWindowNeverInstalls
+--- PASS: TestExpiredStartWindowNeverInstalls (0.01s)
+=== RUN   TestLocalOfferBoundaryUsesSharedGrammar
+--- PASS: TestLocalOfferBoundaryUsesSharedGrammar (0.00s)
+=== RUN   TestInvalidJournalIsQuarantinedWithHold
+--- PASS: TestInvalidJournalIsQuarantinedWithHold (0.02s)
+=== RUN   TestSavedResultReplayWithoutSideEffects
+--- PASS: TestSavedResultReplayWithoutSideEffects (0.01s)
+=== RUN   TestMaintenanceCheck
+--- PASS: TestMaintenanceCheck (0.01s)
+=== RUN   TestLongRunningInstallIsNeverCancelledByDeadline
+--- PASS: TestLongRunningInstallIsNeverCancelledByDeadline (0.01s)
+=== RUN   TestArchivesAreBounded
+--- PASS: TestArchivesAreBounded (94.10s)
+PASS

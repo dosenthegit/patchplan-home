@@ -1,0 +1,26 @@
+From b55b5e7197b2131233bb5ec4b449226b68d0128e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 11:39:58 +0100
+Subject: [PATCH 13/13] The lab agent of the upgrade test names the source, as
+ the real one does
+
+---
+ lab/server/upgrade.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/lab/server/upgrade.py b/lab/server/upgrade.py
+index 6bbd540..d96f78c 100644
+--- a/lab/server/upgrade.py
++++ b/lab/server/upgrade.py
+@@ -86,7 +86,7 @@ class Server:
+         if s == 200 and r.get('inventoryDue') and not r['job']:
+             self.api('/api/runner/poll', dict(inventoryStart=r['inventoryAttempt']), token=token)
+             s, r = self.api('/api/runner/poll', {**about, 'inventoryAttempt': r['inventoryAttempt'], 'inventory': dict(system={}, updateState='ok', repoState='ok', repos=[], total=1,
+-                updates=[dict(id='curl', name='curl', current='1', candidate='2')], packageComparison=True, installedPackages=dict(state='ok', total=0, rows=[]))}, token=token)
++                updates=[dict(id='curl', name='curl', current='1', candidate='2', source='lab', origin='a' * 32)], packageComparison=True, installedPackages=dict(state='ok', total=0, rows=[]))}, token=token)
+         return s, (r or {}).get('job')
+ 
+     def restore(self):
+-- 
+2.43.0
+

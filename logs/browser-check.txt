@@ -1,0 +1,30 @@
+ok   sign-in: refused, accepted, back to the page
+ok   live /#overview: "Overview"
+ok   live /#hosts: "Host inventory"
+ok   live /#agents: "Agent management"
+ok   live /#history: "Change history"
+ok   live /#guide: "Operations"
+ok   live /package-inventory: "Package inventory"
+ok   live /patches: "Patch management"
+ok   live /vulnerabilities: "Vulnerabilities"
+ok   live /schedules: "Scheduling"
+ok   live /operations: "Operations"
+ok   live /reports: "Reports"
+ok   live /settings: "Settings"
+ok   an open form is kept, saves a schedule, and the page refreshes by itself afterwards
+ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded
+ok   sample data /#overview: "Overview"
+ok   sample data /#hosts: "Host inventory"
+ok   sample data /#agents: "Agent management"
+ok   sample data /#history: "Change history"
+ok   sample data /#guide: "Operations"
+ok   sample data /package-inventory: "Package inventory"
+ok   sample data /patches: "Patch management"
+ok   sample data /vulnerabilities: "Vulnerabilities"
+ok   sample data /schedules: "Scheduling"
+ok   sample data /operations: "Operations"
+ok   sample data /reports: "Reports"
+ok   sample data /settings: "Settings"
+ok   PDF report of 5859 bytes
+PASS: 12 pages with live and sample data, no script error, refused content or outside request
+exit 0

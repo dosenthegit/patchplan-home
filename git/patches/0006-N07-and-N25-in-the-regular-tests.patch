@@ -1,0 +1,64 @@
+From 85aba2dd7a1d881c3437bc0382dc4e6c6d6cca22 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 10:01:18 +0100
+Subject: [PATCH 06/13] N07 and N25 in the regular tests
+
+---
+ agents/go/local_policy_test.go |  6 ++++++
+ scripts/job-queue.test.mjs     | 23 +++++++++++++++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/agents/go/local_policy_test.go b/agents/go/local_policy_test.go
+index 580830e..65900d6 100644
+--- a/agents/go/local_policy_test.go
++++ b/agents/go/local_policy_test.go
+@@ -35,6 +35,12 @@ func TestLocalProfileMatrix(t *testing.T) {
+    o:=job{Action:row.action,Packages:row.packages,Deadline:2000}
+    if (c.localDenial(o,1000)=="")!=row.allow{t.Fatalf("%s %s %v",profile.name,row.action,row.packages)}
+    if c.localDenial(o,2000)==""{t.Fatal("expired offer allowed")}
++   // N07: what the user has approved gives no right on the host. Fields that do not fit it take the job away.
++   named:=map[string]string{};for _,n:=range row.packages{named[n]="x"}
++   for _,p:=range []struct{intent string;versions,sources map[string]string;fits bool}{{"latest",nil,named,len(named)>0},{"exact",named,named,len(named)>0},{"all",nil,nil,len(named)==0},{"everything",nil,nil,false}}{
++    o.Intent,o.Versions,o.Sources=p.intent,p.versions,p.sources
++    if (c.localDenial(o,1000)=="")!=(row.allow&&p.fits&&row.action=="linux"){t.Fatalf("%s %s %v %s",profile.name,row.action,row.packages,p.intent)}
++   }
+   }
+  }
+ }
+diff --git a/scripts/job-queue.test.mjs b/scripts/job-queue.test.mjs
+index 1fd7a00..7ab0088 100644
+--- a/scripts/job-queue.test.mjs
++++ b/scripts/job-queue.test.mjs
+@@ -1468,6 +1468,29 @@ test('N14 N15: a pilot of "latest" is verified by the version that its host real
+   { const r = go({ outcomes: got(['App.One', 'updated', '1', '3']), changes: did(['App.One', '3', 'winget']) }, { channel: 'winget', packages: 'App.One', updates: [offer('App.One')] }); scanned(r.f, r.one, [], listed('App.One', '3', { latestSource: 'private' })); held(r, /does not show/); scanned(r.f, r.one, [], listed('App.One', '3')); freed(r); }
+ });
+ 
++test('N25 (simulated): orders in quick succession on two Linux hosts and both channels of a computer, with everything in between', t => {
++  const f = setup(t, { hosts: ['l1', 'l2', 'w1'], managed: { w1: 'Windows' } }), l1 = f.agent('l1'), l2 = f.agent('l2'), wu = f.agent('w1', 'windows-update'), app = f.agent('w1', 'winget'), all = [l1, l2, wu, app];
++  l1.updates = l2.updates = ['a', 'b', 'c', 'd'].map(n => offer('pkg-' + n)); wu.updates = [offer('KB5000001'), offer('KB5000002')]; app.updates = [offer('App.One'), offer('App.Two')]; all.forEach(a => a.poll());
++  const plans = [], put = (host, channel, pkg, intent) => { plans.push([host, channel, pkg, intent, intent === 'latest' ? newest(f, pkg, { host, channel }) : choose(f, pkg, seen(f, channel, pkg, host).version, { host, channel })]); f.advance(12 * sec); };
++  // Ten orders within two minutes. Another program uses APT on the first host meanwhile and ends normally.
++  put('l1', 'linux', 'pkg-a', 'latest'); put('l1', 'linux', 'pkg-b', 'exact'); put('l1', 'linux', 'pkg-c', 'latest'); put('l1', 'linux', 'pkg-d', 'latest'); put('l2', 'linux', 'pkg-a', 'exact'); put('l2', 'linux', 'pkg-b', 'latest');
++  put('w1', 'windows-update', 'KB5000001', 'latest'); put('w1', 'winget', 'App.One', 'exact'); put('w1', 'winget', 'App.Two', 'latest'); put('w1', 'windows-update', 'KB5000002', 'exact');
++  const free = f.now + 4 * minute, starts = [], state = p => f.row(p[4], p[0]).state, kb = v => did([v[0], guid(v[0]) + '.' + v[1]]); f.restart(); f.get(''); f.api('/cancel', { id: plans[3][4] });
++  const publish = (a, id, v) => { a.updates = a.updates.map(u => (u.id === id ? { ...offer(id, v) } : u)); }; let changed = false;
++  for (let i = 0; i < 90 && plans.some(p => ['waiting', 'running'].includes(state(p))); i++) {
++    if (!changed && i === 3) { changed = true; for (const [id, a] of [['pkg-b', l1], ['pkg-c', l1], ['pkg-b', l2]]) publish(a, id, '3'); publish(app, 'App.Two', '3'); f.restart(); }
++    for (const a of all) { const job = a.take(); if (!job) continue; const mine = plans.find(p => p[4] === f.db.prepare('SELECT r.plan_id FROM schedule_attempt x JOIN schedule_run r ON r.id=x.run_id WHERE x.attempt_id=?').get(job.id).plan_id);
++      assert.ok(active(f).every(r => r.n === 1), 'one change at a time on a host'); assert.equal(job.intent, mine[3]);
++      if (a === l1 && f.now < free) { a.report(job, SAFE); continue; }
++      const id = job.packages[0], v = a.updates.find(u => u.id === id), to = v.candidate || v.identity.split('.')[1]; starts.push(mine); f.advance(5 * sec); assert.equal(all.filter(x => x.host === a.host).some(x => x !== a && x.poll()), false, 'the other channel waits');
++      a.updates = a.updates.filter(u => u.id !== id); a.report(job, { ...DONE, outcomes: got([id, 'updated', '1', to]), changes: a === wu ? kb([id, to]) : a === app ? did([id, to, 'winget']) : did([id, to]) }); a.poll(); }
++    f.advance(20 * sec); f.get(''); }
++  assert.deepEqual(plans.map(state), ['installed', 'action', 'installed', 'cancelled', 'installed', 'installed', 'installed', 'installed', 'installed', 'installed']);
++  assert.equal(JSON.parse(f.row(plans[1][4], 'l1').report).code, 'CANDIDATE_CHANGED', 'exact does not follow a newer version'); assert.equal(f.view(plans[2][4], 'l1').report.outcomes[0].to, '3', '"latest" does');
++  assert.equal(starts.length, 8, 'each order was carried out once'); for (const host of ['l1', 'l2', 'w1']) { const order = starts.filter(p => p[0] === host).map(p => plans.indexOf(p)); assert.deepEqual(order, [...order].sort((x, y) => x - y), 'the oldest first on ' + host); }
++  const h = f.view(plans[0][4], 'l1').attempts.history; assert.ok(h.length >= 2 && h.length <= 6 && h.slice(0, -1).every(x => x.outcome === 'busy')); assert.ok(f.row(plans[4][4], 'l2').finished < f.row(plans[0][4], 'l1').finished, 'the other host did not wait');
++});
++
+ // --- Every kind of order, host, answer and interruption together, against a model of the hosts ---------------
+ // The model knows what is really installed and what really runs. The rules are checked after every transition: each
+ // order, contact, claim, report, cancellation, change of a setting and restart of the server.
+-- 
+2.43.0
+

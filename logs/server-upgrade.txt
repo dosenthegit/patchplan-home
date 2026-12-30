@@ -1,0 +1,41 @@
+ok   port of the development copies made configurable
+ok   port of the development copies made configurable
+ok   current release starts with an empty volume
+ok   current: administrator signed in
+ok   three hosts were stored
+ok   an enrollment code was issued
+ok   kept: a job waits
+ok   an enrollment code was issued
+ok   ran: a job waits
+ok   an enrollment code was issued
+ok   revoked: a job waits
+ok   a daily schedule is on {'id': '92a21056-5567-47ac-9cda-27871e9badc9'}
+ok   current release stopped
+ok   schema 3
+ok   power cut 0.6 s: the old schema is intact, no half migration
+     (the migration had finished before the power cut at 1.2 s)
+ok   newer release starts and finishes the migration
+ok   schema 4, with a verified copy from before
+ok   next: administrator signed in
+ok   the hosts are kept
+ok   the waiting job starts after the upgrade
+ok   and is installed
+ok   next: administrator signed in
+ok   a token is revoked after the upgrade
+ok   the older release refuses the newer database and changes nothing
+ok   the copy of the finished migration is complete, with schema 3
+ok   the copy itself would start all three jobs and the schedule again
+ok   the commands of the guide ran
+ok   the newer database is kept aside
+ok   current: administrator signed in
+ok   return to the older release: the hosts are there
+ok   kept: the agent is known and gets no job
+ok   kept: the agent is known and gets no job
+ok   ran: the agent is known and gets no job
+ok   ran: the agent is known and gets no job
+ok   the token that was revoked after the upgrade stays revoked
+ok   no old job waits and no schedule is on
+ok   current release refuses a database from before 3.3.0 and changes nothing
+ok   next release refuses a database from before 3.3.0 and changes nothing
+CASE PASSED server-upgrade
+exit 0

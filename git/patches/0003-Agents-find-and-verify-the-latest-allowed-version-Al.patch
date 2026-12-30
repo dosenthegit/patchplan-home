@@ -1,0 +1,880 @@
+From 3c6a59d193104ccfc3826976895c88b3cc77f0d2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 09:38:23 +0100
+Subject: [PATCH 03/13] Agents find and verify the latest allowed version;
+ Alpine takes named packages again; lists of changes and outcomes
+
+---
+ agents/go/latest.go                |  17 ++++
+ agents/go/main.go                  |   9 ++-
+ agents/windows/Inventory.ps1       |   4 +-
+ agents/windows/Runner.ps1          | 121 ++++++++++++++++++++++++++---
+ agents/windows/go/job/busy_test.go |   3 +-
+ agents/windows/go/job/job.go       |  28 ++++++-
+ agents/windows/go/job/job_test.go  |   5 +-
+ operations.mjs                     |   2 +-
+ public/model.js                    |   2 +-
+ public/patchhantering.js           |  38 ++++++---
+ public/scheman.js                  |  26 +++++--
+ report-pdf.mjs                     |   3 +-
+ reports.mjs                        |   7 +-
+ scripts/browser-check.mjs          |  31 ++++++--
+ scripts/windows-busy.test.ps1      |  62 +++++++++++++--
+ 15 files changed, 306 insertions(+), 52 deletions(-)
+
+diff --git a/agents/go/latest.go b/agents/go/latest.go
+index 850d948..8bcf1e7 100644
+--- a/agents/go/latest.go
++++ b/agents/go/latest.go
+@@ -333,6 +333,23 @@ func afterwards(manager string, before, after, versions map[string]string, outco
+ 	return result, all, some
+ }
+ 
++// apkTaken: APK chooses the version itself, so it can be a newer one than a moment before. That is what "latest" is
++// for, when it comes from an approved repository as well. Otherwise the version of the plan stays the expected one.
++func apkTaken(o job, before, after, versions map[string]string) map[string]string {
++	result := map[string]string{}
++	for name, planned := range versions {
++		result[name] = planned
++		if now := after[name]; now != planned && now != before[name] && now != "" {
++			offer := map[string]update{name: {ID: name, Name: name, Candidate: now}}
++			apkPolicy(map[string]string{name: now}, offer, map[string]bool{})
++			if approvedSource("apk", o.Sources[name], sourceLines([]update{offer[name]}, name)) {
++				result[name] = now
++			}
++		}
++	}
++	return result
++}
++
+ func sortedKeys(m map[string]string) []string {
+ 	keys := make([]string, 0, len(m))
+ 	for k := range m {
+diff --git a/agents/go/main.go b/agents/go/main.go
+index 6a36526..f0c0b0f 100644
+--- a/agents/go/main.go
++++ b/agents/go/main.go
+@@ -1060,9 +1060,9 @@ func authorizedCommand(argv []string)bool{
+  case "dnf","dnf5":
+   if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh","makecache")||eq("-q","repolist","--all")||eq("-q","repo","list","--all"){return true}
+   check:="check-update";if n=="dnf5"{check="check-upgrade"}
+-  if eq("-q","--setopt=timeout=15","--setopt=retries=1",check)||eq("-q","--setopt=timeout=15","--setopt=retries=1",check,"--security"){return true}
++  if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh",check)||eq("-q","--setopt=timeout=15","--setopt=retries=1",check,"--security"){return true}
+   if prefix("-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}\n"){return len(a)>6&&packageArgs(a[6:],200,false)}
+-  if prefix("-q","repoquery","--installed","--queryformat",fromRepoFormat){return len(a)>4&&packageArgs(a[4:],50,true)}
++  if prefix("-q","repoquery","--installed","--queryformat",fromRepoFormat){return len(a)>5&&packageArgs(a[5:],50,true)}
+   filters:=0
+   for len(a)>0&&strings.HasPrefix(a[0],"--exclude="){if !safePatchPackage(strings.TrimPrefix(a[0],"--exclude=")){return false};a=a[1:];filters++}
+   return filters<=2500&&prefix("-y","--refresh","upgrade")&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
+@@ -1385,6 +1385,7 @@ func applyUpdates(offered job) result {
+ 	reboot:=rebootRequired(manager)||zypperReboot
+ 	if len(versions)>0 {
+ 		var all,some bool
++		if latest&&manager=="apk" { versions=apkTaken(offered,installed,updated,versions) }
+ 		outcomes,all,some=afterwards(manager,installed,updated,versions,outcomes)
+ 		ended:=result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes}
+ 		if some { ended.Code,ended.Message="PARTIAL_RESULT","The package manager updated only a part of the selected packages." }
+@@ -1598,7 +1599,9 @@ func zypperOffers(out string) ([]zypperOffer,bool) {
+ func dnfInventory(snap *inventory,installed map[string]string,updates map[string]update,packageLatest map[string]string,manager string,fresh bool) {
+ 	check:="check-update"; if manager=="dnf5" { check="check-upgrade" }
+ 	base:=[]string{manager,"-q","--setopt=timeout=15","--setopt=retries=1"}
+-	out,updateErr:=runCommand(append(append([]string{},base...),check),90*time.Second)
++	// The account of the scan has a cache of its own. DNF 4 keeps it in /var/tmp and trusts it for two days, whatever
++	// was refreshed for root a moment ago.
++	out,updateErr:=runCommand(append(append([]string{},base...),"--refresh",check),90*time.Second)
+ 	security:=map[string]bool{}
+ 	securityOut,securityErr:=runCommand(append(append([]string{},base...),check,"--security"),90*time.Second)
+ 	parseUpdates:=func(output string,markSecurity bool) int {
+diff --git a/agents/windows/Inventory.ps1 b/agents/windows/Inventory.ps1
+index faa922f..e69abf5 100644
+--- a/agents/windows/Inventory.ps1
++++ b/agents/windows/Inventory.ps1
+@@ -158,7 +158,9 @@ function Get-WinGetSystemInventory([hashtable]$Snapshot) {
+             $latest = if ($pkg.IsUpdateAvailable -or @($versions).Count -eq 1) { [string]($versions | Select-Object -First 1) } else { '' }
+             $current = [string]$pkg.InstalledVersion
+             @{id=[string]$pkg.Id;name=[string]$pkg.Name;installed=$current;latest=$latest;latestSource=[string]$pkg.Source
+-              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'}) }
++              comparison=$(if (-not $latest -or $current -eq 'Unknown') {'unknown'} elseif ($current -eq $latest) {'current'} else {'different'})
++              # WinGet offers no update, and the newest version of the catalog is the installed one.
++              current=[bool]($candidate -and $pkg.PSObject.Properties['IsUpdateAvailable'] -and $pkg.IsUpdateAvailable -eq $false -and $current -ceq [string]$candidate) }
+         })
+         Save-InstalledPackages $Snapshot $installed 'ok'
+         if (@($Snapshot.updates | Where-Object { -not $_.id -or -not $_.candidate }).Count) {
+diff --git a/agents/windows/Runner.ps1 b/agents/windows/Runner.ps1
+index e8d12c3..a1877aa 100644
+--- a/agents/windows/Runner.ps1
++++ b/agents/windows/Runner.ps1
+@@ -454,6 +454,45 @@ function Join-Identities($Identities) {
+ function Test-JobVersions($Versions, [string[]]$Packages) {
+     return -not $Versions.Count -or -not @($Packages | Where-Object { -not $Versions[$_] }).Count
+ }
++# What the user has approved. "latest": the named packages to the newest version that this computer offers when the job
++# starts, from the approved source. "exact": the versions of the job. "all": whatever is offered. None can turn into
++# another one: a job whose fields do not fit its intent is refused as a whole. A server before 3.4.1 names none.
++function Get-JobSources($Offer) {
++    $sources = @{}
++    $given = Get-Field $Offer 'sources'
++    if ($null -ne $given) { foreach ($entry in $given.PSObject.Properties) { $sources[$entry.Name] = [string]$entry.Value } }
++    return $sources
++}
++function Test-JobIntent($Offer) {
++    $packages = @(Get-Field $Offer 'packages' | Where-Object { $null -ne $_ }); $versions = Get-JobVersions $Offer; $sources = Get-JobSources $Offer
++    switch -CaseSensitive ([string](Get-Field $Offer 'intent')) {
++        '' { return $sources.Count -eq 0 }
++        'latest' { return $packages.Count -gt 0 -and $versions.Count -eq 0 -and $sources.Count -eq $packages.Count -and -not @($packages | Where-Object { -not $sources.ContainsKey($_) }).Count }
++        'exact' { return $packages.Count -gt 0 -and $sources.Count -eq 0 -and $versions.Count -eq $packages.Count -and (Test-JobVersions $versions $packages) }
++        'all' { return $packages.Count -eq 0 -and $versions.Count -eq 0 -and $sources.Count -eq 0 }
++    }
++    return $false
++}
++# Evidence for the server beside the text for people: what this job installed, and what became of each named package.
++# A row that identifies nothing makes the list incomplete, and then the server relies on none of it.
++function Add-Evidence($Result, $Rows, $Outcomes) {
++    $list = @($Rows)
++    $complete = $list.Count -le 500 -and -not @($list | Where-Object { -not $(if ($_.ContainsKey('identity')) { $_.identity } else { $_.to -and $_.source }) }).Count
++    $Result.changes = @{complete=$complete;rows=$(if ($complete) { ,$list } else { ,@() })}
++    if (@($Outcomes).Count) { $Result.outcomes = @($Outcomes) }
++    return $Result
++}
++function New-Outcome([string]$Id, [string]$State, [string]$From='', [string]$To='') {
++    $row = @{id=$Id;state=$State}
++    if ($From) { $row.from = $From }; if ($To) { $row.to = $To }
++    return $row
++}
++# One package that cannot be decided stops the whole job before anything starts.
++function New-RefusedResult([string]$Code, $Outcomes) {
++    $result = New-Result 'action' 'Not every selected package can be updated as approved. Nothing was started.' -Code $Code
++    $result.outcomes = @($Outcomes)
++    return $result
++}
+ function New-UnclearResult([string]$Message) { return New-Result 'action' ($Message + ' Nothing was started.') -Code 'CANDIDATE_UNCLEAR' }
+ function New-ChangedResult { return New-Result 'action' 'This computer no longer offers the versions that the job is for. Nothing was started.' -Code 'CANDIDATE_CHANGED' }
+ function Get-HttpStatus($Exception) {
+@@ -479,14 +518,16 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+         return New-Result 'failed' ("Windows Update search returned code {0}." -f $search.ResultCode)
+     }
+     $selected = [Collections.Generic.List[object]]::new()
+-    $matchesKb = @{}; $identities = @{}
++    $matchesKb = @{}; $identities = @{}; $held = @{}
++    $sources = Get-JobSources $Offer
++    $latest = $sources.Count -gt 0
+     for ($i=0; $i -lt $search.Updates.Count; $i++) {
+         $update = $search.Updates.Item($i)
+         $ids = @(foreach ($number in $update.KBArticleIDs) { 'KB' + $number })
+-        if (@($ids | Where-Object { $_ -in $Excluded }).Count) { continue }
++        if (@($ids | Where-Object { $_ -in $Excluded }).Count) { foreach ($kb in $ids) { $held[$kb] = $true }; continue }
+         if (@($Packages).Count -eq 0 -or @($ids | Where-Object { $_ -in $Packages }).Count -gt 0) {
+             $identity = Get-UpdateIdentity $update
+-            $selected.Add(@{update=$update; identity=$identity; label=("$($ids -join ', ') $($update.Title)").Trim()})
++            $selected.Add(@{update=$update; identity=$identity; ids=$ids; label=("$($ids -join ', ') $($update.Title)").Trim()})
+             foreach ($kb in $ids) {
+                 if (-not $matchesKb.ContainsKey($kb)) { $matchesKb[$kb] = $true; $identities[$kb] = [Collections.Generic.List[string]]::new() }
+                 $identities[$kb].Add($identity)
+@@ -501,7 +542,9 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+         if ($now -cne $versions[$kb]) { return New-ChangedResult }
+     }
+     $missing = @($Packages | Where-Object { -not $matchesKb.ContainsKey($_) })
+-    if ($missing.Count -gt 0) {
++    # An approved update that is not offered any more has to be installed. Then the rest of its KB can go on.
++    $outcomes = [Collections.Generic.List[object]]::new()
++    if ($missing.Count -gt 0 -or $latest) {
+         $existing = @{}; $installedIdentities = @{}
+         $installedSearch = $searcher.Search("IsInstalled=1 and Type='Software'")
+         if ([int]$installedSearch.ResultCode -eq 2) {
+@@ -510,6 +553,24 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+                 foreach ($number in $update.KBArticleIDs) { $existing['KB' + $number] = $true; if ($identity) { $installedIdentities['KB' + $number + ' ' + $identity] = $true } }
+             }
+         }
++        if ($latest) {
++            $refusal = ''
++            foreach ($kb in $Packages) {
++                $approved = @($sources[$kb] -split "`n" | Where-Object { $_ })
++                $offeredIds = @(if ($identities.ContainsKey($kb)) { $identities[$kb] | ForEach-Object { ($_ -split '\.')[0] } })
++                $installedIds = @($installedIdentities.Keys | Where-Object { $_.StartsWith($kb + ' ') } | ForEach-Object { (($_ -split ' ')[1] -split '\.')[0] })
++                $gone = @($approved | Where-Object { $_ -notin $offeredIds -and $_ -notin $installedIds })
++                $state = if ($held.ContainsKey($kb)) { 'held' }
++                    elseif ($offeredIds -contains '') { 'unknown' }
++                    elseif ($offeredIds.Count) { if (@($offeredIds | Where-Object { $_ -notin $approved }).Count -or $gone.Count) { 'source' } else { 'offered' } }
++                    elseif (-not $existing.ContainsKey($kb)) { 'missing' }
++                    elseif ($gone.Count) { 'unknown' } else { 'current' }
++                $outcomes.Add((New-Outcome $kb $state))
++                $why = switch ($state) { 'held' { 'PACKAGE_HELD' } 'unknown' { 'PACKAGE_STATUS_UNKNOWN' } 'source' { 'SOURCE_CHANGED' } 'missing' { 'PACKAGE_STATUS_UNKNOWN' } default { '' } }
++                if ($why -and -not $refusal) { $refusal = $why }
++            }
++            if ($refusal) { return New-RefusedResult $refusal $outcomes }
++        }
+         # "Already installed" is said only about the updates that the job is for, not about their KB.
+         foreach ($kb in $missing) {
+             if ($versions.ContainsKey($kb) -and @($versions[$kb] -split "`n" | Where-Object { -not $installedIdentities.ContainsKey($kb + ' ' + $_) }).Count) { return New-ChangedResult }
+@@ -519,6 +580,7 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+     $notes = [Collections.Generic.List[string]]::new()
+     if ($missing.Count -gt 0) { $notes.Add('KB missing from both offered and installed updates: ' + ($missing -join ', ')) }
+     $installed = [Collections.Generic.List[string]]::new()
++    $changes = [Collections.Generic.List[object]]::new(); $doneKb = @{}
+     $systemInfo = New-Object -ComObject Microsoft.Update.SystemInfo
+     $requiresReboot = [bool]$systemInfo.RebootRequired
+     $errors = 0
+@@ -581,7 +643,7 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+         } catch { $code = $null; $why = $_.Exception.Message }
+         if ($reboot -is [bool] -and $reboot) { $requiresReboot = $true }
+         # Only two answers of Windows Update are final: 2 installed, and 4 failed without an open restart.
+-        if ($reboot -is [bool] -and $null -ne $code -and [int]$code -eq 2) { $installed.Add($row.label) }
++        if ($reboot -is [bool] -and $null -ne $code -and [int]$code -eq 2) { $installed.Add($row.label); $changes.Add(@{id=($row.ids -join ', ');identity=$row.identity}); foreach ($kb in $row.ids) { $doneKb[$kb] = 1 + [int]$doneKb[$kb] } }
+         elseif ($reboot -is [bool] -and -not $reboot -and $null -ne $code -and [int]$code -eq 4) {
+             $errors++
+             $notes.Add($row.label + ': Installation failed, HRESULT 0x{0:X8}' -f $detail.HResult)
+@@ -592,7 +654,12 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded
+     }
+     $state = if ($errors -and -not $installed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($installed.Count) {'installed'} else {'noop'}
+     $message = if ($notes.Count) {$notes -join "`n"} elseif ($installed.Count) {'Windows Update reported a successful installation.'} else {'None of the selected Windows updates needed installation.'}
+-    return New-Result $state $message ($installed -join "`n") $requiresReboot
++    $code = if ($state -eq 'action' -and $installed.Count -and @($Packages).Count) { 'PARTIAL_RESULT' } else { '' }
++    $final = @(foreach ($kb in $Packages) {
++        if ($matchesKb.ContainsKey($kb)) { New-Outcome $kb $(if ([int]$doneKb[$kb] -eq $identities[$kb].Count) { 'updated' } else { 'unchanged' }) }
++        elseif ($missing -contains $kb) { New-Outcome $kb 'missing' } else { New-Outcome $kb 'current' }
++    })
++    return Add-Evidence (New-Result $state $message ($installed -join "`n") $requiresReboot -Code $code) $changes $final
+ }
+ 
+ function Invoke-HiddenProcess([string]$Path, [string[]]$Arguments, [int]$TimeoutMs = -1) {
+@@ -767,6 +834,7 @@ function Invoke-GoOperation([string]$Operation, $request) {
+                 if ($request.action -ne $settings.channel -or -not (Test-JobPackages $request)) {
+                     return New-Result 'action' 'Invalid job action or package list.' -Code 'GUARD_JOB_INVALID'
+                 }
++                if (-not (Test-JobIntent $request)) { return New-Result 'action' 'The fields of the job do not fit what was approved. Nothing was started.' -Code 'GUARD_JOB_INVALID' }
+                 $denial = Get-MaintenanceDenial $request
+                 if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
+                 $packages = [string[]]@($request.packages)
+@@ -823,6 +891,27 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
+     foreach ($pkg in $Packages) {
+         if (-not @($before | Where-Object { $_.Id -eq $pkg }).Count) { $notes.Add("Package $pkg was not found among installed system applications.") }
+     }
++    $sources = Get-JobSources $Offer
++    if ($sources.Count) {
++        $refusal = ''
++        $first = @(foreach ($id in $Packages) {
++            $local = @($before | Where-Object { $_.Id -eq $id }); $why = ''; $target = ''; $now = ''
++            if ($id -in $Excluded) { $why = 'PACKAGE_HELD'; $state = 'held' }
++            elseif (-not $local.Count) { $why = 'PACKAGE_NOT_INSTALLED'; $state = 'missing' }
++            elseif ($local.Count -ne 1 -or -not $local[0].Source) { $why = 'PACKAGE_STATUS_UNKNOWN'; $state = 'unknown' }
++            else {
++                $target = Get-TargetVersion $local[0]; $now = [string]$local[0].InstalledVersion
++                if ($local[0].IsUpdateAvailable) { if ($target -and [string]$local[0].Source -ceq $sources[$id]) { $state = 'offered' } else { $why = 'SOURCE_CHANGED'; $state = 'source' } }
++                elseif ($sources[$id] -and [string]$local[0].Source -cne $sources[$id]) { $why = 'SOURCE_CHANGED'; $state = 'source' }
++                elseif (Test-InstalledVersion $local[0] $target) { $state = 'current'; $target = $now }
++                else { $why = 'PACKAGE_STATUS_UNKNOWN'; $state = 'unknown' }
++            }
++            if ($why -and -not $refusal) { $refusal = $why }
++            New-Outcome $id $state $now $target
++        })
++        if ($refusal) { return New-RefusedResult $refusal $first }
++    }
++    $rows = [Collections.Generic.List[object]]::new()
+     $needsReboot = $false
+     $failures = 0
+     if ($versions.Count -and -not (Test-WinGetVersionParameter)) { return New-UnclearResult 'The installed Microsoft.WinGet.Client cannot install a chosen version.' }
+@@ -846,7 +935,7 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
+         $status = ''; $why = ''; $now = @(); $update = $null
+         $target = Get-TargetVersion $pkg
+         # The version comes from the package object of this host, never from the server.
+-        $chosen = @{}; if ($versions.ContainsKey($pkg.Id)) { $chosen.Version = $target }
++        $chosen = @{}; if ($versions.ContainsKey($pkg.Id) -or $sources.Count -and (Test-WinGetVersionParameter)) { $chosen.Version = $target }
+         try {
+             $update = Update-WinGetPackage -PSCatalogPackage $pkg @chosen -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
+             $status = [string](Get-Field $update 'Status')
+@@ -862,6 +951,7 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
+         $same = $version -and $version -ceq [string]$pkg.InstalledVersion
+         if ($status -ceq 'Ok' -and $now.Count -eq 1 -and -not $same -and (Test-InstalledVersion $now[0] $target)) {
+             $changed.Add("$($pkg.Id) $($pkg.InstalledVersion) -> $version")
++            $rows.Add(@{id=[string]$pkg.Id;to=$version;source=[string]$pkg.Source})
+         } elseif ($same -and ($status -cin $notStarted -or
+             # The installer itself ended with an error, nothing changed, no restart is open and no installer runs.
+             $status -ceq 'InstallError' -and (Get-Field $update 'InstallerErrorCode') -and (Get-Field $update 'RebootRequired') -eq $false -and -not (Get-InstallRefusal))) {
+@@ -875,7 +965,17 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
+     }
+     $state = if ($failures -and -not $changed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($changed.Count) {'installed'} else {'noop'}
+     $message = if ($notes.Count) {$notes -join "`n"} elseif ($changed.Count) {'WinGet reported version changes for system-installed applications.'} else {'No applicable system-wide upgrades were found.'}
+-    return New-Result $state $message ($changed -join "`n") $needsReboot
++    $code = if ($state -eq 'action' -and $changed.Count -and @($Packages).Count) { 'PARTIAL_RESULT' } else { '' }
++    $final = @(foreach ($id in $Packages) {
++        $was = @($before | Where-Object { $_.Id -eq $id }); $old = if ($was.Count -eq 1) { [string]$was[0].InstalledVersion } else { '' }
++        $done = @($rows | Where-Object { $_.id -eq $id })
++        if (-not $was.Count) { New-Outcome $id 'missing' }
++        elseif ($done.Count) { New-Outcome $id 'updated' $old $done[0].to }
++        elseif ($was.Count -eq 1 -and -not $was[0].IsUpdateAvailable -and (Test-InstalledVersion $was[0] (Get-TargetVersion $was[0]))) { New-Outcome $id 'current' $old $old }
++        elseif ($was.Count -eq 1 -and -not $was[0].IsUpdateAvailable) { New-Outcome $id 'unknown' $old }
++        else { New-Outcome $id 'unchanged' $old $old }
++    })
++    return Add-Evidence (New-Result $state $message ($changed -join "`n") $needsReboot -Code $code) $rows $final
+ }
+ 
+ function Assert-HomePrivatePath([string]$Path) {
+@@ -975,7 +1075,7 @@ try {
+     # With the restricted profile a local signature is bound to one job ID that is known beforehand. Such a
+     # host keeps one ID for the job and gets no automatic retry.
+     $attempts = -not ($settings.PSObject.Properties['profile'] -and $settings.profile -ceq 'restricted')
+-    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true}
++    $reply = Invoke-JobApi 'poll' @{agentVersion=$agentVersion;trivyEvidence=$windowsEvidence;inventoryAttemptProtocol=$true;packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true;jobIntentV1=$true}
+     if ($null -eq $reply.job -and -not $reply.PSObject.Properties['removal'] -and $reply.PSObject.Properties['inventoryDue'] -and $reply.inventoryDue) {
+         $attempt = if ($reply.PSObject.Properties['inventoryAttempt']) { $reply.inventoryAttempt } else { $null }
+         if ($attempt) {
+@@ -998,7 +1098,7 @@ try {
+             if ($scanFailure.Length -gt 900) { $scanFailure = $scanFailure.Substring(0,900) }
+             Write-RunnerLog 'inventory-failed' @{message=$scanFailure}
+         }
+-        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true;trivyEvidence=$windowsEvidence}
++        $inventoryPayload = @{packageExceptions=$true;wantInstalledPackages=$true;reserveJob=$true;jobAttemptsV1=$attempts;jobVersionsV1=$true;jobIntentV1=$true;trivyEvidence=$windowsEvidence}
+         if ($attempt) { $inventoryPayload.inventoryAttempt = $attempt }
+         if ($scanFailure) { $inventoryPayload.inventoryFailure = $scanFailure }
+         else { $inventoryPayload.inventory = $snapshot }
+@@ -1023,6 +1123,7 @@ try {
+         return
+     }
+     # Claim, journal, execution or restart, delivery and recovery: one engine for every action.
++    if ($reply.PSObject.Properties['jobIntentV1'] -and $reply.jobIntentV1 -eq $true -and $job.action -cne 'reboot' -and -not (Get-Field $job 'intent')) { throw 'The server sent a job without saying what was approved.' }
+     if (-not (Test-JobPackages $job)) { throw 'Invalid job action or package list.' }
+     $null = Invoke-GoJob $job
+ } catch {
+diff --git a/agents/windows/go/job/busy_test.go b/agents/windows/go/job/busy_test.go
+index 98bef8c..ea5dd7e 100644
+--- a/agents/windows/go/job/busy_test.go
++++ b/agents/windows/go/job/busy_test.go
+@@ -9,6 +9,7 @@ import (
+ 	"errors"
+ 	"os"
+ 	"path/filepath"
++	"reflect"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -100,7 +101,7 @@ func TestBusyResultIsDeliveredAgainUnchanged(t *testing.T) {
+ 		t.Fatalf("%v %+v", err, f.reports)
+ 	}
+ 	for _, r := range f.reports {
+-		if !safe(r, o) || r != f.reports[0] {
++		if !safe(r, o) || !reflect.DeepEqual(r, f.reports[0]) {
+ 			t.Fatalf("%+v", f.reports)
+ 		}
+ 	}
+diff --git a/agents/windows/go/job/job.go b/agents/windows/go/job/job.go
+index bfa656d..1c9fc74 100644
+--- a/agents/windows/go/job/job.go
++++ b/agents/windows/go/job/job.go
+@@ -39,6 +39,28 @@ type Offer struct {
+ 	// What this job is for, by package: a WinGet version, and source, or UpdateID and revision of the updates of a KB. Only compared
+ 	// with the offers of this host, by the worker.
+ 	Versions map[string]string `json:"versions,omitempty"`
++	// What the user has approved ("latest", "exact", "all"), and for "latest" what may not change: the catalog source
++	// of a program, or the UpdateIDs of a KB. Checked by the worker (Test-JobIntent). Empty from an older server.
++	Intent  string            `json:"intent,omitempty"`
++	Sources map[string]string `json:"sources,omitempty"`
++}
++
++// Change is one update that a job installed. Outcome is what became of one named package. The worker writes both.
++type Change struct {
++	ID       string `json:"id"`
++	To       string `json:"to,omitempty"`
++	Source   string `json:"source,omitempty"`
++	Identity string `json:"identity,omitempty"`
++}
++type ChangeList struct {
++	Complete bool     `json:"complete"`
++	Rows     []Change `json:"rows"`
++}
++type Outcome struct {
++	ID    string `json:"id"`
++	State string `json:"state"`
++	From  string `json:"from,omitempty"`
++	To    string `json:"to,omitempty"`
+ }
+ 
+ type Result struct {
+@@ -50,7 +72,9 @@ type Result struct {
+ 	PackageOutput string `json:"packageOutput,omitempty"`
+ 	Reboot        bool   `json:"reboot,omitempty"`
+ 	// Nothing was started and another installation is confirmed: the only result that the server may retry.
+-	RetryDisposition string `json:"retryDisposition,omitempty"`
++	RetryDisposition string      `json:"retryDisposition,omitempty"`
++	Changes          *ChangeList `json:"changes,omitempty"`
++	Outcomes         []Outcome   `json:"outcomes,omitempty"`
+ 	// Only in the report, for a job with an attempt.
+ 	Reservation     string `json:"reservation,omitempty"`
+ 	MutationStarted *bool  `json:"mutationStarted,omitempty"`
+@@ -63,7 +87,7 @@ const SafeBusy = "SAFE_PRE_MUTATION_BUSY"
+ // consistent: a result that claims that nothing was started contains nothing that was.
+ func (r Result) consistent() bool {
+ 	return r.RetryDisposition == "" || r.RetryDisposition == SafeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
+-		r.Installed == "" && r.PackageOutput == "" && !r.Reboot
++		r.Installed == "" && r.PackageOutput == "" && !r.Reboot && r.Changes == nil && r.Outcomes == nil
+ }
+ 
+ // Activity is what the host says about other installations before a job starts.
+diff --git a/agents/windows/go/job/job_test.go b/agents/windows/go/job/job_test.go
+index 6ba3577..7203a56 100644
+--- a/agents/windows/go/job/job_test.go
++++ b/agents/windows/go/job/job_test.go
+@@ -8,6 +8,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"reflect"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -113,7 +114,7 @@ func TestClaimAndResultCanBeRetriedWithoutInstallingTwice(t *testing.T) {
+ 	if err := e2.Run(context.Background(), offer2); !errors.Is(err, ErrUndelivered) || f2.installs != 1 {
+ 		t.Fatalf("report failure: %v, installs %d", err, f2.installs)
+ 	}
+-	if err := e2.Run(context.Background(), nil); err != nil || f2.installs != 1 || len(f2.reports) != 4 || f2.reports[0] != f2.reports[3] {
++	if err := e2.Run(context.Background(), nil); err != nil || f2.installs != 1 || len(f2.reports) != 4 || !reflect.DeepEqual(f2.reports[0], f2.reports[3]) {
+ 		t.Fatalf("report replay: %v, installs %d, reports %+v", err, f2.installs, f2.reports)
+ 	}
+ 	if _, err := os.Stat(filepath.Join(filepath.Dir(e2.Journal), "last-result-go.json")); err != nil {
+@@ -544,7 +545,7 @@ func TestSavedResultReplayWithoutSideEffects(t *testing.T) {
+ 	if err := e.Run(context.Background(), nil); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if len(f.reports) != 4 || f.reports[0] != r || f.reports[3] != r || f.installs+f.reboots+f.claims != 0 {
++	if len(f.reports) != 4 || !reflect.DeepEqual(f.reports[0], r) || !reflect.DeepEqual(f.reports[3], r) || f.installs+f.reboots+f.claims != 0 {
+ 		t.Fatal("unexpected replay or lost result")
+ 	}
+ }
+diff --git a/operations.mjs b/operations.mjs
+index d9578b1..3c780ed 100644
+--- a/operations.mjs
++++ b/operations.mjs
+@@ -216,7 +216,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
+     }
+     if(!mine.length)return say('missing');
+     if(channel==='windows-update')return say((approved||'').split('\n').filter(Boolean).every(u=>mine.some(row=>(row.identity||'').split('.')[0]===u))&&mine.every(row=>row.identity)?'current':'unknown');
+-    if(channel==='winget')return say(mine.length===1&&mine[0].comparison==='current'&&(!approved||mine[0].latestSource===approved)?'current':'unknown');
++    if(channel==='winget')return say(mine.length===1&&(mine[0].current||mine[0].comparison==='current')&&(!approved||mine[0].latestSource===approved)?'current':'unknown');
+     return say(mine.every(row=>row.current)?'current':'unknown');
+   }
+   const latestStates=(runner,packages,values)=>{const snap=lastScan(runner.host,runner.channel);return packages.map(id=>({id,...latest(snap,runner.channel,id,values?.[id])}));};
+diff --git a/public/model.js b/public/model.js
+index 8a162d3..1c9bbc1 100644
+--- a/public/model.js
++++ b/public/model.js
+@@ -226,7 +226,7 @@ export const intentLabel = intent => Object.hasOwn(intentTexts,intent) ? intentT
+ /** Why a result shows no output of the package manager. */
+ export function noOutput(report) {
+   return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
+-    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
++    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','INTENT_UNSUPPORTED','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
+       'The package manager was not started for this job, so there is no output.' : 'No package manager output was reported for this run.';
+ }
+ const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};
+diff --git a/public/patchhantering.js b/public/patchhantering.js
+index 31d5e66..9860c4d 100644
+--- a/public/patchhantering.js
++++ b/public/patchhantering.js
+@@ -1,7 +1,7 @@
+ import {refreshed} from './workspace.js?v=3.4.1';
+ import { timeZone } from '/workspace-timezone.js';
+ import { canRefreshInBackground, refreshMarkup } from './auto-refresh.js';
+-import { id, isDemoMode } from './model.js';
++import { id, intentTexts, isDemoMode } from './model.js';
+ 
+ const e = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+ const demo = isDemoMode();
+@@ -180,12 +180,12 @@ async function openTargets(patch, opener) {
+     if (attempt!==targetRead || !opener.isConnected) return;
+     message.textContent='';
+     request={patch,distribution:currentFilter.distribution,hosts:new Map(hosts.map(host=>[host.host,host])),requestId:demo?null:id(),opener};
+-    const canSchedule = hosts.some(host=>host.selectable);
++    const newest = hosts.some(host=>host.latestId), canSchedule = newest || hosts.some(host=>host.selectable);
+     const lines=hosts.map(host=>'<tr><td><input type="checkbox" name="patch-host" value="'+e(host.host)+'" '+
+-      'aria-label="'+e('Select '+[host.name,host.site,host.env].filter(Boolean).join(' · '))+'" '+(host.selectable?'':'disabled')+'></td>'+
++      'aria-label="'+e('Select '+[host.name,host.site,host.env].filter(Boolean).join(' · '))+'" disabled></td>'+
+       '<td><a href="/?host='+encodeURIComponent(host.host)+'#hosts">'+display(host.name)+'</a><small>'+e([host.os,host.site,host.env,host.group].filter(Boolean).join(' · '))+'</small></td>'+
+       '<td>'+display(host.installed)+'</td><td>'+display(host.version)+(host.source?'<small>'+display(host.source)+'</small>':'')+'</td>'+
+-      '<td>'+e(host.reason || (host.reboot?'May require a restart':''))+(host.selectable&&!host.exact?'<small>Older agent: the offer is not checked on the host</small>':'')+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
++      '<td><span data-patch-reason="'+e(host.host)+'"></span>'+(host.category?'<small>'+display(host.category)+'</small>':'')+(host.candidate?'<small>APT candidate: '+display(host.candidate)+'</small>':'')+'</td></tr>').join('');
+     dialog.innerHTML = '<form id="patch-job"><header class="dialog-head"><div><h2 id="patch-dialog-heading">'+display(patch.package)+'</h2><p>'+
+       e(channels[patch.channel] || patch.channel)+(canSchedule?(demo?' · host selection preview.':' · select hosts and a start time.'):' · details for each host.')+'</p></div></header><div class="dialog-body">'+
+       (canSchedule?'<div class="actions">'+button('Select all eligible','select-all')+button('Clear selection','clear-selection')+'<span id="patch-selected" class="muted" role="status"></span></div>':'')+
+@@ -193,20 +193,38 @@ async function openTargets(patch, opener) {
+       (canSchedule&&!demo?'<div class="form-grid schedule-filters"><label class="field"><span>Start</span><select name="when"><option value="now">Now</option>'+
+         '<option value="scheduled">Scheduled time</option></select></label>'+
+         '<label class="field" id="patch-wall" hidden><span>Start time ('+timeZone+')</span><input type="datetime-local" name="wall" disabled></label>'+
++        '<label class="field"><span>Install</span><select name="intent">'+[['latest',newest],['exact',hosts.some(host=>host.selectable)]].map(([key,possible])=>'<option value="'+key+'" '+(possible?'':'disabled')+'>'+e(intentTexts[key][0])+'</option>').join('')+'</select></label>'+
+         '<label class="field"><span>Maximum concurrent hosts</span><input type="number" name="parallel" min="1" max="100" value="10" required></label></div>'+
+-        '<p class="muted" id="patch-exact">This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required. For an immediate start the agent picks up the job on its next contact within 60 minutes.</p>'+
+-        (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older">An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
++        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Action required.</p>'+
++        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required.</p>'+
++        '<p class="muted">For an immediate start the agent picks up the job on its next contact within 60 minutes. Jobs of one host run one at a time, the oldest first. Other hosts do not wait for them.</p>'+
++        (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older" hidden>An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
+       (!demo && canSchedule?'<details><summary>Defer package for a host group</summary><label>Group <select id="exception-group">'+options([...new Set(hosts.map(h=>h.group).filter(Boolean))].map(g=>[g,g]))+'</select></label> <label>Days <input id="exception-days" type="number" min="1" max="365" value="7"></label> <label>Reason <input id="exception-reason" maxlength="500"></label> '+button('Save exception','defer')+'</details>':'')+
+       (demo?'<p class="muted">Demo selection is for preview only. Open the live workspace to queue updates.</p>':'')+
+       '<p class="form-error" id="patch-error" role="alert"></p></div><footer>'+button('Close','close')+
+       (canSchedule&&!demo?'<button class="button primary" type="submit" id="patch-submit">Queue patching</button>':'')+'</footer></form>';
+-    summarizeSelection();
++    chooseIntent();
+     dialog.showModal();
+   } catch(error) {
+     if (attempt===targetRead) message.textContent=error.message;
+   } finally { opener.disabled=false; }
+ }
+ 
++// Which hosts can take the chosen order, and why the others cannot. A host that can take both stays selected.
++function chooseIntent() {
++  const field=$d('[name="intent"]');
++  if (field?.selectedOptions[0]?.disabled) field.value=[...field.options].find(option=>!option.disabled)?.value;
++  const latest=field?.value==='latest'; // the sample data has no such choice
++  for (const box of dialog.querySelectorAll('[name="patch-host"]')) {
++    const host=request.hosts.get(box.value), possible=latest?host.latestId:host.selectable;
++    box.disabled=!possible;
++    if (!possible) box.checked=false;
++    box.closest('tr').querySelector('[data-patch-reason]').textContent=[possible?'':latest?host.latestReason:host.reason,
++      possible&&!latest&&!host.exact?'Older agent: the offer is not checked on the host':'', possible&&host.reboot?'May require a restart':''].filter(Boolean).join(' · ');
++  }
++  for (const [name,shown] of [['latest',latest],['exact',!latest],['older',!latest]]) { const text=$d('#patch-'+name); if (text) text.hidden=!shown; }
++  summarizeSelection();
++}
+ const selected = () => [...dialog.querySelectorAll('[name="patch-host"]:checked:not(:disabled)')];
+ function summarizeSelection() {
+   const counter=$d('#patch-selected');
+@@ -230,6 +248,7 @@ document.addEventListener('change',event=>{
+   const key=input.dataset.patchFilter;
+   if (key) { filter[key]=input.type==='checkbox'?(input.checked?'1':''):input.value;page=0;syncDistributionFilter();clearTimeout(searchTimer);loadPatches(); }
+   if (dialog.contains(input) && input.name==='patch-host') summarizeSelection();
++  if (dialog.contains(input) && input.name==='intent') chooseIntent();
+   if (dialog.contains(input) && input.name==='when') {
+     const scheduled=input.value==='scheduled';
+     $d('#patch-wall').hidden=!scheduled;
+@@ -266,10 +285,11 @@ dialog.addEventListener('submit',async event=>{
+   const form=new FormData(event.target);
+   const targetHosts=selected().map(field=>task.hosts.get(field.value)).filter(Boolean);
+   if (!targetHosts.length) return;
++  const intent=form.get('intent');
+   const body={
+-    channel:task.patch.channel,distribution:task.distribution,package:task.patch.package,requestId:task.requestId,
++    intent,channel:task.patch.channel,distribution:task.distribution,package:task.patch.package,requestId:task.requestId,
+     when:form.get('when'),wall:form.get('wall')||'',parallel:Number(form.get('parallel')),
+-    selected:targetHosts.map(host=>({host:host.host,version:host.version,candidate:host.candidateId}))
++    selected:targetHosts.map(host=>({host:host.host,version:host.version,candidate:intent==='latest'?host.latestId:host.candidateId}))
+   };
+   task.pending=true; summarizeSelection();
+   const error=$d('#patch-error');
+diff --git a/public/scheman.js b/public/scheman.js
+index f441d6a..f7c6ce5 100644
+--- a/public/scheman.js
++++ b/public/scheman.js
+@@ -1,7 +1,7 @@
+ import {refreshed} from './workspace.js?v=3.4.1';
+ import { timeZone } from '/workspace-timezone.js';
+ import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
+-import { isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput } from './model.js?v=3.4.1';
++import { intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.1';
+ const demo = isDemoMode();
+ const $ = q => document.querySelector(q);
+ const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+@@ -154,7 +154,7 @@ function render() {
+     const status = tag(...planStates[p.status]);
+     const cancellable = !p.cancelled && (p.next_due || p.waiting);
+     const controls = !info.canSchedule?'':button('Edit','edit',p.id)+(cancellable?button('Cancel','cancel',p.id):'')+button('Delete','delete',p.id);
+-    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates'))+
++    return '<tr><td><b>'+e(p.name)+'</b><small>'+e(actions[p.action])+'</small></td><td>'+(p.action==='trivy'?'OS packages':p.action==='reboot'?'Restart':e(p.packages.join(', ') || 'All updates')+(p.packages.length?'<small>'+e(intentLabel(p.intent))+'</small>':''))+
+       '</td><td>'+button(hostsLabel(p.targetCount),'targets',p.id)+'</td><td>'+e(recurrence[p.repeat])+'</td><td>'+time(p.next_due)+'</td><td>'+p.window_minutes+' min · '+p.parallel+' concurrent · '+(p.host_delay_minutes||0)+' min between hosts</td><td>'+status+
+       '</td><td><div class="actions">'+controls+'</div></td></tr>';
+   }).join('');
+@@ -197,6 +197,7 @@ async function results(run, requestedPage, background = false) {
+       (r.lateReport?'<p class="inventory-notes">'+e('Late agent result kept as evidence only: '+r.lateReport.state+' · '+time(r.lateReport.received)+'. It does not release the host.')+'</p>':'') : '';
+     const detail = (r.report ? '<details><summary>View job result</summary><pre>'+e((r.report.code?r.report.code+'\n':'')+r.report.message)+
+       (r.report.operatorNote?' '+e(r.report.operatorNote):'')+'</pre>'+
++      (r.report.outcomes?'<b>Selected packages</b><ul class="job-attempts">'+packageLines(r.report).map(line=>'<li>'+e(line)+'</li>').join('')+'</ul>':'')+
+       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
+       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
+         '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
+@@ -228,6 +229,13 @@ function open(title, intro, html, label, handler) {
+ }
+ const matches = (h, action) => !h.removing && (action==='reboot'||channel(h).includes(action==='trivy'?'linux':action));
+ const val = (form, key) => String(form.get(key)??'').trim();
++// What each choice means for a schedule, before it is saved.
++const scheduleTexts = {
++  latest:intentTexts.latest[1]+' Every selected package has to be installed and either offered or confirmed as current, otherwise the host starts nothing. Needs an agent of 3.4.1.',
++  exact:'Each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered any more, the host installs nothing. '+
++    'Alpine Linux cannot do that. An agent older than 3.4.1 installs what is offered at that moment.',
++  all:'All updates: whatever the host offers when it starts, within its local rights and exceptions. New packages can come along when an update needs them.'
++};
+ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
+   if (!info?.inventory.length) return notify('Add hosts to your inventory first.');
+   const available = info.inventory;
+@@ -257,14 +265,15 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
+     '</div><div id="host-picker"><div class="picker-search schedule-host-search"><input type="search" id="schedule-search" placeholder="Search by host, group, site or environment" aria-label="Search hosts">'+
+     button('Select visible','pick','yes','')+button('Clear visible','pick','no','')+'</div><div id="target-hosts" class="picker-items"></div></div>'+
+     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
+-    field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
+-    '<label class="field full"><span><input type="checkbox" name="all" '+(plan&&!plan.packages.length?'checked':'')+'> Install all available updates when the list is empty</span></label>'+
+-    '<p class="muted full" id="package-versions">Named packages: each run is for the versions that the host offers when the run first reaches it. They do not change during the run. If one of them is not offered, the host installs nothing. All updates: whatever the host offers when it starts. Alpine Linux takes only jobs for all updates. An agent older than 3.4.1 installs what is offered at that moment, also for named packages.</p></div>'+
++    field('Install',combo('intent',[['latest','Selected packages · '+intentTexts.latest[0].toLowerCase()],['exact','Selected packages · '+intentTexts.exact[0].toLowerCase()],['all',intentTexts.all[0]]],
++      plan&&intentTexts[plan.intent]?plan.intent:'latest'),true)+
++    '<div class="full" id="package-names">'+field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+'</div>'+
++    '<p class="muted full" id="package-versions"></p></div>'+
+     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
+     'Save schedule',async form=>{
+       const saved=await api(plan?'/edit':'/plans',{id:plan?.id,revision:plan?.revision,reschedule:form.has('reschedule'),name:val(form,'name'),action:val(form,'action'),wall:val(form,'wall'),repeat:val(form,'repeat'),window:Number(val(form,'window')),
+         pilots:form.getAll('pilots'),dynamic:val(form,'scope')==='group' && val(form,'membership')==='dynamic',parallel:Number(val(form,'parallel')),hostDelay:Number(val(form,'hostDelay')),scope:val(form,'scope'),distribution:val(form,'distribution'),group:val(form,'group'),site:val(form,'site'),env:val(form,'env'),
+-        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),all:form.has('all'),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
++        packages:['reboot','trivy'].includes(val(form,'action'))?'':val(form,'packages'),...(['reboot','trivy'].includes(val(form,'action'))?{}:val(form,'intent')==='all'?{packages:'',all:true,intent:'all'}:{intent:val(form,'intent')}),confirmReboot:form.has('confirmReboot'),targets:form.getAll('target')});
+       dialog.close();
+       await refresh();
+       // N-10: a start time inside a daylight-saving gap moves forward; say so explicitly.
+@@ -302,6 +311,9 @@ function buildPicker(initialTargets) {
+   $('#host-picker').hidden=groupMode;
+   $('#package-fields').hidden=['reboot','trivy'].includes(action);
+   updateStartFields(form);
++  const intent=form.elements.intent.value;
++  $('#package-names').hidden=intent==='all';
++  $('#package-versions').textContent=scheduleTexts[intent];
+   form.elements.packages.placeholder={linux:'openssl curl',winget:'Microsoft.PowerToys', 'windows-update':'KB5060000'}[action]||'';
+   $('#target-hosts').innerHTML=eligible.map(h=>{
+     const visible=[h.name,h.group,h.site,h.env,h.os].join(' ').toLowerCase().includes(search);
+@@ -367,7 +379,7 @@ $('#create').addEventListener('click',()=>planForm());
+ dialog.addEventListener('input',event=>{if(event.target.id==='schedule-search') buildPicker();});
+ dialog.addEventListener('change',event=>{
+   const target=event.target;
+-  if (['action','scope','distribution'].includes(target.name)) buildPicker();
++  if (['action','scope','distribution','intent'].includes(target.name)) buildPicker();
+   if (target.name==='reschedule') updateStartFields(target.form);
+   if (['target','group','site','env','membership'].includes(target.name)) updateCount();
+ });
+diff --git a/report-pdf.mjs b/report-pdf.mjs
+index 0df37c9..797f4ea 100644
+--- a/report-pdf.mjs
++++ b/report-pdf.mjs
+@@ -1,4 +1,5 @@
+ import { timeZone } from './timezone.mjs';
++import { intentLabel } from './public/model.js';
+ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+ 
+ const labels = { pending:'Updates reported', clear:'No updates reported', unknown:'Inventory needs attention' };
+@@ -150,7 +151,7 @@ export async function makeReportPdf(definition, inventory, packages, failures, d
+     }
+     table((winget?'WinGet issues':'Patch and restart issues')+' · last '+definition.days+' days',[['Host / job',142],['Result / date',120],['Requested scope / reported issue',245]],
+       failures.rows.map(r=>[r.hostname+' / '+r.name,outcomeLabel[r.state]+' / '+stamp(r.finished),
+-        (r.packages.length?r.packages.join(', '):r.action==='reboot'?'Restart':'All offered updates')+' · '+r.message.slice(0,425)]),failures.total);
++        (r.packages.length?r.packages.join(', ')+(r.intent?' ('+intentLabel(r.intent).toLowerCase()+')':''):r.action==='reboot'?'Restart':'All offered updates')+' · '+r.message.slice(0,425)]),failures.total);
+     line('Requested packages identify the job scope. The agent result may only identify the specific failing package in its error message.',{color:slate});
+   }
+   const pages=doc.getPages();
+diff --git a/reports.mjs b/reports.mjs
+index 9142477..86089e7 100644
+--- a/reports.mjs
++++ b/reports.mjs
+@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
+ import nodemailer from 'nodemailer';
+ import { InputError, nextDue, wallToInstant } from './schedule.mjs';
+ import { makeReportPdf } from './report-pdf.mjs';
++import { packageLines } from './public/model.js';
+ import { alertRecipients, mailbox } from './operations.mjs';
+ 
+ const day = 86_400_000;
+@@ -107,12 +108,12 @@ export function reports(db, readInventory, env = process.env, clock = Date.now,
+     ) SELECT *,count(*) OVER () AS total FROM rows ORDER BY hosts DESC,name COLLATE NOCASE LIMIT ?`);
+   // A run without results had no host left when it was due. It belongs to no host, so only to a report on all.
+   const issues = query(`
+-    SELECT *,count(*) OVER () AS total FROM (SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,
++    SELECT *,count(*) OVER () AS total FROM (SELECT q.hostname,q.state,q.finished,r.name,r.action,r.packages,r.intent,json_extract(q.report,'$.outcomes') AS outcomes,
+       coalesce(json_extract(q.report,'$.message'),'') AS message
+     FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+     WHERE r.action<>'trivy' AND q.finished>=? AND q.state IN ('failed','action','unknown','missed')
+       AND q.host IN (SELECT value FROM json_each(?)) AND (?=0 OR r.action='winget')
+-    UNION ALL SELECT 'No eligible hosts','skipped',r.due,r.name,r.action,r.packages,'The run was due, but none of its hosts was eligible. Nothing was started.'
++    UNION ALL SELECT 'No eligible hosts','skipped',r.due,r.name,r.action,r.packages,r.intent,NULL,'The run was due, but none of its hosts was eligible. Nothing was started.'
+     FROM schedule_run r WHERE ? AND r.action<>'trivy' AND r.due>=? AND (?=0 OR r.action='winget')
+       AND NOT EXISTS (SELECT 1 FROM schedule_result q WHERE q.run_id=r.id))
+     ORDER BY finished DESC,hostname LIMIT ?`);
+@@ -206,7 +207,7 @@ export function reports(db, readInventory, env = process.env, clock = Date.now,
+     const since=inventory.serverTime-report.days*day, everything=scopeFields.every(key=>!report.scope[key] || winget && key==='os') && !report.scope.hosts?.length;
+     const failedRows=issues.all(since,JSON.stringify(inventory.details.map(h=>h.id)),Number(winget),Number(everything),since,Number(winget),detailsLimit);
+     return makeReportPdf(report,inventory,{rows:pendingRows,total:pendingRows[0]?.total??0},
+-      {rows:failedRows.map(row=>({...row,packages:JSON.parse(row.packages)})),total:failedRows[0]?.total??0},
++      {rows:failedRows.map(({outcomes,...row})=>({...row,packages:JSON.parse(row.packages),message:[row.message,packageLines({outcomes:JSON.parse(outcomes ?? '[]')}).join('; ')].filter(Boolean).join(' ')})),total:failedRows[0]?.total??0},
+       {rows:versionRows,total:versionRows[0]?.total??0});
+   }
+ 
+diff --git a/scripts/browser-check.mjs b/scripts/browser-check.mjs
+index a0bd257..109a488 100644
+--- a/scripts/browser-check.mjs
++++ b/scripts/browser-check.mjs
+@@ -125,7 +125,7 @@ async function main() {
+   assert.equal(await b.run(`document.querySelector('${field}')?.value`), 'Kept while the page refreshes', 'the form keeps what was typed');
+   // The same form orders a job for the host. It is due tomorrow, and there is no agent: nothing runs.
+   await b.run(`(() => { const f = document.querySelector('#schedule-dialog form'), t = new Date(Date.now() + 86400000);
+-    f.elements.wall.value = new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); f.elements.all.checked = true;
++    f.elements.wall.value = new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 16); f.elements.intent.value = 'all'; f.elements.intent.dispatchEvent(new Event('change', {bubbles: true}));
+     f.querySelector('[name="target"]').click(); f.requestSubmit(f.querySelector('[type="submit"]')); })()`);
+   await until('the schedule is saved and shown', () => b.run('!document.querySelector("#schedule-dialog").open && document.querySelector("#schedule-content").innerText.includes("Kept while the page refreshes")'));
+   assert.deepEqual(b.problems, []);
+@@ -143,29 +143,48 @@ async function main() {
+   const code = await b.run(`(async () => { const w = await (await fetch('/api/workspace')).json();
+     return (await (await fetch('/api/schedule/runner', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: w.data.hosts[0].id, channel: 'linux'})})).json()).token; })()`);
+   const {token} = await agent('enroll', {channel: 'linux'}, code);
+-  const report = async source => { const answer = await agent('poll', {agentVersion: '3.4.1', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true,
+-    inventory: {system: {os: 'Ubuntu 24.04 LTS'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [{id: 'openssl', name: 'openssl (amd64)', current: '3.0.1', candidate: '3.0.2', source}], total: 1}}, token); assert.equal(answer.inventoryAccepted, true, JSON.stringify(answer)); };
++  const report = async (source, candidate = '3.0.2') => { const answer = await agent('poll', {agentVersion: '3.4.1', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true, jobIntentV1: true,
++    inventory: {system: {os: 'Ubuntu 24.04 LTS'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [{id: 'openssl', name: 'openssl (amd64)', current: '3.0.1', candidate, source}], total: 1,
++      installedPackages: {state: 'ok', total: 1, rows: [{name: 'openssl', installed: '3.0.1'}]}}}, token); assert.equal(answer.inventoryAccepted, true, JSON.stringify(answer)); };
+   const dialog = async () => {
+     await b.open('/patches');
+     await until('the patch is listed', () => b.run('!!document.querySelector(\'[data-patch-action="targets"]\')'));
+     await b.run('document.querySelector(\'[data-patch-action="targets"]\').click()');
+     await until('its hosts are shown', () => b.run('!!document.querySelector(\'[name="patch-host"]:not(:disabled)\')'));
+-    return b.run('document.querySelector("#patch-exact")?.innerText + " " + document.querySelectorAll("#patch-older").length');
++    return b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")');
+   };
++  const choose = intent => b.run(`(() => { const s = document.querySelector('#patch-job [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+   const submit = () => b.run(`(() => { document.querySelector('[name="patch-host"]').click(); const f = document.querySelector('#patch-job'); f.requestSubmit(f.querySelector('[type="submit"]')); })()`);
+   await report('noble-updates');
+-  assert.match(await dialog(), /^This orders exactly the offers shown here.* 0$/);
++  assert.match(await dialog(), /^Updates the selected packages to the latest version that the host allows when the job runs\. The version shown now can change\./, 'the latest allowed version is the default');
++  await choose('exact');
++  assert.match(await b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")'), /^This orders exactly the offers shown here.*Action required\.$/);
+   await report('noble-security');
+   b.problems.length = 0;
+   await submit();
+   await until('the old offer is refused', () => b.run('/has changed since this page was loaded, on browser\\. Nothing was ordered\\. Reload/.test(document.querySelector("#patch-error")?.textContent)'));
+   assert.ok(b.problems.length === 1 && /409/.test(b.problems[0]), JSON.stringify(b.problems)); // the refusal itself, which the browser reports
+   b.problems.length = 0;
++  // The same for the latest version: a newer one leaves the open page valid, another source does not.
+   await dialog();
++  await report('noble-updates', '3.0.3');
++  await submit();
++  await until('another source is refused', () => b.run('/has changed since this page was loaded/.test(document.querySelector("#patch-error")?.textContent)'));
++  b.problems.length = 0;
++  await dialog();
++  await report('noble-updates', '3.0.4');
+   await submit();
+   await until('the reviewed offer is ordered', () => b.run('/Patch job queued for 1 hosts/.test(document.querySelector("#patch-list-status")?.textContent)'));
+   assert.deepEqual(b.problems, []);
+-  console.log('ok   an order from Patches is for the offer on the page; a changed one is refused until the page is reloaded');
++  await b.open('/schedules');
++  await until('the schedule names what was approved', () => b.run('/openssl\\s*Latest allowed version/.test(document.querySelector("#schedule-content")?.innerText)'));
++  await b.run('document.querySelector("#create").click()');
++  await until('the choice for a schedule', () => b.run('!!document.querySelector("#schedule-dialog [name=intent]")'));
++  const text = async intent => { await b.run(`(() => { const s = document.querySelector('#schedule-dialog [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
++    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#package-names").hidden])'); };
++  assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
++  await b.run('document.querySelector("#schedule-dialog").close()');
++  console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
+ 
+   await b.run('localStorage.setItem("patchplan-mode", "demo")');
+   await visit(b, 'sample data');
+diff --git a/scripts/windows-busy.test.ps1 b/scripts/windows-busy.test.ps1
+index 85c1260..3de3bb1 100644
+--- a/scripts/windows-busy.test.ps1
++++ b/scripts/windows-busy.test.ps1
+@@ -10,7 +10,7 @@ $tokens = $null; $errors = $null
+ $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
+ if ($errors.Count) { throw ($errors | Out-String) }
+ foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor',
+-    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
++    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-JobSources','Test-JobIntent','Add-Evidence','New-Outcome','New-RefusedResult','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
+     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
+     if (-not $fn) { throw "Missing runner function: $name" }
+     $text = $fn.Extent.Text
+@@ -75,7 +75,7 @@ $script:versions = @{}; $script:catalog = 'winget'; $script:newest = '2'; $scrip
+ function Get-WinGetPackage {
+     param([string]$Id,[string]$MatchOption,[switch]$AcceptSourceAgreements)
+     foreach ($k in ($script:versions.Keys | Sort-Object)) { if (-not $Id -or $k -eq $Id) {
+-        $p = [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=($script:versions[$k] -notin '2','2.0');Source=$script:catalog;AvailableVersions=@($script:newest,'1')}
++        $p = [pscustomobject]@{Id=$k;InstalledVersion=$script:versions[$k];IsUpdateAvailable=($script:versions[$k] -notin $script:newest,'2.0');Source=$script:catalog;AvailableVersions=@($script:newest,'1')}
+         Add-Method $p 'CompareToVersion' { param($v) if ([version](($this.InstalledVersion + '.0.0') -replace '^(\d+\.\d+\.\d+).*','$1') -eq [version](($v + '.0.0') -replace '^(\d+\.\d+\.\d+).*','$1')) { 'Equal' } else { 'Lesser' } }
+         $p; if ($script:twice) { $p } } }
+ }
+@@ -94,7 +94,7 @@ function Update-WinGetPackage {
+     if ($how -eq 'error, two entries') { $script:twice = $true; $how = 'InstallError' }
+     if ($how -eq 'restart') { return [pscustomobject]@{Status='InstallError';RebootRequired=$true;InstallerErrorCode=3010} }
+     if ($how) { return [pscustomobject]@{Status=$how;RebootRequired=$false;InstallerErrorCode=1603} }
+-    $script:versions[$PSCatalogPackage.Id] = '2'
++    $script:versions[$PSCatalogPackage.Id] = $script:newest
+     return [pscustomobject]@{Status='Ok';RebootRequired=$false}
+ }
+ 
+@@ -102,12 +102,12 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('patchplan-busy-' + [guid]::NewGui
+ $wu = Join-Path $root 'PatchplanHomeAgent - Windows Update'; $winget = Join-Path $root 'PatchplanHomeAgent - WinGet System'
+ $null = New-Item -ItemType Directory -Path $wu,$winget
+ $uri = [uri]'https://example.test'
+-function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null) {
++function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null,$Sources=$null,[string]$Intent='',$Excluded=$null) {
+     $script:calls.Clear()
+     $script:directory = if ($Channel -eq 'winget') { $winget } else { $wu }
+     $script:settings = [pscustomobject]@{channel=$Channel;profile='managed';allowPatch=$true;allowPatchAll=$true;allowReboot=$true;acceptWinget=$true;acceptEulas=$true;token='t'}
+     if (-not $script:keepSettings) { $script:current = $script:settings }
+-    $offer = @{versions=$Versions;id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$null;attempt=2
++    $offer = @{versions=$Versions;id='12345678-1234-1234-1234-123456789012';reservation=('a'*32);action=$Channel;packages=$Packages;excluded=$Excluded;attempt=2;sources=$Sources;intent=$Intent
+         deadline=[DateTimeOffset]::UtcNow.AddSeconds(60).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress
+     $offer = ConvertFrom-Json -InputObject $offer
+     return (Invoke-GoOperation 'execute' $offer)
+@@ -119,6 +119,11 @@ function Assert-Result([string]$What,$Result,[string]$State,[string]$Code,[bool]
+     }
+     if ($isSafe -and ($Result.installed -or $Result.packageOutput -or $Result.reboot)) { throw "$What`: a safe result contains a change" }
+ }
++function Assert-Evidence([string]$What,$Result,[string]$Rows,[string]$Outcomes) {
++    $r = @($Result.changes.rows | ForEach-Object { $_['id'] + ' ' + $(if ($_['identity']) { ($_['identity'] -split '\.')[1] } else { $_['to'] + ' ' + $_['source'] }) }) -join ', '
++    $o = @($Result['outcomes'] | Where-Object { $_ } | ForEach-Object { ($_['id'],$_['state'],$_['from'],$_['to'] | Where-Object { $_ }) -join ' ' }) -join ', '
++    if (-not $Result.changes.complete -or $r -cne $Rows -or $o -cne $Outcomes) { throw ("{0}: '{1}' '{2}' {3}" -f $What,$r,$o,($Result | ConvertTo-Json -Compress -Depth 6)) }
++}
+ function Open-Lock([string]$Folder) { return [IO.File]::Open((Join-Path $Folder 'executor.lock'),'OpenOrCreate','ReadWrite','None') }
+ if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
+     # Development on another system: the same lock conflict has another number there.
+@@ -236,6 +241,53 @@ try {
+     ${function:Update-WinGetPackage} = $module
+     $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002')); $script:present = @()
+ 
++    # N01, N03, N12, N13: the latest version that this computer offers, from the approved source only.
++    $a = $script:offers[0].Identity.UpdateID.ToLowerInvariant(); $b = $script:offers[1].Identity.UpdateID.ToLowerInvariant(); $kb = @{KB5000001=$a}
++    $script:fail = @{}; $script:busy = @($false)
++    $script:offers[0].Identity.RevisionNumber = 7
++    $r = Invoke-Worker 'windows-update' @('KB5000001') $null $kb 'latest'
++    Assert-Result 'latest: another revision' $r 'installed' '' $false 'guard,isbusy,install KB5000001'; Assert-Evidence 'latest: another revision' $r 'KB5000001 7' 'KB5000001 updated'
++    foreach ($approved in $b,'') { $r = Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001=$approved} 'latest'; Assert-Result 'latest: another UpdateID' $r 'action' 'SOURCE_CHANGED' $false 'guard'; if ($r.outcomes[0].state -cne 'source') { throw 'outcome' } }
++    Assert-Result 'latest: one of two approved updates is gone' (Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001="$a`n$b"} 'latest') 'action' 'SOURCE_CHANGED' $false 'guard'
++    $script:present = @(New-Update 'KB5000001'); $script:present[0].Identity.UpdateID = $b
++    Assert-Result 'latest: one of two approved updates is installed' (Invoke-Worker 'windows-update' @('KB5000001') $null @{KB5000001="$a`n$b"} 'latest') 'installed' '' $false 'guard,isbusy,install KB5000001'
++    $script:present = @(New-Update 'KB5000003'); $c = $script:present[0].Identity.UpdateID.ToLowerInvariant()
++    $r = Invoke-Worker 'windows-update' @('KB5000001','KB5000003') $null @{KB5000001=$a;KB5000003=$c} 'latest'
++    Assert-Result 'latest: one is current' $r 'installed' '' $false 'guard,isbusy,install KB5000001'; Assert-Evidence 'latest: one is current' $r 'KB5000001 7' 'KB5000001 updated, KB5000003 current'
++    $r = Invoke-Worker 'windows-update' @('KB5000003') $null @{KB5000003=$c} 'latest'; Assert-Result 'latest: current' $r 'noop' '' $false 'guard'; Assert-Evidence 'latest: current' $r '' 'KB5000003 current'
++    Assert-Result 'latest: one is unknown' (Invoke-Worker 'windows-update' @('KB5000001','KB5000009') $null @{KB5000001=$a;KB5000009=''} 'latest') 'action' 'PACKAGE_STATUS_UNKNOWN' $false 'guard'
++    Assert-Result 'latest: excepted' (Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $null @{KB5000001=$a;KB5000002=$b} 'latest' @('KB5000002')) 'action' 'PACKAGE_HELD' $false 'guard'
++    $script:fail = @{KB5000002=4}
++    $r = Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $null @{KB5000001=$a;KB5000002=$b} 'latest'
++    Assert-Result 'latest: a part' $r 'action' 'PARTIAL_RESULT' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'latest: a part' $r 'KB5000001 7' 'KB5000001 updated, KB5000002 unchanged'
++    $script:fail = @{}; $script:present = @()
++    $r = Invoke-Worker 'windows-update' @() $null $null 'all'; Assert-Result 'all' $r 'installed' '' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'all' $r 'KB5000001 7, KB5000002 1' ''
++    $script:offers[1].Identity.UpdateID = 'x'; $r = Invoke-Worker 'windows-update' @() $null $null 'all'; if ($r.changes.complete -or @($r.changes.rows).Count) { throw 'An update without an identity leaves no complete list.' }
++    $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))
++
++    $script:versions = @{'App.One'='1'}; $script:newest = '3'
++    $r = Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest'
++    Assert-Result 'WinGet latest' $r 'installed' '' $false 'guard,winget App.One 3'; Assert-Evidence 'WinGet latest' $r 'App.One 3 winget' 'App.One updated 1 3'
++    $script:newest = '2'; $script:versions = @{'App.One'='1';'App.Two'='2'}
++    $r = Invoke-Worker 'winget' @('App.One','App.Two') $null @{'App.One'='winget';'App.Two'=''} 'latest'
++    Assert-Result 'WinGet latest: one is current' $r 'installed' '' $false 'guard,winget App.One 2'; Assert-Evidence 'WinGet latest: one is current' $r 'App.One 2 winget' 'App.One updated 1 2, App.Two current 2 2'
++    $r = Invoke-Worker 'winget' @('App.Two') $null @{'App.Two'='winget'} 'latest'; Assert-Result 'WinGet latest: current' $r 'noop' '' $false 'guard'; Assert-Evidence 'WinGet latest: current' $r '' 'App.Two current 2 2'
++    $script:versions = @{'App.One'='1'}
++    foreach ($case in @('private','SOURCE_CHANGED'),@('','SOURCE_CHANGED')) { Assert-Result 'WinGet latest: another source' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'=$case[0]} 'latest') 'action' $case[1] $false 'guard' }
++    Assert-Result 'WinGet latest: one is not installed' (Invoke-Worker 'winget' @('App.One','App.Nine') $null @{'App.One'='winget';'App.Nine'=''} 'latest') 'action' 'PACKAGE_NOT_INSTALLED' $false 'guard'
++    $script:twice = $true; Assert-Result 'WinGet latest: two entries' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'action' 'PACKAGE_STATUS_UNKNOWN' $false 'guard'; $script:twice = $false
++    foreach ($how in 'unchanged','other version') { $script:versions = @{'App.One'='1'}; $script:fail = @{'App.One'=$how}; Assert-Result "WinGet latest: Ok, but $how" (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'unknown' 'OUTCOME_UNKNOWN' $false 'guard,winget App.One 2' }
++    $script:versions = @{'App.One'='1'}; $script:fail = @{}
++    # A module without the parameter can still do it: the version is compared afterwards.
++    function Update-WinGetPackage { param($PSCatalogPackage,$Mode,$Scope,[switch]$AcceptPackageAgreements,[switch]$Confirm) $script:calls.Add('old module'); $script:versions[$PSCatalogPackage.Id] = '2'; return [pscustomobject]@{Status='Ok';RebootRequired=$false} }
++    Assert-Result 'WinGet latest without a version parameter' (Invoke-Worker 'winget' @('App.One') $null @{'App.One'='winget'} 'latest') 'installed' '' $false 'guard,old module'
++    ${function:Update-WinGetPackage} = $module
++    # N05, N06: fields that do not fit what was approved start nothing. A missing one never means "everything".
++    foreach ($bad in @(@(),$null,$null,'latest'),@(@(),$null,$null,'exact'),@(@('App.One'),$null,$null,'all'),@(@('App.One'),$null,$null,'latest'),@(@('App.One'),$null,$null,'exact'),@(@('App.One'),$null,$null,'ALL'),@(@('App.One'),$app,@{'App.One'='winget'},'latest'),@(@('App.One','App.Two'),$null,@{'App.One'='winget'},'latest'),@(@('App.One'),$null,@{'App.One'='winget'},''),@(@(),$null,@{'App.One'='winget'},'all')) {
++        Assert-Result ('fields: ' + ($bad | ConvertTo-Json -Compress -Depth 3)) (Invoke-Worker 'winget' $bad[0] $bad[1] $bad[2] $bad[3]) 'action' 'GUARD_JOB_INVALID' $false ''
++    }
++    $script:versions = @{'App.One'='1';'App.Two'='1'}
++
+     # W-02: a Windows Installer transaction, with the real mutex.
+     $script:fail = @{}; $script:versions = @{'App.One'='1';'App.Two'='1'}
+     if (Test-InstallerTransaction) { throw 'This test needs a computer without a running Windows Installer transaction.' }
+-- 
+2.43.0
+

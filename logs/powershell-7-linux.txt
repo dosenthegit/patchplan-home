@@ -1,0 +1,18 @@
+home-guard.test.ps1 PASS
+home-tls.test.ps1 PASS
+home-windows-lifecycle.test.ps1 exit 1:      | Cannot bind argument to parameter 'Path' because it is null.
+windows-busy.test.ps1 PASS
+windows-command-policy.test.ps1 PASS
+windows-defined-commands.test.ps1 PASS
+windows-full-removal.test.ps1 exit 1:      | Conflicting archive preflight failed.
+windows-go-bridge.test.ps1 exit 1: windows-go-bridge.test.ps1: Cannot process command because of one or more missing mandatory parameters: Executable.
+windows-journal.test.ps1 exit 1:      | Exception calling "Start" with "1" argument(s): "An error occurred trying to start process '/tmp/ps/bin/pwsh.exe' with working directory '/tmp/
+windows-local-profile.test.ps1 PASS
+windows-maintenance-entry.test.ps1 PASS
+windows-release-components.test.ps1 PASS
+windows-restart-worker.test.ps1 PASS
+windows-stdin-encoding.test.ps1 exit 1:      | Exception calling "Start" with "1" argument(s): "An error occurred trying to start process '/tmp/ps/bin/pwsh.exe' with working directory '/tmp/
+windows-task-native.test.ps1 exit 1:      | The term 'Get-ScheduledTask' is not recognized as a name of a cmdlet, function, script file, or executable program. Check the spelling of the n
+windows-task-policy.test.ps1 PASS
+windows-uninstall-receipt.test.ps1 PASS
+windows-upgrade-recovery.test.ps1 PASS

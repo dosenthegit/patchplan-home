@@ -1,0 +1,41 @@
+TAP version 13
+# Subtest: RNEW1 observed: complete Windows bulk pilot with multi-KB update remains pending
+ok 1 - RNEW1 observed: complete Windows bulk pilot with multi-KB update remains pending
+  ---
+  duration_ms: 61.52314
+  type: 'test'
+  ...
+# Subtest: RNEW2 observed: gate releases while a prior verified pilot has another change running
+ok 2 - RNEW2 observed: gate releases while a prior verified pilot has another change running
+  ---
+  duration_ms: 56.194036
+  type: 'test'
+  ...
+# Subtest: RNEW3 observed: Linux named offer can change source with same version after binding
+ok 3 - RNEW3 observed: Linux named offer can change source with same version after binding
+  ---
+  duration_ms: 40.427813
+  type: 'test'
+  ...
+# Subtest: RNEW4 observed: a running job returning safe busy can exceed the waiting limit
+ok 4 - RNEW4 observed: a running job returning safe busy can exceed the waiting limit
+  ---
+  duration_ms: 57.521361
+  type: 'test'
+  ...
+# Subtest: RNEW5 observed: bulk pilot releases without checking changes reported beyond pre-claim intent
+ok 5 - RNEW5 observed: bulk pilot releases without checking changes reported beyond pre-claim intent
+  ---
+  duration_ms: 35.445667
+  type: 'test'
+  ...
+1..5
+# tests 5
+# suites 0
+# pass 5
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 379.794747
+exit 0

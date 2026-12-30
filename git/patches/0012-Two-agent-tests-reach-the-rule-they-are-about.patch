@@ -1,0 +1,38 @@
+From 0db12aa796131925cb25b3d17e95d85bf13c1d19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 10:52:01 +0100
+Subject: [PATCH 12/13] Two agent tests reach the rule they are about
+
+---
+ agents/go/latest_test.go           | 2 +-
+ agents/windows/go/job/busy_test.go | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/agents/go/latest_test.go b/agents/go/latest_test.go
+index 7bdb17e..d7e30a9 100644
+--- a/agents/go/latest_test.go
++++ b/agents/go/latest_test.go
+@@ -124,7 +124,7 @@ func TestChooseLatest(t *testing.T) {
+ 
+ // N08: what "apk upgrade --simulate -- curl" of 2.14 and 3.0 says, and what of it is allowed.
+ func TestPlanOfAPK(t *testing.T) {
+-	installed, versions := map[string]string{"curl": "1-r0", "libcurl": "1-r0", "vim": "1-r0"}, map[string]string{"curl": "2-r0"}
++	installed, versions := map[string]string{"curl": "1-r0", "held": "1-r0", "libcurl": "1-r0", "vim": "1-r0"}, map[string]string{"curl": "2-r0"}
+ 	for plan, code := range map[string]string{
+ 		"(1/2) Upgrading libcurl (1-r0 -> 2-r0)\n(2/2) Upgrading curl (1-r0 -> 2-r0)\nOK: 8 MiB in 20 packages\n": "",
+ 		"(1/2) Installing newlib (1-r0)\n(2/2) Upgrading curl (1-r0 -> 2-r0)\nOK: 8 MiB in 21 packages":           "",
+diff --git a/agents/windows/go/job/busy_test.go b/agents/windows/go/job/busy_test.go
+index ea5dd7e..9495ffd 100644
+--- a/agents/windows/go/job/busy_test.go
++++ b/agents/windows/go/job/busy_test.go
+@@ -72,6 +72,7 @@ func TestWorkerResultIsSafeOnlyWithoutAnyChange(t *testing.T) {
+ 	for name, change := range map[string]func(*Result){
+ 		"W-05 W-06 partial": func(r *Result) { r.Installed = "KB5000001" }, "restart": func(r *Result) { r.Reboot = true }, "output": func(r *Result) { r.PackageOutput = "x" },
+ 		"state": func(r *Result) { r.State = "failed" }, "code": func(r *Result) { r.Code = "" }, "value": func(r *Result) { r.RetryDisposition = "RETRY" },
++		"changes": func(r *Result) { r.Changes = &ChangeList{} }, "outcomes": func(r *Result) { r.Outcomes = []Outcome{{}} },
+ 	} {
+ 		e, f, o := attempt(t, "windows-update")
+ 		r := busy
+-- 
+2.43.0
+

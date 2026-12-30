@@ -1,0 +1,16 @@
+ok   b396d1c: one offered, two claimed
+ok   b396d1c: one waits for its second attempt
+PPH_DATABASE: copy before migration written to /tmp/e2e/from396/backups/before-schema-3-1796119201000.sqlite
+ok   schema 3 after the upgrade
+ok   four orders stay exact, the one for everything stays that
+ok   state, reservation, attempts, first busy time and next attempt are what they were
+ok   the running job reports its result, once
+ok   an old offer without its source is not claimed any more
+ok   offered: nothing is sent out
+ok   offered: the order does not say where the version came from, so a person has to look again
+ok   busy: nothing is sent out
+ok   busy: the order does not say where the version came from, so a person has to look again
+ok   the daily schedule goes on as an exact one, now with the source
+ok   and so does the next day
+PASS: 13 checks
+exit 0

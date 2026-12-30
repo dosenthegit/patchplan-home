@@ -1,0 +1,75 @@
+# The one quick check of every change: pull request and main, whatever has changed, also the ledger and
+# documentation. The required check of main is its job, rapid-readiness.
+# It runs tests of release/ci-contract.json with their own rules (scripts/ci-evidence.py: a skipped, empty or
+# too short result is a failure). It is no evidence for a release: that is a complete run of ci.yml.
+name: rapid
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rapid-readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Exactly the commit of this run
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "CI_EVIDENCE=$RUNNER_TEMP/rapid" >> "$GITHUB_ENV"
+      - name: The ledger of published packages is valid and only longer than before
+        run: python3 -I scripts/check-ledger.py "$(git rev-parse HEAD^1)"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version: '1.27.5', cache: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: {node-version: '26.15.1'}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: '3.12'}
+      - name: Workflows, shell scripts, files, shared sources and PowerShell structure
+        run: |
+          set -euo pipefail
+          GOBIN="$RUNNER_TEMP/actionlint-bin" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          python3 -I scripts/ci-evidence.py run actionlint -- "$RUNNER_TEMP/actionlint-bin/actionlint" -color -shellcheck= -pyflakes= .github/workflows/*.yml
+          python3 -I scripts/ci-evidence.py run shell-syntax -- bash -c 'set -e; for f in scripts/*.sh; do bash -n "$f"; echo "PASS $f"; done'
+          python3 -I scripts/ci-evidence.py run python.check-shared-sources -- python3 -I scripts/check-shared-sources.py
+          python3 -I scripts/ci-evidence.py run python.check-git-files -- python3 -I scripts/check-git-files.py
+          python3 -I scripts/ci-evidence.py run python.check-ps-structure -- python3 -I scripts/check-ps-structure.py agents/windows/*.ps1 packaging/*.ps1 scripts/*.ps1
+      - name: Go modules (vet + test, Windows cross-vet)
+        run: |
+          set -euo pipefail
+          for m in agents/go:agent-linux agents/windows/go:helper-windows guard:guard tools/release-sign:release-sign; do
+            go -C "${m%:*}" vet ./...
+            as=()
+            # Two tests of the agent need its real account, root; a skipped test fails the run.
+            if [[ $m == agents/go:* ]]; then as=(sudo env "PATH=$PATH" "GOCACHE=$RUNNER_TEMP/go-root"); fi
+            python3 -I scripts/ci-evidence.py run "go.${m#*:}" -- "${as[@]}" go -C "${m%:*}" test -count=1 -v ./...
+          done
+          GOOS=windows go -C agents/windows/go vet ./...
+          GOOS=windows go -C guard vet ./...
+      - name: Node suite, database tests as root, and known vulnerabilities of the server dependencies
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          export PATCHPLAN_TIMEZONE=Europe/Stockholm
+          python3 -I scripts/ci-evidence.py run node.suite -- node --test --test-reporter=tap scripts/*.test.mjs
+          python3 -I scripts/ci-evidence.py run node.database-root -- sudo env PATCHPLAN_TIMEZONE=Europe/Stockholm "$(command -v node)" --test --test-reporter=tap scripts/database.test.mjs
+          python3 -I scripts/ci-evidence.py run npm-audit -- npm audit --omit=dev
+      - name: Python suites (four at a time; any failure fails the step)
+        run: |
+          set -euo pipefail
+          for t in release-gate ci-evidence upgrade-recovery risk-release integration-scan security-hardening release-verify production-pipeline ci-workflow acceptance-catalogue lab-observations home-build home-online home-enrollment uninstall-receipt local-guard-policy windows-task-policy agent-menu image-packages; do
+            echo "$t"
+          done | xargs -P 4 -I{} bash -c 'out="$CI_EVIDENCE/$1.out"; if python3 -I scripts/ci-evidence.py run "python.$1" -- python3 -I "scripts/$1.test.py" > "$out" 2>&1; then echo "PASS $1"; else cat "$out"; echo "FAIL $1"; exit 1; fi' _ {}
+      - name: The host tool for the second factor (as root, with the Python of the system)
+        run: sudo /usr/bin/python3 -I scripts/home-totp.test.py
+      - name: Summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in "$RUNNER_TEMP"/rapid/*.record.json; do jq -r '"\(.result)  \(.seconds) s  \(.id)"' "$f"; done | tee -a "$GITHUB_STEP_SUMMARY"

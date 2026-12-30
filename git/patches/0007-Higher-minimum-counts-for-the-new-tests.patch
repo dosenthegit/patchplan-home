@@ -1,0 +1,174 @@
+From 7c23dcddbdb088abd465d6d15467c5c2542191cb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 10:12:31 +0100
+Subject: [PATCH 07/13] Higher minimum counts for the new tests
+
+---
+ operations.mjs               | 19 +++++++++++++++----
+ public/scheman.js            |  4 ++--
+ release/ci-contract.json     |  8 ++++----
+ scripts/browser-check.mjs    |  2 +-
+ scripts/job-queue.test.mjs   |  8 ++++++++
+ scripts/release-gate.test.py |  4 ++--
+ 6 files changed, 32 insertions(+), 13 deletions(-)
+
+diff --git a/operations.mjs b/operations.mjs
+index 3c780ed..95c9f66 100644
+--- a/operations.mjs
++++ b/operations.mjs
+@@ -258,7 +258,8 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
+   }
+   const expected=(host,run)=>JSON.parse(q('SELECT payload FROM ops_expected WHERE host=? AND run=?').get(host,run)?.payload||'null');
+   // Bound while the agent of the host could install exact versions. (The column kept its name of the first draft.)
+-  const exact=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
++  const ofExact=(host,run)=>q('SELECT ordered FROM ops_expected WHERE host=? AND run=?').get(host,run)?.ordered===1;
++  const unsourced=(runner,run,packages)=>{const values=expected(runner.host,run);return runner.channel==='linux'&&packages.some(id=>values[id]&&!values[id].includes('\n'));};
+   /** The versions that a job of named packages is for, by run and host. They are written once and never change:
+    *  by the order that chose them, otherwise when the run is offered to the host for the first time. */
+   function remember(host,run,values,exact){
+@@ -272,7 +273,14 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
+    *  packages that stood in the way: "missing" are not offered, "unclear" have no single version. */
+   function bind(runner,job,exact){
+     const open={missing:[],unclear:[]};
+-    if(!job.packages.length||expected(runner.host,job.id))return open;
++    if(!job.packages.length)return open;
++    // A version without its source is from before this release. Written for an older agent it says only what was
++    // offered then: an agent that installs exact versions gets this run bound anew, before its first attempt.
++    const kept=expected(runner.host,job.id);
++    if(kept){
++      if(!exact||ofExact(runner.host,job.id)||job.packages.some(id=>!kept[id])||!unsourced(runner,job.id,job.packages))return open;
++      q('DELETE FROM ops_expected WHERE host=? AND run=?').run(runner.host,job.id);
++    }
+     const snap=lastScan(runner.host,runner.channel), values=Object.create(null);
+     for(const id of job.packages){
+       const value=bound(snap,runner.channel,id);
+@@ -364,8 +372,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
+       return states.every(s=>s==='offered'||s==='current')?'same':states.includes('source')?'changed':'unclear';
+     }
+     if(!versions||packages.some(id=>!versions[id]))return 'unclear';
++    // An exact order from a test build without the source: nobody can say any more what was approved.
++    const old=unsourced(runner,run,packages);
++    if(old&&ofExact(runner.host,run))return 'unclear';
+     const states=packages.map(id=>{
+-      const now=bound(snap,runner.channel,id);
++      const now=(old?offered:bound)(snap,runner.channel,id);
+       if(now===versions[id])return 'same';
+       if((snap.updates||[]).some(o=>names(runner.channel,o,id)))return now?'changed':'unclear';
+       return installed(snap,runner.channel,id,versions[id])?'installed':'changed';
+@@ -444,7 +455,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
+       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
+       .all(s.securityDays,s.days,clock());
+   }
+-  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact,remember,version,settings,permitted,track,observe,health,history,save(s){
++  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,history,save(s){
+     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
+     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
+     const current=settings();
+diff --git a/public/scheman.js b/public/scheman.js
+index f7c6ce5..8a376e0 100644
+--- a/public/scheman.js
++++ b/public/scheman.js
+@@ -267,7 +267,7 @@ function planForm(plan, rebootHost = null, presetAction = 'reboot') {
+     '<label class="field" id="pilot-picker">Pilot hosts (optional)<select multiple name="pilots" aria-label="Pilot hosts"></select></label><p class="muted" id="target-count"></p><div id="package-fields" class="form-grid schedule-filters">'+
+     field('Install',combo('intent',[['latest','Selected packages · '+intentTexts.latest[0].toLowerCase()],['exact','Selected packages · '+intentTexts.exact[0].toLowerCase()],['all',intentTexts.all[0]]],
+       plan&&intentTexts[plan.intent]?plan.intent:'latest'),true)+
+-    '<div class="full" id="package-names">'+field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+'</div>'+
++    field('Package IDs or KB numbers','<textarea rows="2" name="packages" maxlength="4000">'+e(plan?.packages.join('\n'))+'</textarea>',true)+
+     '<p class="muted full" id="package-versions"></p></div>'+
+     '<label id="reboot-confirm" class="field schedule-warning" hidden><span><input type="checkbox" name="confirmReboot"> Allow the selected hosts to restart</span></label>',
+     'Save schedule',async form=>{
+@@ -312,7 +312,7 @@ function buildPicker(initialTargets) {
+   $('#package-fields').hidden=['reboot','trivy'].includes(action);
+   updateStartFields(form);
+   const intent=form.elements.intent.value;
+-  $('#package-names').hidden=intent==='all';
++  form.elements.packages.closest('label').hidden=intent==='all';
+   $('#package-versions').textContent=scheduleTexts[intent];
+   form.elements.packages.placeholder={linux:'openssl curl',winget:'Microsoft.PowerToys', 'windows-update':'KB5060000'}[action]||'';
+   $('#target-hosts').innerHTML=eligible.map(h=>{
+diff --git a/release/ci-contract.json b/release/ci-contract.json
+index cbcf584..e0641a0 100644
+--- a/release/ci-contract.json
++++ b/release/ci-contract.json
+@@ -8,11 +8,11 @@
+    "tests": {
+     "actionlint": {"kind": "static", "groups": ["R-POLICY"], "count": "exit", "reason": "actionlint prints only errors and fails for each of them"},
+     "shell-syntax": {"kind": "static", "groups": ["R-POLICY"], "count": "marks", "minimum": 15},
+-    "go.agent-linux": {"kind": "unit", "groups": ["R-LINUX"], "count": "go", "minimum": 61},
++    "go.agent-linux": {"kind": "unit", "groups": ["R-LINUX"], "count": "go", "minimum": 72},
+     "go.helper-windows": {"kind": "unit", "groups": ["R-WINDOWS"], "count": "go", "minimum": 19},
+     "go.guard": {"kind": "unit", "groups": ["R-LINUX", "R-WINDOWS", "R-SECURITY"], "count": "go", "minimum": 17},
+     "go.release-sign": {"kind": "unit", "groups": ["R-BUILD", "R-SECURITY"], "count": "go", "minimum": 2},
+-    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 215},
++    "node.suite": {"kind": "component", "groups": ["R-SERVER", "R-UI", "R-SECURITY"], "count": "tap", "minimum": 240},
+     "node.database-root": {"kind": "component", "groups": ["R-SERVER"], "count": "tap", "minimum": 7},
+     "npm-audit": {"kind": "static", "groups": ["R-SERVER", "R-BUILD"], "count": "exit", "reason": "npm audit fails for every vulnerability it knows"},
+     "python.security-hardening": {"kind": "regression", "groups": ["R-SECURITY"], "count": "marks", "minimum": 7},
+@@ -116,7 +116,7 @@
+    "system": "Linux X64",
+    "tests": {
+     "agent-amd64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
+-    "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 37},
++    "agent-amd64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 43},
+     "agent-amd64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
+     "agent-amd64.last-look": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 23},
+     "agent-amd64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+@@ -143,7 +143,7 @@
+    "system": "Linux ARM64",
+    "tests": {
+     "agent-arm64.install-clean": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 12},
+-    "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 37},
++    "agent-arm64.patch-exact": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 43},
+     "agent-arm64.busy-queue": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 22},
+     "agent-arm64.last-look": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 23},
+     "agent-arm64.interrupted-job": {"kind": "real agent in a container", "groups": ["R-LINUX"], "count": "case", "minimum": 13},
+diff --git a/scripts/browser-check.mjs b/scripts/browser-check.mjs
+index 109a488..59f6dea 100644
+--- a/scripts/browser-check.mjs
++++ b/scripts/browser-check.mjs
+@@ -181,7 +181,7 @@ async function main() {
+   await b.run('document.querySelector("#create").click()');
+   await until('the choice for a schedule', () => b.run('!!document.querySelector("#schedule-dialog [name=intent]")'));
+   const text = async intent => { await b.run(`(() => { const s = document.querySelector('#schedule-dialog [name="intent"]'); s.value = '${intent}'; s.dispatchEvent(new Event('change', {bubbles: true})); })()`);
+-    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#package-names").hidden])'); };
++    return b.run('JSON.stringify([document.querySelector("#package-versions").innerText, document.querySelector("#schedule-dialog [name=packages]").closest("label").hidden])'); };
+   assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
+   await b.run('document.querySelector("#schedule-dialog").close()');
+   console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
+diff --git a/scripts/job-queue.test.mjs b/scripts/job-queue.test.mjs
+index 7ab0088..a67375d 100644
+--- a/scripts/job-queue.test.mjs
++++ b/scripts/job-queue.test.mjs
+@@ -1422,6 +1422,14 @@ test('N04 N05: nothing turns into "latest" by itself, and an older agent never g
+   assert.deepEqual([edit({}).intent, read().targets[0].version], ['exact', from('openssl')]); const changed = edit({ intent: 'latest' }); assert.deepEqual([changed.intent, changed.targets[0].version], ['latest', undefined]); assert.equal(edit({}).intent, 'latest', 'and that is kept as well'); assert.equal(edit({ packages: '', intent: undefined }).intent, 'all'); assert.equal(edit({}).intent, 'exact', 'never back to "latest" by itself');
+ });
+ 
++test('N04: a waiting job from before the upgrade keeps its contract, or asks for a review', t => {
++  const start = (ordered, capable, version = '2') => { const f = setup(t), a = f.agent('one', 'linux', { capable }); a.poll(); const plan = f.order('linux', ['one']); f.due(); f.db.prepare('INSERT INTO ops_expected(host,run,payload,ordered) VALUES(?,?,?,?)').run('one', f.run(plan), JSON.stringify({ openssl: version }), ordered); f.restart(); return { f, a, plan, job: a.poll() }; };
++  { const { f, plan, a, job } = start(0, false); assert.ok(job, 'an older agent, bound by 3.4.0: as before'); assert.equal(job.versions, undefined); assert.equal(a.claim(job), true); assert.equal(f.row(plan).attempt_count, 0); }
++  { const { f, plan, job } = start(0, false, '1'); assert.equal(job, null, 'and as before not when the offer has changed'); assert.equal(ended(f, plan)[1], 'CANDIDATE_CHANGED'); }
++  { const { job } = start(0, true); assert.deepEqual([job.intent, job.versions, job.sources], ['exact', { openssl: '2' }, { openssl: 'openssl\twinget\t' }], 'the agent was upgraded: bound anew, with its source'); }
++  { const { f, plan, job } = start(1, true); assert.equal(job, null, 'an exact order that does not say from where'); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_UNCLEAR', 0]); }
++});
++
+ test('N06: each selected package is looked at before anything starts, and missing offers are no proof', t => {
+   const state = (updates, installed, more = {}) => { const f = setup(t), a = f.agent('one'); a.updates = updates; a.installed = installed; a.poll(); more.before?.(f); const plan = f.order('linux', ['one'], { packages: 'openssl\ncurl', intent: 'latest' }); f.due(); const job = a.poll(), r = f.row(plan); return { f, a, plan, job, state: r.state, report: JSON.parse(r.report ?? '{}') }; };
+   // One is offered, the other proven current: both go to the host, which looks again. It never becomes "everything".
+diff --git a/scripts/release-gate.test.py b/scripts/release-gate.test.py
+index 6516771..d647c85 100644
+--- a/scripts/release-gate.test.py
++++ b/scripts/release-gate.test.py
+@@ -911,8 +911,8 @@ def release_evidence_tests(rel, good):
+     ci('ran in another job', lambda c: c['tests'][first].update(job='windows'))
+     ci('no log or an impossible time', lambda c: c['tests'][first].update(logSha256=None))
+     ci('no log or an impossible time', lambda c: c['tests'][first].update(finishedAt='2020-01-01T00:00:00Z'))
+-    ci('results, at least 215 are required', lambda c: c['tests']['node.suite'].update(passed=190))
+-    ci('results, at least 215 are required', lambda c: c['tests']['node.suite'].update(passed=None))
++    ci('results, at least 240 are required', lambda c: c['tests']['node.suite'].update(passed=190))
++    ci('results, at least 240 are required', lambda c: c['tests']['node.suite'].update(passed=None))
+     ci('0 results, at least 2 are required', lambda c: c['tests']['ps51.windows-upgrade-recovery'].update(passed=0))
+     ci('ps7.home-guard: None results', lambda c: c['tests']['ps7.home-guard'].update(passed=None))
+     ci('jobs differ from the contract', lambda c: c['jobs'].pop('agent-arm64-1'))
+-- 
+2.43.0
+
