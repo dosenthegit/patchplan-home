@@ -1,4 +1,4 @@
-import {windowOpen,changeList,operations as createOps} from './operations.mjs';
+import {windowOpen,changeList,outcomeList,operations as createOps} from './operations.mjs';
 import {prepareDatabase} from './database.mjs';
 import {packageInventory} from './package-inventory.mjs';
 import { timeZone } from './timezone.mjs';
@@ -52,6 +52,14 @@ const localResultMessages=Object.freeze({
   // 3.4.1: a busy package manager is waited for; these end the job.
   CANDIDATE_UNCLEAR:'The host cannot make sure that exactly the versions of this job would be installed. Nothing was started, and the job is not tried again. Request a new inventory, review the current updates and create a new job. Alpine Linux cannot install one chosen version: use a job for all updates there.',
   VERSION_NOT_CONFIRMED:'The installation ended, but the host does not have the ordered version. Compare the installed packages with the order.',
+  PARTIAL_RESULT:'Only a part of the selected packages was updated. The list says which. Nothing is tried again by itself: order the rest when the reason is clear.',
+  SOURCE_CHANGED:'The host offers an update that does not come from the approved source, or for another architecture or product. Nothing was started. Review the patch and order it again.',
+  PACKAGE_NOT_INSTALLED:'A selected package is not installed on the host. This job only updates installed packages. Nothing was started.',
+  PACKAGE_HELD:'A selected package is locked on the host or excepted. Nothing was started. Only a local administrator can release the lock.',
+  PACKAGE_STATUS_UNKNOWN:'The host offers no update for a selected package and cannot confirm that it is current. Nothing was started. Check the package and the repositories on the host.',
+  PLAN_NOT_ALLOWED:'The package manager would do more than update the selected packages and what they need, for example remove or downgrade something. Nothing was started.',
+  LOCAL_POLICY_CHANGED:'The packages were updated, but a local list of wanted packages is not what it was before. Check /etc/apk/world on the host.',
+  INTENT_UNSUPPORTED:'The agent of the host is too old to find the latest allowed version itself. Nothing was started. Upgrade the agent, or order an exact version.',
   SOURCE_NOT_CONFIRMED:'The installation ended with the ordered version, but the package manager does not confirm that it came from the ordered repository. Check the package on the host.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
   PACKAGE_MANAGER_BUSY_TIMEOUT:'The package manager on the host was still busy when the automatic retries ended. No attempt started a change. Check the package manager on the host. Create a new job after it is idle.',
@@ -64,7 +72,7 @@ const localResultMessages=Object.freeze({
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'
 });
 // With these codes the package manager has run, or may have. Its output then belongs to the result.
-const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
+const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','PARTIAL_RESULT','PLAN_NOT_ALLOWED','LOCAL_POLICY_CHANGED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
 // Automatic retries when the package manager of a host is busy (3.4.1). Hard limits: a setting can only
 // lower the number of retries. All times are server time and are written once for each accepted result.
 export const busyPolicy=Object.freeze({
@@ -269,7 +277,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       WHERE r.host=? AND r.channel=?`).get(row.host,row.channel);
     const exact=['current','newer'].includes(componentStatus(agent?.agent_version,exactAgent));
     // APK takes no version, so agent 3.4.1 refuses such a job (agents/go: bindsVersions).
-    return {exact,bound:!exact || row.channel!=='linux' || linuxDistribution(agent.os)!=='Alpine Linux',candidate:()=>ops.candidate(row.host,row.channel,row.package,row,exact)};
+    return {exact,bound:!exact || row.channel!=='linux' || linuxDistribution(agent.os)!=='Alpine Linux',candidate:()=>ops.candidate(row.host,row.channel,row.package,row,exact),latest:()=>exact?ops.latestOffer(row.host,row.channel,row.package):{state:'agent',id:''}};
   });
   const packages = packageInventory(db,clock);
   const ops=createOps(db,clock,workspace,registeredRunners,InputError,serverPolicy?.settings);
@@ -540,6 +548,16 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       repeat,window,parallel,hostDelay,needsStart ? first : null];
   }
 
+  /** What a schedule is approved for. Nothing becomes wider by itself: an answer without this field (a page or a
+   *  program from before) is for exact versions, and an edit without it keeps what the schedule had. */
+  function planIntent(body, action, packages, current) {
+    if (!patchChannels.includes(action)) { requireValue(body.intent===undefined || body.intent==='none', 'This action installs no packages.'); return 'none'; }
+    const named=JSON.parse(packages).length>0, same=current?.action===action && (JSON.parse(current.packages).length>0)===named;
+    const intent=body.intent ?? (!named ? 'all' : same ? current.intent : 'exact');
+    requireValue(named ? ['latest','exact'].includes(intent) : intent==='all', named ?
+      'Choose the latest allowed version or exact versions for the named packages.' : 'Without packages the only choice is to install all available updates. Confirm that, or name the packages.');
+    return intent;
+  }
   const withVersions=(targets,versions)=>JSON.stringify(JSON.parse(targets).map(t=>versions.get(t.id)?.version?{...t,...versions.get(t.id)}:t));
   /** versions: by host, for an order that was placed on one offered version of one package. "exact": the agent
    *  of the host installs this version or nothing. */
@@ -554,14 +572,15 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   function addPlan(body, now, immediate = false, versions = new Map()) {
     const fields = planValues(body,now,undefined,immediate);
     fields[5]=withVersions(fields[5],versions);
+    const intent=planIntent(body,fields[3],fields[4]);
     if (body.action!=='trivy') {
       const places=queuePlaces(), target=JSON.parse(fields[5]).find(item=>places.get(item.id)?.used>=queueLimit);
       if (target) throw new InputError(target.name+' already has '+places.get(target.id).waiting+' waiting jobs'+
         (places.get(target.id).kept?' and one running that may have to wait again':'')+'. The limit is '+queueLimit+'. Wait for them or cancel some first.',409);
     }
     const id = randomUUID();
-    query('INSERT INTO schedule_plan (id,membership,pilots,name,action,packages,targets,wall,repeat,window_minutes,parallel,host_delay_minutes,next_due) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(id,...fields);
+    query('INSERT INTO schedule_plan (id,membership,pilots,name,action,packages,targets,wall,repeat,window_minutes,parallel,host_delay_minutes,next_due,intent) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(id,...fields,intent);
     const warning = immediate ? undefined : dstNotice(body.wall);
     return warning ? { id, warning } : { id };
   }
@@ -575,9 +594,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     requireValue(Array.isArray(selected) && selected.length > 0 && selected.length <= 10000 &&
       selected.every(item=>typeof item?.host === 'string' && typeof item?.version === 'string'), 'Select at least one host.');
     requireValue(selected.every(item=>/^[a-f0-9]{64}$/.test(item.candidate)), 'The selection does not say which offer it is for. Reload the page, review the patch and order it again.');
-    const expected = new Map(selected.map(item=>[item.host,item.version+' '+item.candidate]));
+    const expected = new Map(selected.map(item=>[item.host,body.intent === 'latest' ? item.candidate : item.version+' '+item.candidate]));
     requireValue(expected.size===selected.length, 'The same host was selected more than once.');
-    const fingerprint = digest(JSON.stringify([channel,packageId,when,body.wall,body.parallel,...(distribution ? [distribution] : []),
+    const intent = body.intent ?? 'exact';
+    requireValue(intent === 'latest' || intent === 'exact', 'Choose the latest allowed version or the exact version.');
+    const latest = intent === 'latest';
+    const fingerprint = digest(JSON.stringify([channel,packageId,when,body.wall,body.parallel,...(distribution ? [distribution] : []),...(latest ? [intent] : []),
       [...expected].sort(([a],[b])=>a.localeCompare(b))])).toString('hex');
     return transaction(() => {
       const earlier = query('SELECT fingerprint,plan_id FROM patch_management_request WHERE id=?').get(requestId);
@@ -586,17 +608,18 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return {id:earlier.plan_id};
       }
       const offers = patches.selected(channel,packageId,[...expected.keys()],distribution);
-      if (offers.length !== expected.size || offers.some(item=>!item.selectable)) {
+      if (offers.length !== expected.size || offers.some(item=>latest ? !item.latestId : !item.selectable)) {
         throw new InputError('A patch report or agent registration has changed. Reload the patch list and select the hosts again.',409);
       }
       // The offers of the page against those of the inventory now. One that differs stops the whole order.
-      const changed = offers.filter(item=>item.version+' '+item.candidateId!==expected.get(item.host));
+      // For the latest version only the package, its architectures and its source have to be the same.
+      const changed = offers.filter(item=>(latest ? item.latestId : item.version+' '+item.candidateId)!==expected.get(item.host));
       if (changed.length) throw new InputError('The offer has changed since this page was loaded, on '+changed.slice(0,3).map(item=>item.name).join(', ')+
         (changed.length>3?' and '+(changed.length-3)+' more':'')+'. Nothing was ordered. Reload the patch list, review the patch and order it again.',409);
-      const immediate = when==='now', versions=new Map(offers.map(item=>[item.host,{version:ops.version(item.host,channel,packageId,item.exact),exact:item.exact}]));
+      const immediate = when==='now', versions=new Map(offers.map(item=>[item.host,{version:latest ? ops.latestOffer(item.host,channel,packageId).terms : ops.version(item.host,channel,packageId,item.exact),exact:item.exact}]));
       const plan = addPlan({
         name:packageId,action:channel,packages:packageId,scope:'selected',targets:[...expected.keys()],
-        wall:immediate?wallTime(now):body.wall,repeat:'once',window:60,parallel:body.parallel
+        wall:immediate?wallTime(now):body.wall,repeat:'once',window:60,parallel:body.parallel,intent
       },now,immediate,versions);
       query('INSERT INTO patch_management_request (id,fingerprint,plan_id) VALUES (?,?,?)').run(requestId,fingerprint,plan.id);
       return plan;
@@ -607,13 +630,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     return transaction(() => {
       const current = existingPlan(body.id);
       requireRevision(current,body.revision);
-      const fields = planValues(body,now,current);
+      const fields = planValues(body,now,current), intent = planIntent(body,fields[3],fields[4],current);
       // The order stays for the versions that were chosen, also with another time or fewer hosts.
-      if (!current.membership && fields[3]===current.action && fields[4]===current.packages)
+      if (!current.membership && intent===current.intent && fields[3]===current.action && fields[4]===current.packages)
         fields[5]=withVersions(fields[5],new Map(JSON.parse(current.targets).map(t=>[t.id,{version:t.version,exact:t.exact}])));
       const cancelled = fields.at(-1) === null ? current.cancelled : 0;
       query(`UPDATE schedule_plan SET membership=?,pilots=?,name=?,action=?,packages=?,targets=?,wall=?,repeat=?,window_minutes=?,parallel=?,host_delay_minutes=?,
-        next_due=?,cancelled=?,revision=revision+1 WHERE id=?`).run(...fields,cancelled,current.id);
+        next_due=?,cancelled=?,intent=?,revision=revision+1 WHERE id=?`).run(...fields,cancelled,intent,current.id);
       const warning = fields.at(-1) === null ? undefined : dstNotice(body.wall);
       return warning ? {id:current.id, warning} : {id:current.id};
     });
@@ -675,8 +698,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         const insert = query('INSERT INTO schedule_result (run_id,host,hostname,channel,state,finished,target_order) VALUES (?,?,?,?,?,?,?)');
         for (const dueAt of starts) {
           const run = randomUUID(), deadline = dueAt+duration;
-          query('INSERT INTO schedule_run (id,plan_id,due,deadline,name,action,packages,parallel,host_delay_minutes) VALUES (?,?,?,?,?,?,?,?,?)')
-            .run(run,plan.id,dueAt,deadline,plan.name,plan.action,plan.packages,plan.parallel,plan.host_delay_minutes);
+          query('INSERT INTO schedule_run (id,plan_id,due,deadline,name,action,packages,parallel,host_delay_minutes,intent) VALUES (?,?,?,?,?,?,?,?,?,?)')
+            .run(run,plan.id,dueAt,deadline,plan.name,plan.action,plan.packages,plan.parallel,plan.host_delay_minutes,plan.intent);
           // A run without results is the record of a start for which no host was left. The page shows it as skipped.
           if (pilots.length) query('INSERT INTO pilot_gate VALUES(?,?)').run(run,'pending');
           const orderedTargets=[...targets.filter(target=>pilots.includes(target.id)),...targets.filter(target=>!pilots.includes(target.id))];
@@ -736,8 +759,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     if (last<=other || now-last>=5*minute || seen.begun<=other && seen.received>other) queueInventory(pilot.host,pilot.channel,now);
   }
   const pilotEnds={failed:'failed',action:'needs action',unknown:'has an outcome that nobody has verified',missed:'missed its start window',cancelled:'was cancelled'};
-  const pilotsOf=run=>query(`SELECT q.host,q.hostname,q.channel,q.state,q.finished,q.report,q.excluded,q.run_id FROM schedule_pilot p
-    JOIN schedule_result q ON q.run_id=p.run_id AND q.host=p.host WHERE p.run_id=? ORDER BY q.target_order`).all(run);
+  const pilotsOf=run=>query(`SELECT q.host,q.hostname,q.channel,q.state,q.finished,q.report,q.excluded,q.run_id,r.intent FROM schedule_pilot p
+    JOIN schedule_result q ON q.run_id=p.run_id AND q.host=p.host JOIN schedule_run r ON r.id=p.run_id WHERE p.run_id=? ORDER BY q.target_order`).all(run);
   function pauseRollout(run,now,why) {
     query("UPDATE pilot_gate SET state='paused' WHERE run_id=?").run(run.id);
     query("UPDATE schedule_plan SET cancelled=1,next_due=NULL,revision=revision+1 WHERE id=? AND deleted=0").run(run.plan_id);
@@ -772,7 +795,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   // when the job ended there without a claim (denied, cancelled, no update). A host that still waits has not had it.
   const turn="COALESCE(e.first_claimed,e.started,CASE WHEN e.state<>'waiting' THEN e.finished END)";
   function waitingJobs(host,now,scan) {
-    return query(`SELECT r.plan_id,r.name,r.action,r.packages,r.deadline,r.parallel,q.run_id,q.host,q.channel,q.retry_protocol,
+    return query(`SELECT r.plan_id,r.name,r.action,r.packages,r.intent,r.deadline,r.parallel,q.run_id,q.host,q.channel,q.retry_protocol,
         q.active_attempt_id,q.attempt_count,q.first_busy_at,q.last_busy_at,q.next_eligible_at,q.excluded,q.reservation_expires,
         CASE WHEN r.host_delay_minutes=0 OR q.target_order=0 THEN 0 ELSE (
           SELECT CASE WHEN count(*)>count(${turn}) THEN ${Number.MAX_SAFE_INTEGER}
@@ -881,7 +904,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const packages=JSON.parse(row.packages);
     if (!packages.length || !patchChannels.includes(row.action)) return 'same';
     if (row.attempt_count===0 && !ops.expected(row.host,row.run_id)) return 'same';
-    return ops.compare(row,row.run_id,packages);
+    return ops.compare(row,row.run_id,packages,row.intent);
   }
   const versionList=row=>Object.entries(ops.expected(row.host,row.run_id)??{}).map(([id,v])=>id+' '+(row.channel==='linux'?
     v.split('\n').map((line,i)=>i?line.split('\t')[1]:line).filter(Boolean).join(', '):v.replaceAll('\n',', '))).join('; ').slice(0,600);
@@ -944,7 +967,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   function claimAttempt(runner,now,attempt,reservation) {
     const no={accepted:false};
     if (!digest(reservation).equals(attempt.reservation)) return no;
-    const row=query(`SELECT q.*,r.action,r.packages,r.deadline,r.name FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+    const row=query(`SELECT q.*,r.action,r.packages,r.intent,r.deadline,r.name FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       WHERE q.run_id=? AND q.host=? AND q.active_attempt_id=?`).get(attempt.run_id,attempt.host,attempt.attempt_id);
     if (!row) return no;
     // The reply to this very claim was lost: say it again, start nothing.
@@ -970,7 +993,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   function deferBusy(run,attempt,now) {
     const first=run.first_busy_at ?? now;
     const delay=Math.min(busyPolicy.longestDelay,Math.round(busyPolicy.backoff[Math.min(run.attempt_count,busyPolicy.backoff.length)-1]*(1+0.1*jitter())));
-    if (JSON.parse(run.packages).length && ops.compare(run,run.run_id,JSON.parse(run.packages))==='unclear') {
+    if (JSON.parse(run.packages).length && run.intent!=='latest' && ops.compare(run,run.run_id,JSON.parse(run.packages))==='unclear') {
       endTarget(run.run_id,run.host,'action',now,{code:'CANDIDATE_UNCLEAR',message:localResultMessages.CANDIDATE_UNCLEAR});
       return recordAgentEvent(run,now,'retries ended',run.name+': the package manager was busy, and no single version of an ordered package is known. No further attempt.');
     }
@@ -1032,7 +1055,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       }
       const capable=body.jobAttemptsV1===true && body.reserveJob===true;
       if (!runner.local_hold) refreshForRetry(runner,now);
-      const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded, ...(body.jobAttemptsV1===true?{jobAttemptsV1:true}:{}) };
+      const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded, ...(body.jobAttemptsV1===true?{jobAttemptsV1:true}:{}), ...(body.jobIntentV1===true?{jobIntentV1:true}:{}) };
       if (inventoryAccepted) reviewPilots(now);
       const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now,capable);
       const patchBlocked=candidate && patchChannels.includes(candidate.action) &&
@@ -1054,8 +1077,17 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         endTarget(run,runner.host,'action',now,{code:denied,message:localResultMessages[denied]});
         return {job:null,...inventoryFields};
       }
-      const exact=body.jobVersionsV1===true;
-      if (job.packages.length && patch) {
+      const exact=body.jobVersionsV1===true, intents=body.jobIntentV1===true;
+      if (candidate.intent==='latest') {
+        // An older agent would install whatever is offered from wherever. It never gets such a job.
+        const states=intents ? ops.bindLatest(runner,job) : [];
+        const code=intents ? {source:'SOURCE_CHANGED',missing:'PACKAGE_NOT_INSTALLED',held:'PACKAGE_HELD',unknown:'PACKAGE_STATUS_UNKNOWN'}[states.find(({state})=>!['offered','current'].includes(state))?.state] : 'INTENT_UNSUPPORTED';
+        if (code) {
+          endTarget(run,runner.host,'action',now,{code,message:localResultMessages[code],...(states.length?{outcomes:states.map(({id,state,from,to})=>({id,state,...(from?{from}:{}),...(to?{to}:{})}))}:{})});
+          recordAgentEvent(runner,now,candidate.attempt_count?'retries ended':'job ended',(candidate.name+': '+localResultMessages[code]).slice(0,900));
+          return {job:null,...inventoryFields};
+        }
+      } else if (job.packages.length && patch) {
         const open=candidate.attempt_count===0 ? ops.bind(runner,job,exact) : {missing:[],unclear:[]};
         if (exact && open.missing.length && !open.unclear.length) {
           endTarget(run,runner.host,'action',now,{message:'No update is offered for: '+open.missing.join(', ').slice(0,600)+'. A job of named packages is for all of them. Nothing was started.'});
@@ -1084,7 +1116,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         job.excluded=excluded;
       }
       // The agent compares these with its own fresh scan right before it installs. They only narrow the job.
-      if (exact && patch && job.packages.length) Object.assign(job,ops.order(runner.host,run,runner.channel));
+      if (exact && patch && job.packages.length) Object.assign(job,ops.order(runner.host,run,runner.channel,candidate.intent));
+      if (intents && patch) job.intent=candidate.intent;
       if (capable) Object.assign(job,offerAttempt(candidate,now,excluded));
       else if (body.reserveJob === true) {
         job.reservation=randomBytes(16).toString('hex');
@@ -1104,7 +1137,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     if (!/^[a-f0-9]{32}$/.test(reservation)) return {accepted:false};
     const attempt=query('SELECT * FROM schedule_attempt WHERE attempt_id=? AND host=? AND channel=?').get(id,runner.host,runner.channel);
     if (attempt) return claimAttempt(runner,now,attempt,reservation);
-    const pending=query(`SELECT r.action,r.packages,q.run_id,q.host,q.channel,q.attempt_count FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+    const pending=query(`SELECT r.action,r.packages,r.intent,q.run_id,q.host,q.channel,q.attempt_count FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       WHERE q.run_id=? AND q.host=? AND q.channel=? AND q.reservation=? AND q.state='waiting' AND q.reservation_expires>?`)
       .get(id,runner.host,runner.channel,reservation,now);
     if (pending && (!ops.permitted(runner.host,now) || pending.action!=='trivy' && hostHold(runner.host))) return {accepted:false};
@@ -1132,7 +1165,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const attempt = query('SELECT * FROM schedule_attempt WHERE attempt_id=? AND host=? AND channel=?').get(text(body.id,80),runner.host,runner.channel);
     if (attempt && !digest(text(body.reservation,64)).equals(attempt.reservation)) throw new InputError('The agent has no such job.',404);
     const id = attempt?.run_id ?? text(body.id,80);
-    const run = query(`SELECT q.*,r.action,r.packages,r.name,r.deadline,p.cancelled AS stopped FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+    const run = query(`SELECT q.*,r.action,r.packages,r.intent,r.name,r.deadline,p.cancelled AS stopped FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       JOIN schedule_plan p ON p.id=r.plan_id WHERE q.run_id=? AND q.host=?`).get(id,runner.host);
     if (!run || run.channel !== runner.channel) throw new InputError('The agent has no such job.',404);
     // A target with attempts is changed only through one of them, and only after it was claimed.
@@ -1140,7 +1173,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     let state = body.state, code = typeof body.code==='string' && Object.hasOwn(localResultMessages,body.code) && ['action','failed','unknown'].includes(state) ? body.code : null;
     // "Busy, nothing was started" and a trace of a change exclude each other: such a report proves nothing about the host.
     const given = value => value!==undefined && value!==null && value!=='' && value!==false;
-    if (attempt && code==='PACKAGE_MANAGER_BUSY' && [body.mutationStarted,body.installed,body.changes,body.packageOutput,body.reboot].some(given)) { state='unknown'; code='OUTCOME_UNKNOWN'; }
+    if (attempt && code==='PACKAGE_MANAGER_BUSY' && [body.mutationStarted,body.installed,body.changes,body.outcomes,body.packageOutput,body.reboot].some(given)) { state='unknown'; code='OUTCOME_UNKNOWN'; }
     const message = code ? localResultMessages[code] : text(body.message,6000);
     requireValue(message, 'Provide result details.');
     requireValue(state !== 'verified' || run.action === 'reboot', 'Only restart jobs can report a verified restart.');
@@ -1157,9 +1190,10 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         .replace(/\b([\w.-]*(?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|credential|authorization|reservation)[\w.-]*["']?\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|\S+)/gi,'$1[hidden]')
         .replace(/\b[a-f0-9]{32,}\b/gi,'[hidden]').trim().slice(-16000)
       : '';
+    const outcomes = patchChannels.includes(run.action) && body.outcomes ? outcomeList(body.outcomes,JSON.parse(run.packages)) : undefined;
     const detail = JSON.stringify({message,...(code?{code}:{}), installed:text(body.installed,16000), reboot:body.reboot === true,
       ...(packageOutput ? {packageOutput} : offeredOutput ? {outputWithheld:true} : {}),
-      ...(patchChannels.includes(run.action) && ['installed','noop','action'].includes(state) && body.changes ? {changes:changeList(runner.channel,body.changes)} : {})});
+      ...(patchChannels.includes(run.action) && ['installed','noop','action'].includes(state) && body.changes ? {changes:changeList(runner.channel,body.changes)} : {}), ...(outcomes ? {outcomes} : {})});
     if (attempt) {
       const hash = digest(JSON.stringify([state,detail,body.retryDisposition ?? null,body.mutationStarted ?? null]));
       const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);

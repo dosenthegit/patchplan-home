@@ -572,7 +572,7 @@ func orBusy(j job, failed result) result {
 // consistent: a result that claims that nothing was started contains nothing that was.
 func (r result) consistent() bool {
 	return r.RetryDisposition == "" || r.RetryDisposition == safeBusy && r.State == "action" && r.Code == "PACKAGE_MANAGER_BUSY" &&
-		r.Installed == "" && r.PackageOutput == "" && !r.Reboot
+		r.Installed == "" && r.PackageOutput == "" && !r.Reboot && r.Changes == nil && r.Outcomes == nil
 }
 
 // pmBusy: any doubt counts as active. For observing a job, never for a retry.

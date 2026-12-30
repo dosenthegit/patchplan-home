@@ -35,13 +35,15 @@ const comparison = item => ['current','different'].includes(item.comparison) &&
 // Windows Update: UpdateID and revision, the only proof that two reports speak of the same update.
 export const updateIdentity = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.[1-9][0-9]{0,9}$/;
 const identityOf = item => typeof item.identity==='string' && updateIdentity.test(item.identity) ? {identity:item.identity} : {};
-// Linux: the agent's fingerprint of the repository addresses that an offered version comes from. It holds no address.
-const originOf = item => typeof item.origin==='string' && /^[0-9a-f]{32}$/.test(item.origin) ? {origin:item.origin} : {};
+// Linux: the agent's fingerprints of the repository addresses that an offered version comes from. They hold no address.
+const originOf = item => typeof item.origin==='string' && /^[0-9a-f]{32}(,[0-9a-f]{32}){0,15}$/.test(item.origin) ? {origin:item.origin} : {};
 
 function normalizeInstalledPackages(raw) {
   if (!record(raw) || !states.has(raw.state) || !Array.isArray(raw.rows)) return undefined;
   const rows = raw.rows.slice(0,2500).filter(record).map(item=>({
     ...packageMeta(item),...fields(item,['id','name','installed','latest','latestSource']), ...identityOf(item), comparison:comparison(item),
+    // What the package manager itself says: this is the newest version that it allows, or a local lock keeps it.
+    ...(item.current===true?{current:true}:{}), ...(item.held===true?{held:true}:{}),
   })).filter(item=>item.name && item.installed);
   const total = Math.max(raw.rows.length,maximum(raw.total,100000));
   return {state:raw.state==='ok' && total>rows.length ? 'partial' : raw.state,total,rows};

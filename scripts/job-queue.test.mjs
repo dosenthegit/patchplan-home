@@ -10,7 +10,7 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { openDatabase, prepareDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
-import { jobAttempts, jobWait, noOutput, waitReasons } from '../public/model.js';
+import { jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
 const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -46,7 +46,7 @@ function setup(t, { hosts = ['one'], os = 'Linux', serverPolicy, jitter = () => 
     const token = f.call('enroll', { channel }, f.api('/runner', { host, channel }).token).token;
     const a = { host, channel, token, capable, updates: undefined, installed: undefined };
     const base = () => ({ agentVersion: a.capable ? '3.4.1' : '3.3.0', agentApi: 1, reserveJob: true, packageExceptions: true, inventoryAttemptProtocol: true,
-      ...(a.capable ? { jobAttemptsV1: !a.restricted, jobVersionsV1: !a.testBuild } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
+      ...(a.capable ? { jobAttemptsV1: !a.restricted, jobVersionsV1: !a.testBuild, jobIntentV1: !a.noIntent } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
     a.raw = extra => f.call('poll', { ...base(), ...extra }, a.token);
     // The cycle of a real agent: contact, inventory if it is due, then perhaps a job in the same cycle.
     a.poll = () => {
@@ -968,7 +968,7 @@ test('K03-T3: the page says which hosts take an exact offer, and Alpine takes no
   for (const a of agents) a.poll();
   f.db.exec("UPDATE runner_inventory SET payload=json_set(payload,'$.system.os','Alpine Linux v3.23') WHERE host IN ('three','four')");
   const rows = f.get('/patches/hosts', { channel: 'linux', package: 'openssl' }).hosts.map(h => [h.host, h.selectable, h.exact, h.reason]);
-  assert.deepEqual(rows, [['four', true, false, ''], ['one', true, true, ''], ['three', false, true, 'Alpine Linux cannot install one chosen version. Schedule all updates for this host.'], ['two', true, false, '']]);
+  assert.deepEqual(rows, [['four', true, false, ''], ['one', true, true, ''], ['three', false, true, 'Alpine Linux cannot install one chosen version. Order the latest allowed version instead.'], ['two', true, false, '']]);
   assert.equal(refused(() => choose(f, 'openssl', '2', { host: 'three' })), 409);
   const text = readFileSync(new URL('../public/patchhantering.js', import.meta.url), 'utf8') + readFileSync(new URL('../public/scheman.js', import.meta.url), 'utf8');
   assert.doesNotMatch(text, /install the version offered when the job runs/); assert.match(text, /orders exactly the offers shown here/); assert.match(text, /candidate:host\.candidateId/);
@@ -982,7 +982,7 @@ const scanned = (f, a, updates, installed, more = {}) => { a.updates = updates; 
 const rollout = (t, { channel = 'linux', updates = [offer('openssl')], packages = 'openssl', result = DONE, pilots = ['one'], hosts = ['one', 'two'], ...more } = {}) => {
   const f = setup(t, { hosts, os: channel === 'linux' ? 'Linux' : 'Windows' }), all = hosts.map(h => f.agent(h, channel));
   for (const a of all) { a.updates = updates; a.poll(); } more.before?.(f, all);
-  const plan = f.order(channel, hosts, { packages, pilots }); f.due();
+  const plan = f.order(channel, hosts, { packages, pilots, intent: more.intent }); f.due();
   const jobs = pilots.map((p, i) => { const job = all[i].take(); assert.ok(job); f.advance(sec); all[i].report(job, result); return job; });
   return { f, plan, all, one: all[0], rest: all.at(-1), jobs };
 };
@@ -1366,6 +1366,107 @@ test('K15: a pilot for everything is verified only with everything that its job 
   { const r = bulk(all); const shown = r.f.view(r.plan).report; assert.deepEqual(shown.changes, { complete: true, count: 2 }, 'the pages get a count'); }
 });
 
+
+// --- N: the latest allowed version, exact versions, everything ------------------------------------------------
+const got = (...rows) => rows.map(([id, state, from, to]) => ({ id, state, ...(from ? { from } : {}), ...(to ? { to } : {}) }));
+const newest = (f, pkg, { host = 'one', channel = 'linux', when = 'now', id, ...more } = {}) => { const row = seen(f, channel, pkg, host);
+  return f.api('/patches', { channel, package: pkg, when, intent: 'latest', selected: [{ host, version: row.version, candidate: row.latestId || '0'.repeat(64) }], requestId: id ?? crypto.randomUUID(), parallel: 1, ...more }).id; };
+const current = (id, version = '2') => listed(id, version, { current: true });
+
+test('N01 N02: "latest" takes a newer version from the approved source, "exact" does not', t => {
+  for (const [how, version, ok] of [['latest', '2', true], ['latest', '3', true], ['exact', '2', true], ['exact', '3', false]]) for (const channel of ['linux', 'winget', 'windows-update']) {
+    const f = setup(t, { os: channel === 'linux' ? 'Linux' : 'Windows' }), a = f.agent('one', channel), pkg = { linux: 'openssl', winget: 'App.One', 'windows-update': 'KB5000001' }[channel]; a.updates = [offer(pkg)]; a.poll();
+    const plan = how === 'latest' ? newest(f, pkg, { channel }) : choose(f, pkg, seen(f, channel, pkg).version, { channel }); f.get('');
+    scanned(f, a, [offer(pkg, version)], []); f.advance(3 * minute); const job = a.take(), what = how + ' ' + version + ' ' + channel;
+    if (!ok) { assert.equal(job, null, what); assert.deepEqual(ended(f, plan), ['action', 'CANDIDATE_CHANGED', f.attempts(plan).length], what); continue; }
+    assert.equal(job.intent, how, what); if (how === 'exact') { assert.ok(job.versions[pkg]); assert.equal(Boolean(job.sources), channel === 'linux'); }
+    else { assert.equal(job.versions, undefined, 'the host finds the version'); assert.deepEqual(job.sources, { [pkg]: { linux: 'openssl\twinget\t', winget: 'winget', 'windows-update': guid(pkg) }[channel] }); }
+    a.report(job, { ...DONE, outcomes: got([pkg, 'updated', '1', version]), changes: channel === 'linux' ? did([pkg, version]) : channel === 'winget' ? did([pkg, version, 'winget']) : did([pkg, guid(pkg) + '.' + version]) });
+    assert.equal(f.row(plan).state, 'installed'); if (channel === 'linux') assert.deepEqual(f.view(plan).report.outcomes, got([pkg, 'updated', '1', version]), 'the version that was really installed'); }
+});
+
+test('N03 N16: "latest" stops at another source, architecture or product, wherever that shows', t => {
+  const x = 'a'.repeat(32), y = 'b'.repeat(32), at = (source, more = {}) => ({ ...offer('openssl', '3'), source, ...more }), one = [{ ...offer('openssl'), source: 'updates,security', origin: x }];
+  const start = (how, before = one) => { const f = setup(t), a = f.agent('one'); a.updates = before; a.poll(); const plan = how === 'page' ? newest(f, 'openssl') : f.order('linux', ['one'], { intent: 'latest', window: 120 }); if (how === 'page') f.get(''); else f.due(); return { f, a, plan }; };
+  for (const how of ['page', 'schedule']) for (const [what, after, ok] of [['one of the same repositories', [at('updates', { origin: x })], true], ['the same repository under another name', [at('renamed', { origin: x })], true], ['one more repository beside it', [at('updates,extra', { origin: x + ',' + y })], true],
+    ['another address under the same name', [at('updates,security', { origin: y })], false], ['the address is no longer known', [at('updates,security')], false], ['another repository', [at('extra', { origin: y })], false], ['another architecture', [at('updates', { origin: x, name: 'openssl (i386)' })], false], ['a second architecture', [at('updates', { origin: x }), at('updates', { origin: x, name: 'openssl (i386)' })], false], ['no source', [at('')], false]]) {
+    { const { f, a, plan } = start(how); assert.ok(a.poll(), what); f.advance(3 * minute); scanned(f, a, after, listed('openssl', '1')); f.advance(3 * minute); const job = a.take(); assert.equal(Boolean(job), ok, how + ': ' + what); if (!ok) { assert.match(ended(f, plan)[1], /^(SOURCE_CHANGED|PACKAGE_STATUS_UNKNOWN)$/, what); assert.equal(f.row(plan).attempt_count, 0); assert.match(f.view(plan).report.message, /Nothing was started/); } }
+    { const { f, a, plan } = start(how); a.busy(); a.updates = after; a.installed = listed('openssl', '1'); f.toNext(plan); f.advance(2 * minute); assert.equal(Boolean(a.poll()), ok, 'retry, ' + how + ': ' + what); if (!ok) assert.equal(f.attempts(plan).length, 1); } }
+  // Between the offer and the claim, with a restart of the server.
+  { const { f, a, plan } = start('page'), job = a.poll(); f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.updates[0].origin',?)").run(y); f.restart(); assert.equal(a.claim(job), false); assert.equal(a.poll(), null); assert.equal(ended(f, plan)[1], 'SOURCE_CHANGED'); }
+  // Without an address on either side the name of the repository has to be the same.
+  { const { f, a } = start('page', [{ ...offer('openssl'), source: 'main' }]); scanned(f, a, [at('main')], []); f.advance(3 * minute); assert.ok(a.take()); } { const { f, a, plan } = start('page', [{ ...offer('openssl'), source: 'main' }]); scanned(f, a, [at('other')], []); f.advance(3 * minute); assert.equal(a.take(), null); assert.equal(ended(f, plan)[1], 'SOURCE_CHANGED'); }
+  // WinGet: the catalog. Windows Update: another revision is the same update, another UpdateID is not (N12).
+  for (const [channel, pkg, before, after, ok] of [['winget', 'App.One', [offer('App.One')], [{ ...offer('App.One', '3'), source: 'private' }], false], ['windows-update', 'KB5000001', [offer('KB5000001')], [offer('KB5000001', '7')], true], ['windows-update', 'KB5000001', [offer('KB5000001')], [{ ...offer('KB5000001'), identity: guid('KB9') + '.1' }], false],
+    ['windows-update', 'KB5000001', [offer('KB5000001')], [offer('KB5000001', '7'), { ...offer('KB5000001'), identity: guid('KB9') + '.1' }], false]]) {
+    const f = setup(t, { os: 'Windows' }), a = f.agent('one', channel); a.updates = before; a.poll(); const plan = newest(f, pkg, { channel }); f.get(''); scanned(f, a, after, []); f.advance(3 * minute); assert.equal(Boolean(a.take()), ok, channel); if (!ok) assert.equal(ended(f, plan)[1], 'SOURCE_CHANGED'); }
+  // One of two updates of a KB is installed meanwhile: that is progress, not another product. Gone without a trace is not.
+  for (const [rows, ok] of [[[wuRow('KB5000001', guid('KB8') + '.1')], true], [[], false]]) { const f = setup(t, { os: 'Windows' }), a = f.agent('one', 'windows-update'), two = { ...offer('KB5000001'), identity: guid('KB8') + '.1' }; a.updates = [offer('KB5000001'), two]; a.poll(); newest(f, 'KB5000001', { channel: 'windows-update' }); f.get(''); scanned(f, a, [offer('KB5000001')], rows); f.advance(3 * minute); assert.equal(Boolean(a.take()), ok); }
+});
+
+test('N04 N05: nothing turns into "latest" by itself, and an older agent never gets it', t => {
+  const f = setup(t, { hosts: ['one', 'two', 'three'] }), a = f.agent('one'), old = f.agent('two', 'linux', { capable: false }), early = f.agent('three'); early.noIntent = true; for (const x of [a, old, early]) x.poll();
+  const intent = plan => f.db.prepare('SELECT intent FROM schedule_plan WHERE id=?').get(plan).intent;
+  // A request without the field is what it was before; a contradiction is refused as a whole.
+  assert.equal(intent(f.order('linux', ['one'])), 'exact'); assert.equal(intent(f.order('linux', ['one'], { packages: '' })), 'all'); assert.equal(intent(f.order('reboot', ['one'])), 'none');
+  for (const bad of [{ packages: '', intent: 'latest' }, { packages: '', intent: 'exact' }, { packages: 'curl', intent: 'all' }, { packages: 'curl', intent: 'everything' }, { packages: 'curl', intent: null }, { packages: 'curl', intent: '' }]) assert.equal(refused(() => f.order('linux', ['one'], bad)), bad.intent === null ? 200 : 400, JSON.stringify(bad));
+  assert.equal(refused(() => f.api('/plans', { name: 'x', action: 'linux', targets: ['one'], window: 60, parallel: 1, wall: wallTime(f.now + minute), repeat: 'once', scope: 'selected', packages: '', intent: 'all' })), 400, '"all" needs its confirmation as well');
+  // Agents. The page says beforehand which hosts can take it.
+  const row = seen(f, 'linux', 'openssl', 'two'); assert.equal(row.selectable, true, 'an exact order as before'); assert.equal(row.latestId, ''); assert.match(row.latestReason, /older than 3\.4\.1/); assert.equal(refused(() => newest(f, 'openssl', { host: 'two' })), 409);
+  const plan = f.order('linux', ['one', 'two', 'three'], { intent: 'latest' }); f.due(); f.db.prepare("UPDATE schedule_result SET state='cancelled' WHERE run_id<>?").run(f.run(plan));
+  for (const [agent, host] of [[old, 'two'], [early, 'three']]) { assert.equal(agent.poll(), null); assert.deepEqual([f.row(plan, host).state, JSON.parse(f.row(plan, host).report).code], ['action', 'INTENT_UNSUPPORTED']); assert.equal(f.row(plan, host).attempt_count, 0); }
+  assert.equal(a.poll().intent, 'latest');
+  // Editing keeps what was approved until a person chooses something else, and then nothing of the old choice is left.
+  const g = setup(t), b = g.agent('one'); b.poll(); const order = choose(g, 'openssl', '2', { when: 'scheduled', wall: wallTime(g.now + 60 * minute) }), read = () => g.get('/plan', { id: order });
+  const edit = more => { const p = read(); g.api('/edit', { id: order, revision: p.revision, name: p.name, action: 'linux', packages: 'openssl', scope: 'selected', targets: ['one'], wall: wallTime(g.now + 90 * minute), repeat: 'once', window: 60, parallel: 1, all: true, ...more }); return read(); };
+  assert.deepEqual([edit({}).intent, read().targets[0].version], ['exact', from('openssl')]); const changed = edit({ intent: 'latest' }); assert.deepEqual([changed.intent, changed.targets[0].version], ['latest', undefined]); assert.equal(edit({}).intent, 'latest', 'and that is kept as well'); assert.equal(edit({ packages: '', intent: undefined }).intent, 'all'); assert.equal(edit({}).intent, 'exact', 'never back to "latest" by itself');
+});
+
+test('N06: each selected package is looked at before anything starts, and missing offers are no proof', t => {
+  const state = (updates, installed, more = {}) => { const f = setup(t), a = f.agent('one'); a.updates = updates; a.installed = installed; a.poll(); more.before?.(f); const plan = f.order('linux', ['one'], { packages: 'openssl\ncurl', intent: 'latest' }); f.due(); const job = a.poll(), r = f.row(plan); return { f, a, plan, job, state: r.state, report: JSON.parse(r.report ?? '{}') }; };
+  // One is offered, the other proven current: both go to the host, which looks again. It never becomes "everything".
+  { const r = state([offer('openssl')], [...listed('openssl', '1'), ...current('curl')]); assert.deepEqual([r.job.packages, r.job.intent, r.job.sources], [['openssl', 'curl'], 'latest', { openssl: 'openssl\twinget\t', curl: '' }]); }
+  { const r = state([], [...current('openssl'), ...current('curl')]); assert.deepEqual(r.job.sources, { openssl: '', curl: '' }); assert.equal(r.a.claim(r.job), true); r.a.report(r.job, { state: 'noop', message: 'current', changes: did(), outcomes: got(['openssl', 'current', '2', '2'], ['curl', 'current', '2', '2']) }); assert.equal(r.f.row(r.plan).state, 'noop'); assert.equal(r.f.view(r.plan).report.outcomes.length, 2); }
+  for (const [what, updates, installed, code, said] of [['not installed', [offer('openssl')], listed('openssl', '1'), 'PACKAGE_NOT_INSTALLED', ['curl', 'missing']], ['no offer and no proof', [offer('openssl')], [...listed('openssl', '1'), ...listed('curl', '1')], 'PACKAGE_STATUS_UNKNOWN', ['curl', 'unknown', '1']], ['nothing offered at all', [], [...listed('openssl', '1'), ...listed('curl', '1')], 'PACKAGE_STATUS_UNKNOWN', ['curl', 'unknown', '1']],
+    ['locked on the host', [offer('openssl'), offer('curl')], [...listed('openssl', '1'), ...listed('curl', '1', { held: true })], 'PACKAGE_HELD', ['curl', 'held', '1', '2']], ['no source', [offer('openssl'), { ...offer('curl'), source: '' }], [...listed('openssl', '1'), ...listed('curl', '1')], 'PACKAGE_STATUS_UNKNOWN', ['curl', 'unknown', '1', '2']]]) {
+    const r = state(updates, installed); assert.equal(r.job, null, what); assert.deepEqual([r.state, r.report.code], ['action', code], what); assert.deepEqual(r.report.outcomes.find(o => o.id === 'curl'), got(said)[0], what); assert.equal(r.f.attempts(r.plan).length, 0); }
+  { const r = state([offer('openssl'), offer('curl')], [], { before: f => excepting(f, 'curl') }); assert.equal(r.job, null); assert.equal(r.state, 'action'); assert.match(r.report.message, /exception/); }
+  // A current package that gets an offer while the job waits is bound to its source then, not before.
+  { const r = state([offer('openssl')], [...listed('openssl', '1'), ...current('curl')]); r.f.advance(3 * minute); scanned(r.f, r.a, [offer('openssl'), offer('curl', '3')], [...listed('openssl', '1'), ...current('curl')]); r.f.advance(3 * minute); const job = r.a.poll(); assert.deepEqual(job.sources, { openssl: 'openssl\twinget\t', curl: 'curl\twinget\t' }); r.f.db.prepare("UPDATE runner_inventory SET payload=json_set(payload,'$.updates[1].source','private')").run(); assert.equal(r.a.claim(job), false); }
+});
+
+test('N10 N24: what became of each package is kept, checked and shown, and a part of an order is never tried again', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl'), offer('curl')]; a.poll(); const plan = f.order('linux', ['one'], { packages: 'openssl\ncurl', intent: 'latest' }); f.due(); const job = a.take(), outcomes = got(['openssl', 'updated', '1', '2'], ['curl', 'unchanged', '1', '1']);
+  a.report(job, { state: 'action', code: 'PARTIAL_RESULT', message: 'x', installed: 'openssl 1 → 2', changes: did(['openssl', '2']), outcomes }); const row = f.view(plan); assert.deepEqual([row.state, row.report.code, row.report.outcomes, row.report.changes], ['action', 'PARTIAL_RESULT', outcomes, { complete: true, count: 1 }]); assert.match(row.report.message, /Only a part/);
+  f.advance(30 * minute); assert.equal(a.poll(), null); assert.equal(f.attempts(plan).length, 1);
+  assert.deepEqual(packageLines(row.report), ['openssl · updated · 1 → 2', 'curl · not updated · 1']);
+  for (const bad of [got(['other', 'updated', '1', '2']), got(['openssl', 'updated'], ['openssl', 'updated']), [{ id: 'openssl', state: '<b>' }], 'openssl', Array(51).fill(outcomes[0])]) { const g = setup(t), b = g.agent('one'); b.poll(); const p = g.order('linux', ['one']); g.due(); b.report(b.take(), { ...DONE, outcomes: bad }); assert.equal(g.view(p).report.outcomes, undefined); assert.equal(g.row(p).state, 'installed'); }
+  // The host has more to say than the server knew. Nothing was started, so nothing is hidden and nothing is repeated.
+  for (const code of ['SOURCE_CHANGED', 'PACKAGE_NOT_INSTALLED', 'PACKAGE_HELD', 'PACKAGE_STATUS_UNKNOWN', 'PLAN_NOT_ALLOWED']) { const g = setup(t), b = g.agent('one'); b.poll(); const p = g.order('linux', ['one'], { intent: 'latest' }); g.due(); b.report(b.take(), { state: 'action', code, message: 'x' }); assert.deepEqual(ended(g, p), ['action', code, 1]); assert.match(g.view(p).report.message, /Nothing was started/); assert.equal(b.poll(), null); }
+});
+
+test('N22 N23: a recurring "latest" is fixed anew for each start, and one request is one order', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [{ ...offer('openssl'), source: 'one' }]; a.poll(); const plan = f.order('linux', ['one'], { intent: 'latest', repeat: 'daily', window: 60 }), kept = () => f.db.prepare('SELECT payload FROM ops_expected').all().map(r => JSON.parse(r.payload)); f.due();
+  const first = a.take(); assert.deepEqual(first.sources, { openssl: 'openssl\tone\t' }); a.report(first, { ...DONE, outcomes: got(['openssl', 'updated', '1', '2']), changes: did(['openssl', '2']) });
+  f.advance(24 * 60 * minute); scanned(f, a, [{ ...offer('openssl', '3', '2'), source: 'two' }], listed('openssl', '2')); f.get(''); const second = a.take() ?? (f.advance(3 * minute), a.take()); assert.deepEqual(second.sources, { openssl: 'openssl\ttwo\t' }, 'a start of its own'); assert.equal(kept().length, 1); assert.deepEqual(f.db.prepare('SELECT DISTINCT intent FROM schedule_run WHERE plan_id=?').all(plan).map(r => r.intent), ['latest']);
+  // The same request twice is one order, also when a newer version has come. Anything else under its number is refused.
+  const g = setup(t), b = g.agent('one'); b.poll(); const id = crypto.randomUUID(), row = seen(g, 'linux', 'openssl'), send = more => g.api('/patches', { channel: 'linux', package: 'openssl', when: 'now', intent: 'latest', selected: [{ host: 'one', version: '2', candidate: row.latestId }], requestId: id, parallel: 1, ...more });
+  const made = send({}).id; assert.equal(send({}).id, made); for (const more of [{ intent: 'exact' }, { intent: undefined }, { parallel: 2 }, { selected: [{ host: 'one', version: '2', candidate: row.candidateId }] }, { package: 'curl' }]) assert.equal(refused(() => send(more)), 409, JSON.stringify(more)); assert.equal(g.db.prepare('SELECT count(*) AS n FROM schedule_plan').get().n, 1);
+  // A newer version from the same source leaves the open page valid for "latest" and not for "exact". Another source ends both.
+  const h = setup(t), c = h.agent('one'); c.poll(); const page = seen(h, 'linux', 'openssl'), press = (intent, candidate) => refused(() => h.api('/patches', { channel: 'linux', package: 'openssl', when: 'now', intent, selected: [{ host: 'one', version: '2', candidate }], requestId: crypto.randomUUID(), parallel: 1 }));
+  scanned(h, c, [offer('openssl', '3')], []); assert.equal(press('exact', page.candidateId), 409); assert.equal(press('latest', page.latestId), 200); assert.equal(press('latest', page.candidateId), 409, 'one fingerprint is not the other'); scanned(h, c, [{ ...offer('openssl', '3'), source: 'private' }], []); assert.equal(press('latest', page.latestId), 409);
+});
+
+test('N14 N15: a pilot of "latest" is verified by the version that its host really installed', t => {
+  const go = (result, more = {}) => rollout(t, { intent: 'latest', result: { ...DONE, ...result }, ...more }), said = v => ({ outcomes: got(['openssl', 'updated', '1', v]), changes: did(['openssl', v]) });
+  { const r = go(said('3')); held(r); scanned(r.f, r.one, [], listed('openssl', '2')); held(r, /does not show openssl 3/); scanned(r.f, r.one, [], listed('openssl', '3')); freed(r); }
+  { const r = go({}); scanned(r.f, r.one, [], listed('openssl', '2')); held(r, /did not list/); closed(r); } { const r = go({ changes: did(['openssl', '2']) }); scanned(r.f, r.one, [], listed('openssl', '2')); held(r, /did not confirm openssl/); }
+  { const r = go({ outcomes: got(['openssl', 'unchanged', '1', '1']), changes: did(['curl', '2']) }); scanned(r.f, r.one, [], [...listed('openssl', '1'), ...listed('curl', '2')]); held(r, /did not confirm openssl/); } { const r = go({ ...said('2'), changes: { complete: false } }); scanned(r.f, r.one, [], listed('openssl', '2')); held(r, /could not list everything/); }
+  { const r = go({ state: 'noop', outcomes: got(['openssl', 'current', '2', '2']), changes: did() }); scanned(r.f, r.one, [], listed('openssl', '2')); freed(r); } { const r = go(said('3')); scanned(r.f, r.one, [offer('openssl', '4')], listed('openssl', '3')); held(r, /still offers openssl/); }
+  const wu = (rows, installed) => { const r = go({ changes: did(...rows) }, { channel: 'windows-update', packages: 'KB5000001', updates: [offer('KB5000001', '5')] }); scanned(r.f, r.one, [], installed); return r; }, id = v => guid('KB5000001') + '.' + v;
+  freed(wu([['KB5000001', id(6)]], [wuRow('KB5000001', id(6))])); held(wu([['KB5000001', id(6)]], [wuRow('KB5000001', id(5))]), /does not show/); held(wu([['KB5000001', guid('KB9') + '.1']], [wuRow('KB5000001', guid('KB9') + '.1')]), /does not show/);
+  { const r = go({ outcomes: got(['App.One', 'updated', '1', '3']), changes: did(['App.One', '3', 'winget']) }, { channel: 'winget', packages: 'App.One', updates: [offer('App.One')] }); scanned(r.f, r.one, [], listed('App.One', '3', { latestSource: 'private' })); held(r, /does not show/); scanned(r.f, r.one, [], listed('App.One', '3')); freed(r); }
+});
 
 // --- Every kind of order, host, answer and interruption together, against a model of the hosts ---------------
 // The model knows what is really installed and what really runs. The rules are checked after every transition: each

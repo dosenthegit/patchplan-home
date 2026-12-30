@@ -73,6 +73,10 @@ type result struct {
 	PackageOutput string `json:"packageOutput,omitempty"`
 	Reboot    bool   `json:"reboot,omitempty"`
 	RetryDisposition string `json:"retryDisposition,omitempty"`
+	// Evidence for the server, beside the text for people: every package that the job changed, and what became of
+	// each package that it named.
+	Changes *changeList `json:"changes,omitempty"`
+	Outcomes []outcome `json:"outcomes,omitempty"`
 }
 
 type job struct {
@@ -86,6 +90,10 @@ type job struct {
 	Attempt     int      `json:"attempt,omitempty"`
 	// The versions that this job is for, by package name. They are only compared with the offers of this host.
 	Versions map[string]string `json:"versions,omitempty"`
+	// What the user has approved: "latest", "exact" or "all" (latest.go). Empty from a server before 3.4.1.
+	Intent string `json:"intent,omitempty"`
+	// Where the updates of this job may come from, by package name (sourceLines).
+	Sources map[string]string `json:"sources,omitempty"`
 }
 
 type journal struct {
@@ -126,6 +134,8 @@ type update struct {
 	Current   string `json:"current"`
 	Candidate string `json:"candidate"`
 	Source    string `json:"source"`
+	// Fingerprints of the addresses of the repositories behind Source. They reveal no address.
+	Origin    string `json:"origin,omitempty"`
 	Security  bool   `json:"security,omitempty"`
 }
 
@@ -137,6 +147,10 @@ type installedPackage struct {
 	Installed string `json:"installed"`
 	Latest    string `json:"latest,omitempty"`
 	Comparison string `json:"comparison"`
+	// Current: the package manager itself says that nothing newer is allowed here, and a repository has this version.
+	Current bool `json:"current,omitempty"`
+	// Held: a local administrator has locked the package.
+	Held bool `json:"held,omitempty"`
 }
 
 type inventory struct {
@@ -455,6 +469,7 @@ func (a *agent) work() error {
 	// host keeps one ID for the job and gets no automatic retry.
 	if a.cfg.Profile!="restricted" { payload["jobAttemptsV1"]=true }
 	payload["jobVersionsV1"]=true // this agent compares the versions of a job with its own scan
+	payload["jobIntentV1"]=true // and it can find the latest allowed versions of named packages itself
 	// Home releases are chosen and installed exclusively by a local administrator.
 	if state.journalInvalid { payload["agentRecovery"]=map[string]bool{"journalInvalid":true} }
 	payload["localHold"]=state.holdStatus()
@@ -506,6 +521,8 @@ func (a *agent) work() error {
 		fmt.Fprintln(os.Stderr,"Patchplan Go agent: offered job not claimed because of local state:",state.reason())
 		return nil
 	}
+	var intents bool; _=json.Unmarshal(reply["jobIntentV1"],&intents)
+	if intents && offered.Action=="linux" && offered.Intent=="" { return errors.New("the server sent a job without saying what was approved") }
  if !validOffer(*offered){return errors.New("invalid or unbounded maintenance offer")}
 	if !uuidPattern.MatchString(offered.ID) || offered.Action!="linux" && offered.Action!="reboot" || offered.Deadline<=0 || offered.Attempt<0 || offered.Attempt>6 { return errors.New("server returned an invalid job identifier, action or deadline") }
 	if offered.Reservation=="" { return errors.New("server offered work without the requested reservation") }
@@ -987,6 +1004,7 @@ func runCommand(args []string, timeout time.Duration) (string,error) {
 func safePatchPackage(s string)bool{return linuxPackageName(s)}
 func validOffer(o job)bool{
  for name,v:=range o.Versions{if !slices.Contains(o.Packages,name)||v==""||len(v)>360{return false}}
+ if !validIntent(o){return false}
  if o.Action=="reboot"{return len(o.Packages)==0&&len(o.Excluded)==0}
  if o.Action!="linux"||o.Packages==nil||len(o.Packages)>50||len(o.Excluded)>2500{return false}
  for _,v:=range append(append([]string{},o.Packages...),o.Excluded...){if !safePatchPackage(v){return false}}
@@ -1031,16 +1049,20 @@ func authorizedCommand(argv []string)bool{
   return eq("upgrade")||prefix("--only-upgrade","install","--")&&len(a)>3&&packageArgs(a[3:],50,true)
  case "apk":
   if eq("update")||eq("--no-network","version","-v")||eq("info","-e","apk-tools"){return true}
+  if prefix("--no-network","policy"){return len(a)>2&&packageArgs(a[2:],200,false)}
+  if prefix("upgrade","--simulate","--"){return len(a)>3&&packageArgs(a[3:],50,true)}
   return eq("upgrade")||prefix("upgrade","--")&&len(a)>2&&packageArgs(a[2:],50,true)||prefix("upgrade","--no-self-upgrade","--ignore","--")&&len(a)>4&&packageArgs(a[4:],20000,true)
  case "zypper":
   return eq("--non-interactive","refresh")||eq("--non-interactive","--no-refresh","--xmlout","list-updates")||eq("--non-interactive","--no-refresh","--xmlout","repos","--uri")||
+   eq("--non-interactive","--no-refresh","--xmlout","locks")||eq("--non-interactive","--no-refresh","--xmlout","search","--installed-only","--details","--type","package")||
    prefix("--non-interactive","--no-refresh","update")&&packageArgs(a[3:],50,true)||
    prefix("--non-interactive","--no-refresh","install","--name","--")&&exactPackages(n,a[5:])
  case "dnf","dnf5":
   if eq("-q","--setopt=timeout=15","--setopt=retries=1","--refresh","makecache")||eq("-q","repolist","--all")||eq("-q","repo","list","--all"){return true}
   check:="check-update";if n=="dnf5"{check="check-upgrade"}
   if eq("-q","--setopt=timeout=15","--setopt=retries=1",check)||eq("-q","--setopt=timeout=15","--setopt=retries=1",check,"--security"){return true}
-  if prefix("-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}"){return len(a)>6&&packageArgs(a[6:],200,false)}
+  if prefix("-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}\n"){return len(a)>6&&packageArgs(a[6:],200,false)}
+  if prefix("-q","repoquery","--installed","--queryformat",fromRepoFormat){return len(a)>4&&packageArgs(a[4:],50,true)}
   filters:=0
   for len(a)>0&&strings.HasPrefix(a[0],"--exclude="){if !safePatchPackage(strings.TrimPrefix(a[0],"--exclude=")){return false};a=a[1:];filters++}
   return filters<=2500&&prefix("-y","--refresh","upgrade")&&(packageArgs(a[3:],50,true)||exactPackages(n,a[3:]))
@@ -1236,13 +1258,22 @@ func applyUpdates(offered job) result {
 	unclear:=func(why string) result { return result{State:"action",Code:"CANDIDATE_UNCLEAR",Message:why+" Nothing was started."} }
 	if names==nil || len(names)>50 || len(excluded)>2500 { return result{State:"failed",Message:"The server sent too many package names."} }
 	for _,n:=range append(append([]string{},names...),excluded...) { if !safePatchPackage(n) { return result{State:"failed",Message:"The server sent an invalid or ambiguous package name."} } }
-	bound:=len(offered.Versions)>0
+	bound,latest,versions:=len(offered.Versions)>0,offered.Intent=="latest",offered.Versions
+	var outcomes []outcome
 	if bound {
 		if !bindsVersions(managerName()) { return unclear("The package manager of this host cannot be told to install only one version of a package.") }
 		for _,n:=range names { if offered.Versions[n]=="" { return unclear("The job does not say which version of every package it is for.") }; if slices.Contains(excluded,n) { return unclear("The job excludes a package that it is for.") } }
 	}
 	var offers []update
-	if len(names)>0{
+	if latest {
+		snap,scanErr:=collectInventoryAsScanUser()
+		if scanErr!=nil||snap.UpdateState!="ok"||snap.Truncated { return orBusy(offered,result{State:"action",Code:"PACKAGE_STATUS_UNKNOWN",Message:"This host could not complete an inventory, so nothing was started."}) }
+		// From here on it is the exact job for what this host has just found itself.
+		var refused *result
+		if versions,outcomes,refused=chooseLatest(managerName(),snap,offered); refused!=nil { return *refused }
+		names=slices.DeleteFunc(slices.Clone(names),func(n string) bool { return versions[n]=="" })
+		offers,bound=snap.Updates,bindsVersions(managerName())
+	} else if len(names)>0{
   snap,scanErr:=collectInventoryAsScanUser()
   if scanErr!=nil||snap.UpdateState!="ok"{return orBusy(offered,result{State:"action",Message:"Local update inventory unavailable."})}
   for _,n:=range names{
@@ -1250,6 +1281,7 @@ func applyUpdates(offered job) result {
    for _,u:=range snap.Updates{if (u.ID==n||u.Name==n)&&u.Candidate!=""&&u.Candidate!=u.Current{found=true;break}}
    if !found{return result{State:"action",Message:"No matching local update offer."}}
   }
+  if !sameSources(snap.Updates,offered.Sources){return result{State:"action",Code:"SOURCE_CHANGED",Message:"The offered version no longer comes from the approved source. Nothing was started."}}
   if !offersExactly(snap.Updates,offered.Versions){return result{State:"action",Code:"CANDIDATE_CHANGED",Message:"This host no longer offers the versions that the job is for. Nothing was started."}}
   offers=snap.Updates
  }
@@ -1259,10 +1291,12 @@ func applyUpdates(offered job) result {
 	var missing []string; for _,n:=range names { if !known[n] { missing=append(missing,n) } }; if len(missing)>0 { return result{State:"action",Message:"Packages are not installed or could not be identified: "+strings.Join(missing,", ")} }
 	// The scan above has just refreshed the indexes and compared their versions with the job. Another refresh
 	// could bring other versions, so these same indexes are installed from.
-	refresh:=manager; if bound { refresh="" }
+	refresh:=manager; if bound||latest { refresh="" }
 	// With versions, the package manager gets them too. Other programs refresh indexes as well, so a comparison
 	// alone does not keep a later version out.
-	if bound { if names=exactArgs(manager,offers,installed,names,offered.Versions); names==nil { return unclear("A package of the job cannot be named with its exact version.") } }
+	if bound { if names=exactArgs(manager,offers,installed,names,versions); names==nil { return unclear("A package of the job cannot be named with its exact version.") } }
+	world:=""
+	if latest&&!bound { if refused:=planLatest(offered,names,versions,installed,excluded,outcomes); refused!=nil { return *refused }; world=worldFile() }
 	switch refresh {
 	case "apt-get":
 		if refreshOutput, refreshErr := runCommand([]string{"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"},90*time.Second); refreshErr!=nil { return orBusy(offered,result{State:"failed",Message:"APT could not refresh package indexes: "+safeError(refreshErr),PackageOutput:packageLog(refreshOutput)}) }
@@ -1294,6 +1328,7 @@ func applyUpdates(offered job) result {
 			if original,e2:=os.ReadFile("/etc/apt/preferences"); e2==nil { _,e=f.Write(append([]byte("\n"),original...)); if e!=nil { _=f.Close(); return result{State:"failed",Message:"Could not preserve existing APT preferences."} } } else if !errors.Is(e2,os.ErrNotExist) { _=f.Close(); return result{State:"failed",Message:"Could not read existing APT preferences."} }
 			if e=f.Close(); e!=nil { return result{State:"failed",Message:"Could not close temporary APT preferences."} }; args=append([]string{args[0],"-o","Dir::Etc::preferences="+temporary},args[1:]...)
 		case "apk":
+			if latest { break } // the plan has been checked: it touches no excluded package
 			held:=map[string]bool{}; for _,pkg:=range excluded { held[pkg]=true }; if len(names)>0 { selected:=map[string]bool{}; for _,pkg:=range names { selected[pkg]=true }; for pkg:=range installed { if !selected[pkg] { held[pkg]=true } } }
 			packages:=make([]string,0,len(held)); for pkg:=range held { packages=append(packages,pkg) }; sort.Strings(packages); args=[]string{"apk","upgrade","--no-self-upgrade","--ignore","--"}; args=append(args,packages...)
 		case "dnf","dnf5":
@@ -1332,6 +1367,7 @@ func applyUpdates(offered job) result {
 	}
 	updated,err:=installedVersions(manager); if err!=nil { return result{State:"unknown",Code:"OUTCOME_UNKNOWN",Message:"Updates ran, but installed package versions could not be re-read.",PackageOutput:packageOutput,Reboot:rebootRequired(manager)} }
 	changes:=[]string{}
+	list:=listChanges(installed,updated)
 	requested:=map[string]bool{}
 	for _,name:=range offered.Packages { requested[name]=true }
 	otherChanges:=0
@@ -1347,18 +1383,24 @@ func applyUpdates(offered job) result {
 	}
 	sort.Strings(changes)
 	reboot:=rebootRequired(manager)||zypperReboot
-	if bound && !hasVersions(manager,updated,offered.Versions) {
-		return result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot}
+	if len(versions)>0 {
+		var all,some bool
+		outcomes,all,some=afterwards(manager,installed,updated,versions,outcomes)
+		ended:=result{State:"action",Code:"VERSION_NOT_CONFIRMED",Message:"The package manager ended without an error, but the ordered versions are not installed.",Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes}
+		if some { ended.Code,ended.Message="PARTIAL_RESULT","The package manager updated only a part of the selected packages." }
+		if !all { return ended }
+		if world!=""&&world!=worldFile() { ended.Code,ended.Message="LOCAL_POLICY_CHANGED","The packages are updated, but /etc/apk/world is not what it was."; return ended }
+		if !fromSources(manager,offers,offered,versions) { ended.Code,ended.Message="SOURCE_NOT_CONFIRMED","The ordered version is installed, but not confirmed from the approved repository."; return ended }
 	}
 	if manager=="apk" { for n,v:=range updated { if strings.HasPrefix(n,"linux-")&&installed[n]!=v { reboot=true } } }
 	if len(names)>0 && len(changes)==0 && otherChanges>0 {
-		return result{State:"action",Message:fmt.Sprintf("No selected package changed version. %d other packages changed.",otherChanges),PackageOutput:packageOutput,Reboot:reboot}
+		return result{State:"action",Message:fmt.Sprintf("No selected package changed version. %d other packages changed.",otherChanges),PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes}
 	}
 	if len(changes)>0 {
 		message:="Package versions changed after the update."
 		if otherChanges>0 { message=fmt.Sprintf("Selected package versions changed. %d other packages also changed.",otherChanges) }
-		return result{State:"installed",Message:message,Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot} }
-	return result{State:"noop",Message:"No package versions changed.",PackageOutput:packageOutput,Reboot:reboot}
+		return result{State:"installed",Message:message,Installed:limitReportText(strings.Join(changes,"\n"),15000),PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes} }
+	return result{State:"noop",Message:"No package versions changed.",PackageOutput:packageOutput,Reboot:reboot,Changes:list,Outcomes:outcomes}
 }
 
 // packageBase is the name of an installed package without its architecture.
@@ -1426,14 +1468,14 @@ func readInstalled(manager string, details map[string]installedPackage) (map[str
 }
 
 func parseInstalled(manager,out string,details map[string]installedPackage) map[string]string {
-	versions:=map[string]string{}
+	versions:=map[string]string{}; held:=false
 	add:=func(name,version,arch,owner string) {
 		if name=="" || version=="" { return }
 		versions[name]=version
 		if details==nil { return }
 		owner=strings.TrimSpace(strings.SplitN(owner,"<",2)[0])
 		if owner=="(none)" || strings.Contains(owner,"@") || len(owner)>160 { owner="" }
-		p:=installedPackage{Arch:arch}
+		p:=installedPackage{Arch:arch,Held:held}
 		if manager=="apt-get" || manager=="apk" { p.Maintainer=owner } else { p.Vendor=owner }
 		details[name]=p
 	}
@@ -1457,6 +1499,7 @@ func parseInstalled(manager,out string,details map[string]installedPackage) map[
 		fields:=strings.SplitN(line,"\t",5)
 		if manager=="apt-get" {
 			if len(fields)<3 || len(fields[0])<2 || fields[0][1]!='i' { continue }
+			held=fields[0][0]=='h' // apt-mark hold
 			fields=fields[1:]
 		}
 		if len(fields)<2 { continue }
@@ -1510,29 +1553,32 @@ func collectInventory() (inventory,error) {
 	installed,installedErr:=readInstalled(manager,details); if installedErr!=nil { snap.Notes=append(snap.Notes,"Installed package inventory could not be read."); snap.UpdateState="error" }
 	latest:=map[string]update{}
 	packageLatest:=map[string]string{}
+	current:=map[string]bool{}
 	switch manager {
 	case "apt-get":
-		aptInventory(&snap,installed,latest,packageLatest,os.Getenv("PATCHPLAN_INDEX_FRESH")=="true")
+		aptInventory(&snap,installed,latest,packageLatest,current,os.Getenv("PATCHPLAN_INDEX_FRESH")=="true")
 	case "apk":
 		out,e:=runCommand([]string{"apk","--no-network","version","-v"},60*time.Second)
 		fresh:=os.Getenv("PATCHPLAN_INDEX_FRESH")=="true"
 		for _,line:=range strings.Split(out,"\n") { f:=strings.Fields(line); if len(f)<3||f[1]!="<"&&f[1]!="=" { continue }; for name,current:=range installed { if f[0]==name+"-"+current { if fresh { packageLatest[name]=f[2] }; if fresh&&e==nil&&f[1]=="<" { latest[name]=update{ID:name,Name:name,Current:current,Candidate:f[2]} }; break } } }
+		if fresh { apkPolicy(installed,latest,current) }
 		snap.Repos=apkRepositories()
 		if os.Getenv("PATCHPLAN_INDEX_FRESH")!="true" { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"APK could not refresh all repository indexes.") } else { snap.UpdateState="ok" }; if e!=nil { snap.UpdateState="error"; snap.Notes=append(snap.Notes,"APK could not check package versions.") }
 		if len(snap.Repos)==0 { snap.RepoState="partial"; snap.Notes=append(snap.Notes,"APK repository configuration could not be read.") } else { snap.RepoState="ok" }
 	case "dnf","dnf5":
 		dnfInventory(&snap,installed,latest,packageLatest,manager,os.Getenv("PATCHPLAN_INDEX_FRESH")=="true")
+		for name,version:=range installed { if _,offered:=latest[name]; !offered&&snap.UpdateState=="ok"&&packageLatest[name]==version { current[name]=true } }
 	case "zypper":
 		fresh:=os.Getenv("PATCHPLAN_INDEX_FRESH")=="true"
 		out,e:=runCommand([]string{"zypper","--non-interactive","--no-refresh","--xmlout","list-updates"},90*time.Second); snap.UpdateState="ok"; snap.RepoState="partial"
 		validExit:=e==nil; if e!=nil { var ee *exec.ExitError; validExit=errors.As(e,&ee)&&(ee.ExitCode()==100||ee.ExitCode()==101) }
 		if validExit { if offers,ok:=zypperOffers(out); !ok { snap.UpdateState="partial" } else if fresh { for _,u:=range offers { id:=u.Name+"."+u.Arch; latest[id]=update{ID:u.Name,Name:id,Current:u.Old,Candidate:u.Edition,Source:u.Source.Alias}; packageLatest[id]=u.Edition } } else { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"Zypper could not verify current repository metadata.") } } else { snap.UpdateState="error"; snap.Notes=append(snap.Notes,"Zypper could not check for updates.") }
-		if repos,reposErr:=zypperRepositories(); reposErr==nil&&len(repos)>0 { snap.Repos=repos; snap.RepoState="ok" } else { snap.RepoState="error"; snap.Notes=append(snap.Notes,"Zypper repositories could not be read.") }
+		if repos,addresses,reposErr:=zypperRepositories(); reposErr==nil&&len(repos)>0 { snap.Repos=repos; for id,u:=range latest { u.Origin=originOf([]string{u.Source},addresses); latest[id]=u }; if snap.UpdateState=="ok" { zypperCurrent(installed,latest,current,details) }; snap.RepoState="ok" } else { snap.RepoState="error"; snap.Notes=append(snap.Notes,"Zypper repositories could not be read.") }
 	}
 	if installedErr!=nil { snap.UpdateState="error"; snap.PackageComparison=false }
 	for _,u:=range latest { snap.Updates=append(snap.Updates,u) }; sort.Slice(snap.Updates,func(i,j int)bool{return snap.Updates[i].ID<snap.Updates[j].ID}); snap.Total=len(snap.Updates); if snap.Total>500 { snap.Updates=snap.Updates[:500]; snap.Truncated=true; if snap.UpdateState!="error" { snap.UpdateState="partial" } }
 	rows:=make([]installedPackage,0,min(len(installed),2500)); keys:=make([]string,0,len(installed)); for name:=range installed { keys=append(keys,name) }; sort.Strings(keys)
-	for _,name:=range keys { if len(rows)>=2500 { break }; p:=details[name]; p.Name=name; p.Installed=installed[name]; p.Comparison="unknown"; candidate:=packageLatest[name]; if candidate=="" { if u,ok:=latest[name]; ok { candidate=u.Candidate } }; if candidate!="" { p.Latest=candidate; if candidate==p.Installed { p.Comparison="current" } else { p.Comparison="different" } }; rows=append(rows,p) }
+	for _,name:=range keys { if len(rows)>=2500 { break }; p:=details[name]; p.Name=name; p.Installed=installed[name]; p.Current=current[name]&&installedErr==nil; p.Comparison="unknown"; candidate:=packageLatest[name]; if candidate=="" { if u,ok:=latest[name]; ok { candidate=u.Candidate } }; if candidate!="" { p.Latest=candidate; if candidate==p.Installed { p.Comparison="current" } else { p.Comparison="different" } }; rows=append(rows,p) }
 	state:="ok"; if installedErr!=nil { state="error" } else if len(installed)>len(rows) { state="partial" }
 	snap.InstalledPackages=map[string]any{"state":state,"total":len(installed),"rows":rows}; snap.PackageComparison=installedErr==nil
 	if len(snap.Notes)>12 { snap.Notes=snap.Notes[:12] }
@@ -1562,6 +1608,8 @@ func dnfInventory(snap *inventory,installed map[string]string,updates map[string
 			if len(fields)==4&&packageRE.MatchString(fields[0]) { id=fields[0]+"."+fields[1]; candidate=fields[2]; source=fields[3]
 			} else if len(fields)==3&&strings.Contains(fields[0],".") { id,candidate,source=fields[0],fields[1],fields[2] } else { continue }
 			if markSecurity { security[id]=true; continue }
+			// DNF 4 lists a version once for every repository that has it, and takes any of them.
+			if known,ok:=updates[id]; ok&&known.Candidate==candidate&&!slices.Contains(strings.Split(known.Source,", "),source) { list:=append(strings.Split(known.Source,", "),source); sort.Strings(list); source=strings.Join(list,", ") }
 			updates[id]=update{ID:id,Name:id,Current:installed[id],Candidate:candidate,Source:source}; count++
 		}
 		return count
@@ -1571,7 +1619,8 @@ func dnfInventory(snap *inventory,installed map[string]string,updates map[string
 	if updateErr!=nil { var exit *exec.ExitError; validCheck=errors.As(updateErr,&exit)&&exit.ExitCode()==100 }
 	if validCheck {
 		if securityErr==nil||exitCode(securityErr)==100 { parseUpdates(securityOut,true) } else { snap.Notes=append(snap.Notes,"DNF could not identify security updates.") }
-		for id,item:=range updates { item.Security=security[id]; updates[id]=item }
+		addresses:=dnfAddresses(dnfRepositoryFolders)
+		for id,item:=range updates { item.Security=security[id]; item.Origin=originOf(strings.Split(item.Source,", "),addresses); updates[id]=item }
 		if !fresh { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"DNF could not refresh all repository metadata.")
 		} else if updateErr!=nil&&parsed==0 { snap.UpdateState="partial"; snap.Notes=append(snap.Notes,"DNF found updates that could not be parsed.")
 		} else { snap.UpdateState="ok" }
@@ -1588,7 +1637,7 @@ func dnfInventory(snap *inventory,installed map[string]string,updates map[string
 	} else { snap.RepoState="ok" }
 	keys:=make([]string,0,len(installed)); for name:=range installed { keys=append(keys,name) }; sort.Strings(keys); if len(keys)>2500 { keys=keys[:2500] }
 	for start:=0;start<len(keys);start+=200 {
-		end:=min(start+200,len(keys)); args:=append([]string{manager,"-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}"},keys[start:end]...)
+		end:=min(start+200,len(keys)); args:=append([]string{manager,"-q","repoquery","--available","--latest-limit=1","--queryformat","%{name}.%{arch}\t%{evr}\n"},keys[start:end]...) // DNF 5 ends no line by itself
 		versions,err:=runCommand(args,45*time.Second); if err!=nil { snap.Notes=append(snap.Notes,"DNF could not look up latest versions for all installed packages."); continue }
 		for _,line:=range strings.Split(versions,"\n") { fields:=strings.SplitN(line,"\t",2); if len(fields)!=2||fields[0]==""||fields[1]=="" { continue }; value:=strings.TrimPrefix(fields[1],"0:"); if fresh&&packageLatest[fields[0]]=="" { packageLatest[fields[0]]=value } }
 	}
@@ -1596,7 +1645,7 @@ func dnfInventory(snap *inventory,installed map[string]string,updates map[string
 
 func exitCode(err error) int { var exit *exec.ExitError; if errors.As(err,&exit) { return exit.ExitCode() }; return -1 }
 
-func aptInventory(snap *inventory,installed map[string]string,updates map[string]update,packageLatest map[string]string,fresh bool) {
+func aptInventory(snap *inventory,installed map[string]string,updates map[string]update,packageLatest map[string]string,current map[string]bool,fresh bool) {
 	out,updateErr:=runCommand([]string{"apt","list","--upgradable"},45*time.Second)
 	unparsed:=false
 	for _,line:=range strings.Split(out,"\n") {
@@ -1632,11 +1681,13 @@ func aptInventory(snap *inventory,installed map[string]string,updates map[string
 	requested:=keys; if len(requested)>2500 { requested=requested[:2500] }
 	type policyRow struct { Name,Installed,Candidate,Latest,LatestSource string; InstalledRepos,UpdateRepos []int }
 	rowsByName:=map[string]*policyRow{}
+	origins:=map[string]map[string][]string{}
 	missed:=0
 	for start:=0;start<len(requested);start+=200 {
 		end:=min(start+200,len(requested)); args:=append([]string{"apt-cache","policy"},requested[start:end]...)
 		output,e:=runCommand(args,45*time.Second); if e!=nil { missed+=end-start; continue }
 		var current *policyRow; version:=""
+		noteOrigins(output,origins)
 		for _,line:=range strings.Split(output,"\n") {
 			if m:=aptPolicyPackageRE.FindStringSubmatch(line); len(m)==3 {
 				name:=m[1]; if name=="" { name=m[2] }; current=&policyRow{Name:name,InstalledRepos:[]int{},UpdateRepos:[]int{}}; rowsByName[name]=current; version=""; continue
@@ -1665,7 +1716,9 @@ func aptInventory(snap *inventory,installed map[string]string,updates map[string
 		if fresh&&row.Latest!="" { packageLatest[name]=row.Latest }
 		comparison:="unknown"; if fresh&&row.Latest!=""&&row.Installed!="" { if debianVersionCompare(row.Installed,row.Latest)==0 { comparison="current" } else { comparison="different" } }
 		candidate:=row.Candidate
-		if offer,ok:=updates[name]; ok { candidate=offer.Candidate }
+		if offer,ok:=updates[name]; ok { candidate=offer.Candidate
+			for key,same:=range updates { if same.Name==offer.Name&&same.Candidate==offer.Candidate { same.Origin=strings.Join(origins[name][offer.Candidate],","); updates[key]=same } }
+		} else if fresh&&row.Candidate!=""&&row.Candidate==installed[name]&&len(origins[name][row.Candidate])>0 { current[name]=true }
 		rows=append(rows,repoPackage{Name:name,Installed:row.Installed,Candidate:candidate,Latest:row.Latest,LatestSource:row.LatestSource,Comparison:comparison,InstalledRepos:row.InstalledRepos,UpdateRepos:row.UpdateRepos})
 	}
 	state:="ok"; if reposErr!=nil { state="error" } else if !fresh||missed>0||len(keys)>len(requested)||len(rows)>2500||repoTruncated { state="partial" }
@@ -1687,13 +1740,14 @@ func apkRepositories() []map[string]string {
 	return rows
 }
 
-func zypperRepositories() ([]map[string]string,error) {
-	out,err:=runCommand([]string{"zypper","--non-interactive","--no-refresh","--xmlout","repos","--uri"},45*time.Second); if err!=nil { return nil,err }
+func zypperRepositories() ([]map[string]string,map[string][]string,error) {
+	out,err:=runCommand([]string{"zypper","--non-interactive","--no-refresh","--xmlout","repos","--uri"},45*time.Second); if err!=nil { return nil,nil,err }
 	var doc struct { Repos []struct { Alias string `xml:"alias,attr"`; Name string `xml:"name,attr"`; Enabled string `xml:"enabled,attr"`; URL string `xml:"url"` } `xml:"repo-list>repo"` }
-	if err=xml.Unmarshal([]byte(out),&doc); err!=nil { return nil,err }
+	if err=xml.Unmarshal([]byte(out),&doc); err!=nil { return nil,nil,err }
+	addresses:=map[string][]string{}; for _,repo:=range doc.Repos { addresses[repo.Alias]=append(addresses[repo.Alias],repo.URL) }
 	rows:=make([]map[string]string,0,len(doc.Repos))
 	for _,repo:=range doc.Repos { status:="Disabled"; if repo.Enabled=="1" { status="Enabled" }; rows=append(rows,map[string]string{"kind":"Zypper","name":repo.Alias,"suite":repo.Name,"address":httpOrigin(repo.URL),"status":status}); if len(rows)>=100 { break } }
-	return rows,nil
+	return rows,addresses,nil
 }
 
 func containsIndex(values []int,wanted int) bool { for _,value:=range values { if value==wanted { return true } }; return false }

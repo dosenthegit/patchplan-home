@@ -209,6 +209,20 @@ export function jobWait(row, time) {
     full ? (full.over ? 'This host has more jobs than its queue allows: '+full.waiting+' waiting, the limit is '+full.limit+'. All of them are kept.' : 'The queue of this host is full (limit '+full.limit+').')+
       ' A new job is refused until there is room.' : ''].filter(Boolean).join(' ')};
 }
+const outcomeTexts = {updated:'updated',current:'already current',unchanged:'not updated',other:'another version is installed',offered:'offered, not started',
+  missing:'not installed on this host',held:'locked or excepted on this host',source:'offered from another source',unknown:'the host cannot confirm its state'};
+/** One line for each named package of a job. */
+export function packageLines(report) {
+  return (report?.outcomes ?? []).map(o=>[o.id, Object.hasOwn(outcomeTexts,o.state) ? outcomeTexts[o.state] : o.state,
+    o.from && o.to && o.from!==o.to ? o.from+' → '+o.to : o.to || o.from || ''].filter(Boolean).join(' · '));
+}
+// What a job is approved for, in the words of the forms and of every list.
+export const intentTexts = {
+  latest:['Latest allowed version','Updates the selected packages to the latest version that the host allows when the job runs. The version shown now can change. The package, its architecture and its source cannot.'],
+  exact:['Exact version','Installs exactly this version from this source, or nothing.'],
+  all:['All available updates','Installs whatever the host offers when it starts, within its local rights and exceptions.']
+};
+export const intentLabel = intent => Object.hasOwn(intentTexts,intent) ? intentTexts[intent][0] : '';
 /** Why a result shows no output of the package manager. */
 export function noOutput(report) {
   return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
