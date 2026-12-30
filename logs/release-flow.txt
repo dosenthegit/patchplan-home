@@ -1,8 +1,0 @@
-PASS (simulated): the weekly scan takes the newest published digest only when ledger, registry, release and attestation agree; a finding, an old database and a release without its ledger entry stop it
-PASS (simulated): one start leads from green CI to a published release and its ledger pull request, without an ID, a manual test or a write to main; the identity is reserved before the first public byte
-PASS (simulated): five releases under one approved policy, each with two approvals: the first, a server patch, a dependency and a new base image with byte-identical packages, and changed agents with a new package version; a repeated version and changed agents without a new version are refused
-PASS (simulated): 10 interruptions of the publication: the same run completes the same bytes, nothing is overwritten, another run is refused
-PASS (simulated): an image without a finished release blocks the next version until its identity is in the ledger; then changed packages under the same agent version are refused and unchanged ones are accepted
-PASS (simulated): the ledger entry in the version pull request of the next release is enough; an entry that is removed or changed on the way is refused
-PASS (simulated): 167 releases with a wrong start, CI, attestation, artifact, scan, registry, policy or version are refused by the real scripts, and nothing becomes public
-exit 0

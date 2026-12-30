@@ -1,2 +1,0 @@
-PASS: two clean builds identical (16 files) with go1.27.5
-exit 0

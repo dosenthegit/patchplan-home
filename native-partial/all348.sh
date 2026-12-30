@@ -1,6 +1,0 @@
-# $1: source tree. The same test program with every real package manager.
-. /tmp/env341.sh; python3 /tmp/ev/src348/stages.py; cd $1/agents/go && CGO_ENABLED=0 go test -c -o /tmp/rpmimg/real.test . || exit 1
-for id in ${2:-ubuntu fedora fedora-dnf5 opensuse-leap alpine-3.22 alpine-3.23}; do img=pph-rpm; a=${id%-dnf5}; case $id in ubuntu) img=pph-ubuntu:noble; a=;; fedora-dnf5) img=pph-dnf5:ok;; alpine*) img=pph-alpine:${id#alpine-};; esac
-echo "=== $id"
-case $id in alpine*) timeout 240 docker run --rm --network none -v /tmp/rpmimg:/t:ro -v /tmp/alp/stages:/stages:ro $img sh -c "apk --version; adduser -S -H -s /sbin/nologin patchplan-home-scan; addgroup -S patchplan-home-scan; adduser patchplan-home-scan patchplan-home-scan; mkdir -p /srv/x; cp /t/real.test /srv/x/; chmod 755 /srv /srv/x /srv/x/real.test; cp /stages/key/*.pub /etc/apk/keys/; /srv/x/real.test -test.v -test.run TestRealLatest" 2>&1
-;; *) timeout 240 docker run --rm -v /tmp/rpmimg:/t:ro $img bash -c "rm -rf /opt/r /opt/q /tmp/b /etc/dnf/dnf.conf; rpm -e --nodeps \$(rpm -qa) 2>/dev/null; sed 's/TestRealManager/TestRealLatest/' /t/run.sh > /tmp/run.sh; bash /tmp/run.sh $a" 2>&1;; esac | cut -c1-900 | grep -E "real_latest|===|^---|^ok|FAIL|PASS|rror|apk-tools" | grep -v "====="; done

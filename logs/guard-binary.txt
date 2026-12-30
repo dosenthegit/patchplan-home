@@ -1,4 +1,0 @@
-Guard of b55b5e7 built like the Dockerfile (without Git beside it), and the published 3.3.0 programs:
-linux-amd64 fb1201b339da28bcd14573b191652b985addb63dce9e565db9174e926f215732 identical
-linux-arm64 949360865729e3c61834c9e00d4c89191647d3c598a84413847c6803be8dc68a identical
-windows-amd64 0de8c8c59d53cd300656dda3b26fc9c0fb3396a996d9c1ac7c1db9fda862dd82 identical
