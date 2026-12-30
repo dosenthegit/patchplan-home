@@ -20,4 +20,12 @@ for(const change of [{packages:25},{packages:0,total:0},{reported:1},{contact:'O
   assert.equal(count('Healthy',change),4);
 }
 assert.equal(count('Failed',{scan:'Failed'}),1);
+// A result that a later clean inventory has settled needs nobody. The server never says so of an unknown outcome.
+for(const job of ['failed','action','missed']){
+  assert.equal(count('Needs attention',{job}),1);
+  assert.equal(count('Needs attention',{job,jobResolved:true}),0);
+  assert.equal(count('Healthy',{job,jobResolved:true}),5);
+  assert.equal(count('Failed',{job,jobResolved:true}),0);
+}
+assert.equal(count('Needs attention',{job:'action',jobResolved:true,contact:'Offline'}),1);
 console.log('Operations health checks passed');

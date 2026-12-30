@@ -1,8 +1,8 @@
-# Patchplan Home Edition 3.4.1
+# Patchplan Home Edition
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**The latest official production release is 3.4.1, published on 30 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.1) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-340-to-341). 3.4.1 changes the server, both agents and the packages; Guard stays 3.3.0. The database gets a new schema: read the upgrade guide first, because going back needs more than the earlier image. The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+**The latest official production release is 3.4.1, published on 30 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.1) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-340-to-341). 3.4.1 changes the server, both agents and the packages; Guard stays 3.3.0. The database gets a new schema: read the upgrade guide first, because going back needs more than the earlier image. The source on `main` can be ahead of the published release; the [changelog](CHANGELOG.md) says which version is not published yet. The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
 
 3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 

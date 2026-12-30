@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.4.2 — not published yet
+
+Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-341-to-342).
+
+### Jobs and schedules
+
+- **A restart is no longer lost behind a failed inventory scan.** The Linux agent does not read the answer to the report of a failed scan. A restart that became due during the scan was counted as running, was never carried out and blocked the host. That report now gets no job; the next normal contact does.
+- After a longer stop of the server a rollout whose pilot missed its start is paused before the next start of the same schedule is made. Before, that next start could begin although the schedule was paused.
+- A pilot whose job ended because the ordered versions had been installed meanwhile asks for the new inventory that it needs. Before, the other hosts could wait for it until the start window closed, and the rollout was then paused.
+- Cancelling or deleting a schedule, and restoring a backup, also ends the wait for its pilot. It no longer pauses the schedule later.
+- A schedule cannot be given a start that it already had, for example after the clock was set back (409). Before, one such schedule stopped every schedule from starting.
+- Editing a daily or weekly schedule right before the change to summer time keeps its time of day.
+
+### Pages
+
+- *Operations* shows an old *Failed*, *Action required* or *Start window missed* as *Resolved* when a later complete inventory offers no updates, or the host has restarted since a failed restart. It is no longer counted under *Needs attention*. The Dashboard already did so for the state of a host; its number of failed jobs now does it too. The history keeps the result, and an unknown outcome still has to be verified.
+- *Schedules* shows *Completed with issues*, *Awaiting pilot verification* and *Pilot rollout paused* for the schedule itself, not *Completed* or *Cancelled*.
+- *View host results* reads the queue lengths once for a page instead of once for each waiting host.
+
 ## 3.4.1 — 2026-12-30
 
 Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchanged. Agent protocol 1 with optional additions; database schema 3. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-340-to-341).

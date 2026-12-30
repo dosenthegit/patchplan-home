@@ -1,6 +1,6 @@
 {
   "name": "patchplan-home",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "agentVersion": "3.4.1",
   "components": {
     "linux": "3.4.1",

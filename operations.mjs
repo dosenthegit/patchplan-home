@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {timeZone} from './timezone.mjs';
-import {inventoryMaxAge,inventoryChangingStates,updateIdentity} from './inventory.mjs';
+import {completeInventory,inventoryMaxAge,inventoryChangingStates,updateIdentity} from './inventory.mjs';
 import {applicationKey} from './windows-central.mjs';
 
 const day=86400000;
@@ -423,7 +423,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       FROM runner_inventory i`).all();
     const key=r=>r.host+'|'+r.channel;
     const scans=new Map(inventory.map(r=>[key(r),r]));
-    const jobs=new Map(q(`SELECT host,channel,state,finished,started FROM (SELECT *,row_number() OVER(PARTITION BY host,channel
+    const jobs=new Map(q(`SELECT host,channel,state,finished,started,(SELECT action FROM schedule_run WHERE id=run_id) action FROM (SELECT *,row_number() OVER(PARTITION BY host,channel
       ORDER BY state IN ('unknown','running') DESC,coalesce(finished,started,0) DESC,rowid DESC) pos FROM schedule_result WHERE state<>'waiting') WHERE pos=1`).all().map(r=>[key(r),r]));
     const installs=new Map(q(`SELECT host,channel,state,finished FROM (
       SELECT q.host,q.channel,q.state,q.finished,row_number() OVER(PARTITION BY q.host,q.channel ORDER BY q.finished DESC,q.rowid DESC) pos
@@ -432,6 +432,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     const age=new Map(q(`SELECT host,channel,min(first_seen) oldest,count(*) outstanding,
       sum(first_seen<=? - (CASE WHEN security THEN ? ELSE ? END)*86400000) overdue FROM offer_history WHERE resolved IS NULL GROUP BY host,channel`)
       .all(now,config.securityDays,config.days).map(r=>[key(r),r]));
+    const boots=new Map(q('SELECT host,boot FROM host_boot').all().map(r=>[r.host,r.boot]));
+    // The rule of the Dashboard: an old result needs nobody any more when a complete inventory from after it offers
+    // nothing, or for a restart when the host has started since. An unknown outcome always needs somebody.
+    const resolved=(r,row,job)=>Boolean(job && ['failed','action','missed'].includes(job.state) && (job.action==='reboot' ? boots.get(r.host)>job.finished :
+      row?.total===0 && row.received>job.finished && completeInventory({...row,active:r.last_seen>=row.received,after_patch:!row.outdated},now)));
     return active.filter(r=>byId.has(r.host)).map(r=>{
       const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),a=age.get(key(r));
       const contact=r.missing?'Missing':!r.last_seen?'Never':now-r.last_seen>(data.threshold||48)*3600000?'Offline':'Reporting';
@@ -439,7 +444,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
         now-row.received>inventoryMaxAge?'Stale':row.update_state!=='ok'?row.update_state:row.truncated||row.coverage==='partial'?'Limited':'Current';
       return {id:h.id,name:h.name,team:h.team,system:h.system,group:h.group,channel:r.channel,contact,seen:r.last_seen,scan,truncated:row?.truncated===1,
         received:row?.received,packages:row?.collected,total:row?.expected,coverage:row?.coverage,offers:row?.offers,reported:row?.total,
-        installation:installs.get(key(r))?.state,installedAt:installs.get(key(r))?.finished,job:job?.state||'None',jobTime:job?.finished||job?.started,overdue:a?.overdue||0,oldest:a?Math.floor((now-a.oldest)/day):null,
+        installation:installs.get(key(r))?.state,jobResolved:resolved(r,row,job),installationResolved:resolved(r,row,installs.get(key(r))),installedAt:installs.get(key(r))?.finished,job:job?.state||'None',jobTime:job?.finished||job?.started,overdue:a?.overdue||0,oldest:a?Math.floor((now-a.oldest)/day):null,
         window:windowOpen(h,config.windows,now)};
     });
   }
