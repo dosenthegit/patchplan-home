@@ -230,6 +230,10 @@ func planLatest(o job, selected []string, versions, installed map[string]string,
 	if err != nil {
 		return orBusyPointer(o, result{State: "action", Code: "PLAN_NOT_ALLOWED", Message: "APK finds no way to update the selected packages. Nothing was started.", PackageOutput: packageLog(out), Outcomes: outcomes})
 	}
+	return checkPlan(out, versions, installed, excluded, outcomes)
+}
+
+func checkPlan(out string, versions, installed map[string]string, excluded []string, outcomes []outcome) *result {
 	to := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
@@ -396,7 +400,8 @@ func fromSources(manager string, offers []update, o job, versions map[string]str
 
 // --- Where an offer comes from ------------------------------------------------------------------------------
 
-// fingerprint of the address of a repository. Credentials and options in it are left out before.
+// fingerprint of the address of a repository, without a user name and password in it. What follows a "?" counts: the
+// repositories of Fedora differ in nothing else.
 func fingerprint(address string) string {
 	address = strings.Join(strings.Fields(address), " ")
 	if address == "" {
@@ -404,7 +409,7 @@ func fingerprint(address string) string {
 	}
 	head, rest, _ := strings.Cut(address, " ")
 	if u, err := url.Parse(head); err == nil {
-		u.User, u.RawQuery, u.Fragment = nil, "", ""
+		u.User, u.Fragment = nil, ""
 		head = strings.TrimRight(u.String(), "/")
 	}
 	sum := sha256.Sum256([]byte(head + " " + rest))
@@ -505,39 +510,42 @@ func apkPolicy(installed map[string]string, updates map[string]update, current m
 	keys := sortedKeys(installed)
 	for start := 0; start < len(keys); start += 200 {
 		out, err := runCommand(append([]string{"apk", "--no-network", "policy"}, keys[start:min(start+200, len(keys))]...), 45*time.Second)
-		if err != nil {
-			continue
+		if err == nil {
+			readPolicy(out, installed, updates, current)
 		}
-		name, version := "", ""
-		from := map[string]map[string][]string{}
-		for _, line := range strings.Split(out, "\n") {
-			switch text := strings.TrimSpace(line); {
-			case strings.HasSuffix(line, " policy:"):
-				name, version = strings.TrimSuffix(line, " policy:"), ""
-				from[name] = map[string][]string{}
-			case strings.HasPrefix(line, "    ") && name != "" && version != "":
-				if text != "lib/apk/db/installed" && text != "usr/lib/apk/db/installed" {
-					from[name][version] = append(from[name][version], text)
-				}
-			case strings.HasPrefix(line, "  ") && strings.HasSuffix(text, ":"):
-				version = strings.TrimSuffix(text, ":")
+	}
+}
+
+func readPolicy(out string, installed map[string]string, updates map[string]update, current map[string]bool) {
+	name, version := "", ""
+	from := map[string]map[string][]string{}
+	for _, line := range strings.Split(out, "\n") {
+		switch text := strings.TrimSpace(line); {
+		case strings.HasSuffix(line, " policy:"):
+			name, version = strings.TrimSuffix(line, " policy:"), ""
+			from[name] = map[string][]string{}
+		case strings.HasPrefix(line, "    ") && name != "" && version != "":
+			if text != "lib/apk/db/installed" && text != "usr/lib/apk/db/installed" {
+				from[name][version] = append(from[name][version], text)
 			}
+		case strings.HasPrefix(line, "  ") && strings.HasSuffix(text, ":"):
+			version = strings.TrimSuffix(text, ":")
 		}
-		for name, versions := range from {
-			if u, ok := updates[name]; ok {
-				sources, origins := []string{}, []string{}
-				for _, repository := range versions[u.Candidate] {
-					if !strings.HasPrefix(repository, "@") {
-						sources, origins = append(sources, apkName(repository)), append(origins, fingerprint(repository))
-					}
+	}
+	for name, versions := range from {
+		if u, ok := updates[name]; ok {
+			sources, origins := []string{}, []string{}
+			for _, repository := range versions[u.Candidate] {
+				if !strings.HasPrefix(repository, "@") {
+					sources, origins = append(sources, apkName(repository)), append(origins, fingerprint(repository))
 				}
-				sort.Strings(sources)
-				sort.Strings(origins)
-				u.Source, u.Origin = strings.Join(slices.Compact(sources), ", "), strings.Join(slices.Compact(origins), ",")
-				updates[name] = u
-			} else if len(versions[installed[name]]) > 0 {
-				current[name] = true
 			}
+			sort.Strings(sources)
+			sort.Strings(origins)
+			u.Source, u.Origin = strings.Join(slices.Compact(sources), ", "), strings.Join(slices.Compact(origins), ",")
+			updates[name] = u
+		} else if len(versions[installed[name]]) > 0 {
+			current[name] = true
 		}
 	}
 }
