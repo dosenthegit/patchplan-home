@@ -123,6 +123,18 @@ export function nextDue(wall, repeat, after) {
     }
   }
 }
+// The edit form must show the nominal recurrence, even if the next occurrence
+// moves across a daylight-saving gap. The run list still shows the real instant.
+function editWall(plan) {
+  if (plan.next_due===null) return '';
+  const actual=wallTime(plan.next_due);
+  if (plan.repeat==='once') return plan.wall && wallToInstant(plan.wall)===plan.next_due ? plan.wall : actual;
+  const nominal=actual.slice(0,10)+plan.wall.slice(10);
+  if (actual===nominal || wallToInstant(nominal)===plan.next_due) return nominal;
+  // A forward change can also cross midnight.
+  const dayBefore=new Date(Date.parse(nominal+':00Z')-86400000).toISOString().slice(0,16);
+  return wallToInstant(dayBefore)===plan.next_due ? dayBefore : actual;
+}
 function dstNotice(wall) {
   const resolved = typeof wall==='string' ? resolveWall(wall) : null;
   return resolved?.shiftedMinutes ? `${wall.replace('T',' ')} does not exist in ${timeZone} because of the daylight-saving change. The job starts ${resolved.shiftedMinutes} minutes later, at ${wallTime(resolved.instant).replace('T',' ')}.` : undefined;
@@ -631,6 +643,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const current = existingPlan(body.id);
       requireRevision(current,body.revision);
       const fields = planValues(body,now,current), intent = planIntent(body,fields[3],fields[4],current);
+      if (fields.at(-1)!==null && query('SELECT 1 FROM schedule_run WHERE plan_id=? AND due=?').get(current.id,fields.at(-1)))
+        throw new InputError('This schedule already ran at that time. Choose a different start.',409);
       // The order stays for the versions that were chosen, also with another time or fewer hosts.
       if (!current.membership && intent===current.intent && fields[3]===current.action && fields[4]===current.packages)
         fields[5]=withVersions(fields[5],new Map(JSON.parse(current.targets).map(t=>[t.id,{version:t.version,exact:t.exact}])));
@@ -647,6 +661,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const plan = existingPlan(body.id);
       if (deleting || body.revision !== undefined) requireRevision(plan,body.revision);
       query('UPDATE schedule_plan SET cancelled=1,deleted=?,next_due=NULL,revision=revision+1 WHERE id=?').run(deleting ? 1 : 0,plan.id);
+      // End only pending gates. Already claimed jobs keep their own outcome.
+      query("UPDATE pilot_gate SET state='cancelled' WHERE state='pending' AND run_id IN (SELECT id FROM schedule_run WHERE plan_id=?)").run(plan.id);
       const ended=query(`UPDATE schedule_result SET state='cancelled',finished=?,reservation=NULL,reservation_expires=NULL
         WHERE state='waiting' AND run_id IN (SELECT id FROM schedule_run WHERE plan_id=?) RETURNING host,channel,attempt_count`).all(now,plan.id);
       for (const row of ended) if (row.attempt_count) recordAgentEvent(row,now,'job cancelled',plan.name+': cancelled while it waited for the package manager. No further attempt.');
@@ -697,6 +713,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         }
         const insert = query('INSERT INTO schedule_result (run_id,host,hostname,channel,state,finished,target_order) VALUES (?,?,?,?,?,?,?)');
         for (const dueAt of starts) {
+          // An old saved start may already exist after a clock rollback.
+          if (query('SELECT 1 FROM schedule_run WHERE plan_id=? AND due=?').get(plan.id,dueAt)) continue;
           const run = randomUUID(), deadline = dueAt+duration;
           query('INSERT INTO schedule_run (id,plan_id,due,deadline,name,action,packages,parallel,host_delay_minutes,intent) VALUES (?,?,?,?,?,?,?,?,?,?)')
             .run(run,plan.id,dueAt,deadline,plan.name,plan.action,plan.packages,plan.parallel,plan.host_delay_minutes,plan.intent);
@@ -719,7 +737,11 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
               recordAgentEvent({host:target.id,channel:target.channel},now,'queue full',plan.name+': not queued. '+localResultMessages.QUEUE_LIMIT);
             }
           }
-          if (pilotMissing) pauseRollout({id:run,plan_id:plan.id},now);
+          if (pilotMissing || (pilots.length && deadline<=now)) {
+            pauseRollout({id:run,plan_id:plan.id},now);
+            // Do not create a second, dispatchable start for a plan just paused.
+            break;
+          }
         }
 
       }
@@ -1057,6 +1079,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       if (!runner.local_hold) refreshForRetry(runner,now);
       if (body.agentVersion!==undefined && !hasResult && patchChannels.includes(runner.channel) && inventory.outgrown(runner)) queueInventory(runner.host,runner.channel,now);
       const inventoryFields = { inventoryDue:inventory.due(runner,now,body) && present(), inventoryAccepted, inventoryFailureRecorded, ...(body.jobAttemptsV1===true?{jobAttemptsV1:true}:{}), ...(body.jobIntentV1===true?{jobIntentV1:true}:{}) };
+      // A failure-only poll can be sent by an agent that discards the reply.
+      // Never hand out work or start a legacy job on that response.
+      if (inventoryFailureRecorded) return {job:null,...inventoryFields};
       if (inventoryAccepted) reviewPilots(now);
       const candidate=runner.local_hold?null:nextJob(runner.host,runner.channel,now,capable);
       const patchBlocked=candidate && patchChannels.includes(candidate.action) &&
@@ -1268,11 +1293,17 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const plans = query(`SELECT p.*,
       EXISTS(SELECT 1 FROM schedule_run r JOIN schedule_result q ON q.run_id=r.id WHERE r.plan_id=p.id AND q.state='waiting') AS waiting,
       EXISTS(SELECT 1 FROM schedule_run r JOIN schedule_result q ON q.run_id=r.id WHERE r.plan_id=p.id AND q.state='running') AS running
+      ,(SELECT g.state FROM schedule_run r LEFT JOIN pilot_gate g ON g.run_id=r.id
+        WHERE r.plan_id=p.id ORDER BY r.due DESC LIMIT 1) AS last_gate
+      ,EXISTS(SELECT 1 FROM schedule_result q WHERE q.run_id=(SELECT id FROM schedule_run WHERE plan_id=p.id ORDER BY due DESC LIMIT 1)
+        AND q.state IN ('action','failed','missed','unknown')) AS has_issues
       FROM schedule_plan p WHERE p.deleted=0 ORDER BY p.rowid DESC LIMIT 300`).all().map(row=>{
       const targets=planTargets(row);
       return {
       ...row,
-      status:row.cancelled ? 'cancelled' : row.next_due !== null ? 'active' : row.running ? 'running' : row.waiting ? 'waiting' : 'finished',
+      status:row.cancelled ? (row.last_gate==='paused'?'paused':'cancelled') :
+          row.last_gate==='pending' ? 'pilot' : row.next_due !== null ? 'active' :
+          row.running ? 'running' : row.waiting ? 'waiting' : row.has_issues ? 'issues' : 'finished',
       packages:JSON.parse(row.packages), targetCount:targets.length,targetIds:targets.map(t=>t.id),targetNames:targets.map(host=>host.name ?? hostInventory.find(item=>item.id===host.id)?.name), targets:undefined
       };
     });
@@ -1405,8 +1436,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       }
       if (path.endsWith('/poll') && typeof body.agentVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.agentVersion)) {
         if(body.reserveJob===true||Object.hasOwn(body,'permissions'))rememberPermissions(runner,body,secure,now,token);
-        query('UPDATE schedule_runner SET agent_version=?,guard_version=?,agent_api=?,job_attempts=?,last_seen=? WHERE host=? AND channel=?')
-          .run(body.agentVersion,typeof body.guardVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.guardVersion)?body.guardVersion:null,body.agentApi===1?1:null,Number(body.jobAttemptsV1===true && body.reserveJob===true),now,runner.host,runner.channel);
+        query('UPDATE schedule_runner SET agent_version=?,guard_version=?,agent_api=?,job_attempts=CASE WHEN ? THEN job_attempts ELSE ? END,last_seen=? WHERE host=? AND channel=?')
+          .run(body.agentVersion,typeof body.guardVersion==='string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(body.guardVersion)?body.guardVersion:null,body.agentApi===1?1:null,
+            Number(body.inventoryFailure!==undefined && body.reserveJob===undefined),Number(body.jobAttemptsV1===true && body.reserveJob===true),now,runner.host,runner.channel);
       }
       if (path.endsWith('/poll') && Object.hasOwn(body,'localHold')) {
         // Advisory only: the host enforces and releases its own hold. A reported hold stops
@@ -1439,7 +1471,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           // Reuse the existing SYSTEM evidence protocol. Never replace a live claim.
           query("UPDATE trivy_scan SET queued=coalesce(queued,?) WHERE host=? AND (lease IS NULL OR expires<=?)").run(now,runner.host,now);
         }
-        if (!reply.job && !reply.inventoryDue && !maintenanceRunning(runner.host) && (trivy.ready(runner.host,now) || centralTrivy && scanCapability && nextJob(runner.host,'trivy',now))) {
+        if (!reply.inventoryFailureRecorded && !reply.job && !reply.inventoryDue && !maintenanceRunning(runner.host) && (trivy.ready(runner.host,now) || centralTrivy && scanCapability && nextJob(runner.host,'trivy',now))) {
           reply.trivyDue=true;
           if (centralTrivy) reply.trivyMode='central';
         }
@@ -1631,7 +1663,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     if (path === '/api/schedule/plan' && method === 'GET') {
       tick(now);
       const plan = existingPlan(parameters.get('id'));
-      return {...plan, packages:JSON.parse(plan.packages), targets:planTargets(plan), pilots:JSON.parse(plan.pilots), membership:JSON.parse(plan.membership), nextWall:plan.next_due === null ? '' : wallTime(plan.next_due)};
+      return {...plan, packages:JSON.parse(plan.packages), targets:planTargets(plan), pilots:JSON.parse(plan.pilots), membership:JSON.parse(plan.membership), nextWall:editWall(plan)};
     }
     if (path === '/api/schedule/edit' && method === 'POST') return editPlan(body,now);
     if (path === '/api/schedule/cancel' && method === 'POST') return endPlan(body,now,false);

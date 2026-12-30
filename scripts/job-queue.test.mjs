@@ -12,7 +12,7 @@ import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
 import { reports } from '../reports.mjs';
 import { inflateSync } from 'node:zlib';
-import { jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
+import { runStatus, jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
 const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -1170,7 +1170,8 @@ test('K09: a start without eligible hosts is part of the history (S06)', t => {
   for (const gone of [['one'], ['one', 'two']]) { const g = setup(t, { hosts: ['one', 'two'] }), b = g.agent('two'); b.poll(); const plan = g.order('linux', ['one', 'two'], { pilots: ['one'], repeat: 'daily' });
     g.db.prepare('UPDATE rollout_workspace SET payload=? WHERE id=1').run(JSON.stringify({ hosts: g.hosts.filter(h => !gone.includes(h.id)) })); g.due();
     assert.equal(gate(g, plan), 'paused'); assert.equal(b.poll(), null); assert.equal(g.get('').plans.find(p => p.id === plan).next_due, null); }
-  const text = readFileSync(new URL('../public/scheman.js', import.meta.url), 'utf8'); assert.match(text, /r\.total===0\?'skipped'/); assert.match(text, /Skipped · no eligible hosts/);
+  const text = readFileSync(new URL('../public/scheman.js', import.meta.url), 'utf8'); assert.match(text, /const state = runStatus\(r\)/);
+  assert.equal(runStatus({total:0,gateState:null}), 'skipped'); assert.match(text, /Skipped · no eligible hosts/);
 });
 
 test('K10: the output of a package manager that has run is kept, cleaned, and never makes a retry (S07)', t => {
@@ -1693,4 +1694,113 @@ test('Operations: a failed restart is resolved when the host has started since, 
   const again = () => { f.advance(minute); f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll(); return f.schedule.ops.health()[0]; };
   assert.deepEqual([again().job, again().jobResolved], ['failed', false]);
   a.boot = f.now; assert.equal(again().jobResolved, true);
+});
+
+test('Explicit cancellation closes a pending pilot without pausing a later edit', t=>{
+  for (const started of [false,true]) {
+    const f=setup(t,{hosts:['one','two']}), a=f.agent('one'); a.poll();
+    const id=f.order('linux',['one','two'],{pilots:['one']}); f.due();
+    const job=started?a.take():a.poll();
+    f.api('/cancel',{id});
+    const p=f.get('/plan',{id});
+    assert.equal(gate(f,id),'cancelled');
+    if(started){ assert.equal(f.row(id).state,'running'); a.report(job,{state:'failed',message:'aborted'}); }
+    else assert.equal(a.claim(job),false);
+    f.api('/edit',{id,revision:p.revision,reschedule:true,name:'Next',action:'linux',packages:'openssl',targets:['one','two'],scope:'selected',repeat:'once',wall:wallTime(f.now+90*minute),window:60,parallel:1});
+    f.advance(61*minute);
+    assert.equal(f.get('').plans[0].status,'active');
+    assert.equal(f.row(id,'two').state,'cancelled');
+  }
+});
+
+test('Missed recurring pilot during downtime pauses before a new open window can dispatch',t=>{
+  for (const repeat of ['daily','weekly']) {
+    const f=setup(t,{hosts:['one','two']}), a=f.agent('one'); a.poll();
+    const id=f.order('linux',['one','two'],{pilots:['one'],repeat});
+    f.advance(((repeat==='daily'?1:7)*1440+2)*minute); f.restart();
+    const view=f.get('');
+    assert.equal(view.runs.length,1);
+    assert.equal(view.runs[0].gateState,'paused');
+    assert.equal(view.plans[0].status,'paused');
+    assert.equal(a.take(),null);
+    assert.equal(f.row(id).state,'missed');
+  }
+});
+
+test('Editing the name before a spring gap preserves the nominal time of the next daily start', {skip:process.env.PATCHPLAN_TIMEZONE!=='Europe/Stockholm'},t=>{
+  const f=setup(t); f.now=Date.parse('2027-03-26T12:00Z');
+  const id=f.order('linux',['one'],{repeat:'daily',wall:'2027-03-27T02:30'});
+  f.now=Date.parse('2027-03-27T01:30Z');
+  const p=f.get('/plan',{id});
+  f.api('/edit',{id,revision:p.revision,name:'Renamed',action:'linux',packages:'openssl',scope:'selected',targets:['one'],repeat:'daily',wall:p.nextWall,window:60,parallel:1});
+  f.now=Date.parse('2027-03-28T01:30Z');
+  assert.equal(f.get('/plan',{id}).nextWall,'2027-03-29T02:30');
+});
+
+test('One-time plan indicates issues after missed or failed work',t=>{
+  for (const missed of [false,true]) {
+    const f=setup(t), a=f.agent('one'); a.poll();
+    f.order('linux',['one']); f.due();
+    if(missed) f.advance(61*minute);
+    else a.report(a.take(),{state:'failed',message:'failed'});
+    assert.equal(f.get('').plans[0].status,'issues');
+  }
+});
+
+test('Clock rollback and a repeated start never block unrelated schedules',t=>{
+  const f=setup(t,{hosts:['one','two']});
+  const first=f.now+minute, id=f.order('linux',['one']); f.due();
+  const old=f.run(id);
+  f.advance(-2*minute);
+  const p=f.get('/plan',{id});
+  const result=refused(()=>f.api('/edit',{id,revision:p.revision,reschedule:true,name:'Again',action:'linux',packages:'openssl',scope:'selected',targets:['one'],repeat:'once',wall:wallTime(first),window:60,parallel:1}));
+  assert.ok([200,409].includes(result));
+  // Also cover a schedule already saved before this version.
+  f.db.prepare('UPDATE schedule_plan SET next_due=? WHERE id=?').run(first,id);
+  const other=f.order('linux',['two']);
+  f.advance(2*minute); f.get('');
+  assert.equal(f.run(id),old);
+  assert.equal(f.row(other,'two').state,'waiting');
+  assert.equal(result,409);
+});
+
+test('Restore ends pending pilot verification without changing claimed work to cancelled',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pph-check-')); t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'backups'));
+  const f=setup(t,{hosts:['one','two']}), a=f.agent('one'); a.poll();
+  const id=f.order('linux',['one','two'],{pilots:['one']}); f.due(); assert.ok(a.take());
+  const name='patchplan-1700000000000-12345678-1234-1234-1234-123456789012.sqlite';
+  await backup(f.db,join(dir,'backups',name));
+  const copy=new DatabaseSync(await restore(dir,name,{tokens:'revoke'})); t.after(()=>copy.close());
+  assert.equal(copy.prepare('SELECT state FROM pilot_gate').get().state,'cancelled');
+  assert.deepEqual(copy.prepare('SELECT state FROM schedule_result ORDER BY host').all().map(row=>row.state),['unknown','cancelled']);
+});
+
+test('An inventory failure report does not dispatch a reboot that became due during the scan',t=>{
+  for (const channel of ['linux','windows-update']) {
+    const f=setup(t,{os:channel==='linux'?'Linux':'Windows'}), a=f.agent('one',channel);
+    const id=f.order('reboot',['one']);
+    const {inventoryAttempt}=a.raw();
+    assert.ok(inventoryAttempt);
+    assert.ok(f.call('poll',{inventoryStart:inventoryAttempt},a.token).inventoryStartAccepted);
+    f.advance(minute);
+    const failure={inventoryAttempt,inventoryFailure:'Local inventory could not complete'};
+    const reply=channel==='linux'?f.call('poll',{...failure,agentVersion:'3.4.1',agentApi:1,localHold:null,trivyEvidence:true},a.token):a.raw(failure);
+    assert.ok(reply.inventoryFailureRecorded);
+    assert.equal(reply.job,null);
+    assert.equal(f.row(id).state,'waiting');
+    assert.equal(f.row(id).reservation_expires,null);
+    assert.equal(f.get('/agents').runners[0].busyRetry,true);
+    f.advance(sec); assert.equal(a.take()?.action,'reboot');
+  }
+});
+
+test('Run status distinguishes a cancelled pilot, a paused empty rollout and ongoing work',()=>{
+  const base={total:2,cancelled:1,gateState:'cancelled'};
+  assert.equal(runStatus(base),'cancelled');
+  assert.equal(runStatus({...base,running:1}),'running');
+  assert.equal(runStatus({...base,issues:1}),'issues');
+  assert.equal(runStatus({total:0,gateState:'paused'}),'paused');
+  assert.equal(runStatus({total:0}),'skipped');
+  assert.equal(runStatus({total:2,gateState:'released',cancelled:0}),'finished');
 });

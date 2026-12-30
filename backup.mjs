@@ -98,6 +98,7 @@ export async function restore(root,name,{tokens,live=join(root,'patchplan-home.s
   try{
     db.exec(`BEGIN;
       UPDATE schedule_plan SET cancelled=1,next_due=NULL;
+      UPDATE pilot_gate SET state='cancelled' WHERE state='pending';
       UPDATE schedule_result SET state='cancelled',finished=unixepoch()*1000,reservation=NULL WHERE state='waiting';
       UPDATE schedule_result SET state='unknown',finished=unixepoch()*1000,reservation=NULL WHERE state='running';
       UPDATE report_definition SET enabled=0,next_due=NULL;

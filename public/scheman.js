@@ -1,7 +1,7 @@
 import {refreshed} from './workspace.js?v=3.4.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.1';
+import { runStatus, intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.1';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -159,7 +159,7 @@ function render() {
       '</td><td><div class="actions">'+controls+'</div></td></tr>';
   }).join('');
   const runs = selection.runs.map(r=>{
-    const state = r.total===0?'skipped':r.gateState==='paused'?'paused':r.gateState==='pending'?'pilot':r.running?'running':r.retrying?'retrying':r.waiting?'waiting':r.cancelled===r.total?'cancelled':r.issues?'issues':'finished';
+    const state = runStatus(r);
     return '<tr><td><b>'+e(r.name)+'</b><small>'+e(actions[r.action])+(r.pilotCount?' · Pilot verification required':'')+(r.hostDelayMinutes?' · '+r.hostDelayMinutes+' min between host starts':'')+'</small></td><td>'+time(r.due)+'</td><td>'+time(r.deadline)+
     '</td><td>'+r.done+' / '+r.total+'</td><td>'+r.waiting+'</td><td>'+r.running+'</td><td>'+r.issues+
     '</td><td>'+tag(...runStates[state])+'</td><td>'+button('View host results','run',r.id)+'</td></tr>';

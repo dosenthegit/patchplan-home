@@ -171,6 +171,18 @@ export function example() {
   return result;
 }
 
+export function runStatus(r) {
+  if (r.gateState==='paused') return 'paused';
+  if (!r.total) return 'skipped';
+  if (r.gateState==='pending') return 'pilot';
+  if (r.running) return 'running';
+  if (r.retrying) return 'retrying';
+  if (r.waiting) return 'waiting';
+  if (r.issues) return 'issues';
+  if (r.gateState==='cancelled' || r.cancelled===r.total) return 'cancelled';
+  return 'finished';
+}
+
 export const jobStates = {
   scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Running','blue'], installed:['Installed','green'], verified:['Verified','green'],
   failed:['Failed','red'], action:['Action required','amber'], unknown:['Verification required','amber'],

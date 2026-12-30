@@ -3,6 +3,12 @@
 ## After 3.4.1 — no new version
 
 - A pilot whose job ended because the ordered versions had been installed meanwhile now asks for the new inventory that it needs. Before, the other hosts could wait for it until the start window closed, and the rollout was then paused.
+- The report of a failed inventory scan gets no job in its answer. The Linux agent does not read that answer: a restart that became due during the scan was counted as running, was never carried out and blocked the host.
+- After a longer stop of the server a rollout whose pilot missed its start is paused before the next start of the same schedule is made. Before, that next start could begin although the schedule was paused.
+- An edited schedule cannot use a start that it already had, for example after the clock was set back (409). Before, one such schedule stopped all schedules from starting.
+- Cancelling or deleting a schedule, and restoring a backup, also ends the wait for its pilot. A cancelled pilot no longer pauses the schedule later.
+- Editing a daily or weekly schedule right before the change to summer time keeps its time of day.
+- *Schedules* shows *Completed with issues*, *Awaiting pilot verification* and *Pilot rollout paused* also for the schedule itself, and no longer *Completed* or *Cancelled* for these.
 - *View host results* reads the queue lengths once for a page instead of once for each waiting host.
 - *Operations* no longer counts an old *Failed*, *Action required* or *Start window missed* under *Needs attention* when a later complete inventory offers no updates, or the host has restarted since a failed restart. It shows *Resolved* and what it was. The Dashboard already did so. The history keeps the result, and an unknown outcome still has to be verified.
 
