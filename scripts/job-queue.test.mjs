@@ -1666,3 +1666,31 @@ test('A pilot asks for a new inventory also when its first offer was never answe
   f.advance(minute); assert.equal(b.poll(), null); assert.equal(gate(f, plan), 'pending'); assert.equal(a.raw().inventoryDue, true);
   f.advance(sec); assert.equal(a.poll(), null); f.advance(sec); assert.ok(b.take()); assert.equal(gate(f, plan), 'released');
 });
+
+test('Operations: an old result is resolved by the same evidence as on the Dashboard, and an unknown outcome never', t => {
+  for (const state of ['action', 'failed', 'unknown']) {
+    const f = setup(t), a = f.agent('one'); a.poll(); const plan = f.order('linux', ['one']); f.due();
+    a.report(a.take(), { ...SAFE, code: undefined, retryDisposition: undefined, state });
+    const now = () => f.schedule.ops.health()[0], page = () => f.get('/host-summary', { host: 'one' });
+    const same = resolved => {
+      const h = now(); assert.deepEqual([h.job, h.installation, h.jobResolved, h.installationResolved], [state, state, resolved, resolved], state);
+      assert.equal(Boolean(page().installation.resolved), resolved); assert.equal(f.row(plan).state, state, 'the history keeps the result');
+    };
+    same(false); f.advance(minute);
+    f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll(); same(false); // the update is still offered
+    const dashboard = () => f.get('/rollout').statuses.find(r => r.host === 'one').state;
+    assert.notEqual(dashboard(), 'Verified');
+    f.advance(minute); a.updates = []; f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll(); same(state !== 'unknown');
+    assert.equal(dashboard(), state === 'unknown' ? 'Verification pending' : 'Verified');
+    if (state === 'unknown') continue;
+    f.advance(13 * 60 * minute); same(false); // too old to say anything about today
+  }
+});
+
+test('Operations: a failed restart is resolved when the host has started since, not by an inventory', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = []; a.boot = f.now - 60 * minute; a.poll(); f.order('reboot', ['one']); f.due();
+  a.report(a.take(), { state: 'failed', message: 'x', installed: '', packageOutput: '', reboot: false });
+  const again = () => { f.advance(minute); f.api('/inventory/rescan', { host: 'one', channel: 'linux' }); a.poll(); return f.schedule.ops.health()[0]; };
+  assert.deepEqual([again().job, again().jobResolved], ['failed', false]);
+  a.boot = f.now; assert.equal(again().jobResolved, true);
+});

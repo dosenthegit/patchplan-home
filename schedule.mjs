@@ -1546,9 +1546,11 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
             row?.scan_error_at?'Failed':!current?'Needs verification':limited?'Limited inventory':m?.coverage==='partial'?'Incomplete':'Current'};
       });
       const latest=meta.find(m=>ids.has(m.channel)&&m.system);
-      const installation=query(`SELECT q.state,q.finished FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      const installation=query(`SELECT q.state,q.finished,q.channel FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
         WHERE q.host=? AND q.started IS NOT NULL AND q.report IS NOT NULL AND r.action IN ('linux','windows-update','winget')
         ORDER BY q.started DESC,q.finished DESC,r.id DESC LIMIT 1`).get(key);
+      const after=summary.find(r=>r.channel===installation?.channel);
+      if (installation) installation.resolved=['failed','action'].includes(installation.state) && after?.total===0 && after.received>installation.finished && completeInventory(after,now);
       return {channels,received:latest?.received,system:latest?JSON.parse(latest.system):{},installation,rebootRequired:rebootRequiredHosts(key).includes(key)};
     }
     if (path === '/api/schedule/host-activity' && method === 'GET') {

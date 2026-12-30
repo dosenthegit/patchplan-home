@@ -796,7 +796,7 @@ function mountHostActivityTabs(form, host) {
       ['Host group',host.group],['Team',host.team],['System',host.system],
       ['Last boot',system.boot?fmt(system.boot):''],
       ['Uptime at report',system.boot&&v.received>=system.boot?Math.floor((v.received-system.boot)/3600000)+' h '+Math.floor((v.received-system.boot)/60000)%60+' min':''],
-      ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished):'']];
+      ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished)+(job.resolved?' · resolved, a later inventory offers no updates':''):'']];
     const notice=report.state==='Verified'?'':[report.error||report.reason,report.nextAction].filter(Boolean).join(' · ');
     const rows=(v.channels||[]).map(c=>{
       const status=c.uninstalledAt?'Uninstalled':c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
@@ -1341,13 +1341,13 @@ function insights(detail){
   if(!detail)return '';
   const {ops,critical,patch,jobs}=detail;
   const count=fn=>ops?new Set(ops.health.filter(fn).map(h=>h.id)).size:'—';
-  const recent=ops?.health.filter(h=>h.job==='failed'||h.scan==='Failed').sort((a,b)=>b.jobTime-a.jobTime).slice(0,5);
+  const recent=ops?.health.filter(h=>h.job==='failed'&&!h.jobResolved||h.scan==='Failed').sort((a,b)=>b.jobTime-a.jobTime).slice(0,5);
   const next=jobs?.plans.filter(p=>p.next_due&&!p.cancelled).sort((a,b)=>a.next_due-b.next_due).slice(0,5);
   return metrics([
     ['Security updates',patch?.total??'—','Reported packages','shield','amber','security-patches'],
     ['Critical vulnerabilities',critical?.total??'—','Reported Linux findings','alert','red','critical-findings'],
     ['Restart required',ops?.restart.length??'—','Hosts pending restart','history','blue','restarts'],
-    ['Failed jobs or scans',count(h=>h.job==='failed'||h.scan==='Failed'),'Latest result per channel','alert','red','failed-hosts'],
+    ['Failed jobs or scans',count(h=>h.job==='failed'&&!h.jobResolved||h.scan==='Failed'),'Latest result per channel','alert','red','failed-hosts'],
     ['Agents offline',count(h=>h.contact==='Offline'),'Hosts outside contact threshold','activity','amber','offline'],
     ['Overdue patches',count(h=>h.overdue),'Hosts past deadline','clock','amber','overdue']
   ]).replace('data-action="critical-findings"','data-critical')+

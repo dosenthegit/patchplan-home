@@ -4,6 +4,7 @@
 
 - A pilot whose job ended because the ordered versions had been installed meanwhile now asks for the new inventory that it needs. Before, the other hosts could wait for it until the start window closed, and the rollout was then paused.
 - *View host results* reads the queue lengths once for a page instead of once for each waiting host.
+- *Operations* no longer counts an old *Failed*, *Action required* or *Start window missed* under *Needs attention* when a later complete inventory offers no updates, or the host has restarted since a failed restart. It shows *Resolved* and what it was. The Dashboard already did so. The history keeps the result, and an unknown outcome still has to be verified.
 
 ## 3.4.1 — 2026-12-30
 
