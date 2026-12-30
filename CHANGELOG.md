@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.4.1 — not published yet
+## 3.4.1 — 2026-12-30
 
 Server, Linux agent, Windows agent and packages 3.4.1. Guard stays 3.3.0, unchanged. Agent protocol 1 with optional additions; database schema 3. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-340-to-341).
 

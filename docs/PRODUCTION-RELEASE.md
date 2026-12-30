@@ -10,6 +10,7 @@ There is a quick check for every change (`rapid`), a complete CI for the commit 
 4. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
 5. Approve `production-publish` when `accept` is green and says READY. The job verifies everything again, with new scans, and stops before the first write if anything is wrong.
 6. Confirm `publish` and its attested receipt say PUBLISHED for the expected commit and digest. With automatic PR creation disabled, open a pull request from `ledger/vX.Y.Z` into `main` (title *Ledger: Patchplan Home X.Y.Z*), wait for `rapid-readiness` and merge it like any other change. The ledger alone needs no `ci`, no new release and no new policy revision.
+7. Name the new release in a pull request of documentation: version, date and approved image in `README.md`, the date in `CHANGELOG.md`, and `SECURITY.md`. They cannot be right before the digest exists.
 
 | Workflow | Starts | Is |
 |---|---|---|
