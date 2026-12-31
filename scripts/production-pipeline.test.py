@@ -690,7 +690,7 @@ def static():
     assert [jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation')]==sorted(jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation'))
     assert jobs['publish'].index('Keep the receipt') < jobs['publish'].index('production-publish.sh documentation')
     # Decision and history; reservation before the first public byte; copy; draft, check, publish. Nothing is replaced or forced.
-    for text,steps in ((verify,['fetch-evidence','PUBLISHER_PRESENT','scan-image.sh remote','fetch-integration','integration-image.sh rescan','pipeline approve','pipeline package-history','pipeline publication-state']),
+    for text,steps in ((verify,['pipeline preflight','docs-sync.py notes','fetch-evidence','PUBLISHER_PRESENT','scan-image.sh remote','fetch-integration','integration-image.sh rescan','pipeline approve','pipeline package-history','pipeline publication-state']),
                        (copy,['pipeline publication-state','pipeline publisher','pipeline reserve','skopeo copy --all --preserve-digests','pipeline check-published']),
                        (release,['pipeline check-published','pipeline publication-state','gh release create','gh release upload','pipeline check-draft','--draft=false','pipeline receipt']),
                        (documentation,['scripts/publish-docs.py','gh pr list','gh pr create'])):

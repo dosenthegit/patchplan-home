@@ -698,14 +698,15 @@ def interrupted(ready):
 
 def orphan(w, reserved, fault):
     """The run can never be finished, and a later product version follows (F05)."""
-    def later(name, guard):
+    def later(name, guard, notes=True):
         n = w.copy(w.base.parent / f'{w.base.name}-{name}')
         package = (n.src / 'package.json').read_text().replace('"version": "3.3.0"', '"version": "3.3.1"')
         if guard:
             package = package.replace('"guard": "3.3.0"', '"guard": "3.3.1"')
             main = n.src / 'guard/main.go'
             main.write_text(main.read_text().replace('const guardVersion = "3.3.0"', 'const guardVersion = "3.3.1"'))
-        n.commit('next version', **{'package.json': package})
+        log = {'CHANGELOG.md': '# Changelog\n\n## 3.3.1 — not published yet\n\nTest release.\n'} if notes else {}
+        n.commit('next version', **{'package.json': package, **log})
         n.ci(run='1002')
         return n
     changed = later('changed', True)
@@ -721,8 +722,8 @@ def orphan(w, reserved, fault):
         bare.git('push', '-q', 'origin', ':refs/heads/ledger/v3.3.0')
         bare.plan(run='4004', ok=False, needle='the image 3.3.0 is in the production registry but not in')
         bare.candidate(run='4004', ok=False, needle='the image 3.3.0 is in the production registry but not in')
-        same = later('same', False)
-        for n in (changed, same):
+        same, silent = later('same', False), later('silent', False, notes=False)
+        for n in (changed, same, silent):
             n.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
             n.git('merge', '-q', '-m', 'ledger', 'FETCH_HEAD')
             n.git('push', '-q', 'origin', 'main')
@@ -731,8 +732,12 @@ def orphan(w, reserved, fault):
         changed.candidate(run='4005', ok=False, needle='raise agentVersion')
         same.release('4005')
         same.assert_published('3.3.1')
+        # A version without its notes in CHANGELOG.md stops before the first write.
+        silent.candidate(run='4005'); silent.accept(run='4005')
+        silent.publish(run='4005', ok=False, needle='Missing release notes')
+        assert silent.state()['tags'][PUBLIC] == before[PUBLIC] and not silent.git('ls-remote', 'origin', 'refs/heads/ledger/v3.3.1')
         assert same.state()['tags'][PUBLIC]['3.3.0'] == before[PUBLIC]['3.3.0'] and changed.state()['tags'][PUBLIC] == before[PUBLIC]
-        for n in (bare, same):
+        for n in (bare, same, silent):
             shutil.rmtree(n.base)
     shutil.rmtree(changed.base)
 

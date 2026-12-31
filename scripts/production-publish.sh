@@ -21,6 +21,8 @@ approved() { python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); 
 
 verify() {
   pipeline preflight
+  # The release step needs the notes of this version. Without them nothing may become public.
+  python3 -I scripts/docs-sync.py notes > "$work/changelog-notes.txt"
   pipeline private-candidate
   pipeline fetch-evidence "$work/evidence" "$GITHUB_RUN_ID" "${EVIDENCE_ATTEMPT:?}"
   read -r ref index _ < <(approved)
