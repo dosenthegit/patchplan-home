@@ -139,6 +139,11 @@ if(import.meta.main){
   }
   else console.warn('All agent tokens were revoked. Enroll each host again with a fresh code.');
 }
+/** What an alert says about a job: what happened, and what is known now, at the attempt to send it. An unknown
+ *  outcome is never called resolved. Nothing here says that a failed job has succeeded. */
+export const jobAlert=(what,state,resolved)=>what+' '+({action:'needs action'}[state]??state)+(state==='unknown'?' · Verify the host before it is released.':
+  !resolved?'':what==='Restart'?' · Resolved: the host reported a later boot.':' · Resolved: a later complete inventory offered no updates.');
+
 export function service(db,root,schedule,reporting,{monotonic=()=>performance.now()}={}){
   const read=k=>JSON.parse(db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value||'null');
   const save=(k,v)=>db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
@@ -255,12 +260,17 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
     if(!fault)try{
       const hosts=new Map(),restart=new Set(schedule.rebootRequiredHosts());
       for(const h of schedule.ops.health()){
+        // The key is the event: host, channel, state and time. It never holds what became known later, so nobody
+        // gets a second message because a problem was solved. Two jobs that ended alike at the same time share one.
         function add(kind,code){
-          hosts.set(JSON.stringify([h.id,h.channel,code]),[h.name,h.channel,kind].join(' · '));
+          const id=JSON.stringify([h.id,h.channel,code]),line=[h.name,h.channel,kind].join(' · ');
+          hosts.set(id,hosts.has(id)?hosts.get(id)+'\n'+line:line);
         }
         if(h.contact==='Offline')add('Offline','offline');
-        if(['unknown','failed','action'].includes(h.installation))add('Installation '+h.installation,h.installation+'-'+h.installedAt);
-        if(['unknown','failed','action'].includes(h.job)&&h.jobTime!==h.installedAt)add(h.job,h.job+'-'+h.jobTime);
+        if(['unknown','failed','action'].includes(h.installation))
+          add(jobAlert('Installation',h.installation,h.installationResolved),h.installation+'-'+h.installedAt);
+        if(['unknown','failed','action'].includes(h.job)&&!(h.jobIsInstallation??h.jobTime===h.installedAt))
+          add(jobAlert(h.jobAction==='reboot'?'Restart':h.jobAction?'Installation':'Job',h.job,h.jobResolved),h.job+'-'+h.jobTime);
         if(restart.delete(h.id))add('Restart required','restart');
       }
       for(const [k,v] of hosts)active.set(k,v);

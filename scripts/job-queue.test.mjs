@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { openDatabase, prepareDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
-import { restore } from '../backup.mjs';
+import { jobAlert, restore, service } from '../backup.mjs';
 import { reports } from '../reports.mjs';
 import { inflateSync } from 'node:zlib';
 import { channelFailed, healthRows, hostCount, issueLabel, recentFailures, runStatus, jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
@@ -1995,4 +1995,55 @@ test('P01 P02 no page and no timer reads the whole history, and more hosts need 
     f.db.close(); return parts;
   };
   assert.deepEqual(statements(40), statements(3));
+});
+
+// The alerts of the server with the real hosts, the real table and a mail server that is only a function.
+function mailing(t, f, to = 'a@example.org') {
+  const dir = mkdtempSync(join(tmpdir(), 'pph-alerts-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const m = { to, sent: [], refuse: new Set(), mono: 0, during: () => {}, start() { m.service = service(f.db, dir, { rebootRequiredHosts: () => f.schedule.rebootRequiredHosts(), ops: { health: () => f.schedule.ops.health(), settings: () => ({ ...f.schedule.ops.settings(), backupHours: 0, alerts: m.to }) } },
+    { notify: async (list, text) => { m.sent.push([list.join(' '), text]); await m.during(); return list.filter(x => !m.refuse.has(x)); } }, { monotonic: () => m.mono }); },
+    async tick() { const n = m.sent.length; m.mono += minute; m.service.tick(); await m.service.stop(); return m.sent.slice(n); } };
+  m.start(); return m;
+}
+for (const kind of ['installation', 'restart']) for (const state of ['failed', 'action'])
+  test('B03 M01 M02 M03 a ' + kind + ' that ended as ' + state + ': the alert says what happened and what is known since', async t => {
+    const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl')]; a.boot = f.now - 60 * minute; a.poll();
+    f.order(kind === 'restart' ? 'reboot' : 'linux', ['one']); f.due(); a.report(a.take(), { state, message: 'broken' });
+    const m = mailing(t, f), word = kind === 'restart' ? 'Restart' : 'Installation', said = 'one · linux · ' + word + ' ' + { failed: 'failed', action: 'needs action' }[state];
+    assert.deepEqual(await m.tick(), [['a@example.org', said]], 'open: no word of a solution');
+    a.updates = []; a.boot = f.now + 1; f.advance(minute); rescan(f, a);
+    assert.deepEqual([await m.tick(), await m.tick()], [[], []], 'nobody gets a message because it is solved');
+    const late = mailing(t, f); f.db.exec("DELETE FROM ops_state WHERE key='alerts'"); // solved before the first message
+    assert.deepEqual(await late.tick(), [['a@example.org', said + ' · Resolved: ' + (kind === 'restart' ? 'the host reported a later boot.' : 'a later complete inventory offered no updates.')]]);
+    assert.deepEqual(await late.tick(), []);
+  });
+test('M03 an unknown outcome is never called resolved, whatever comes in afterwards', async t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl')]; a.poll();
+  f.order('linux', ['one'], { packages: '' }); f.due(); a.report(a.take(), { state: 'unknown', message: 'lost' }); a.updates = []; a.boot = f.now; rescan(f, a);
+  assert.deepEqual(await mailing(t, f).tick(), [['a@example.org', 'one · linux · Installation unknown · Verify the host before it is released.']]);
+  for (const what of ['Installation', 'Restart', 'Job']) assert.doesNotMatch(jobAlert(what, 'unknown', true), /resolved/i);
+});
+test('M04 M05 M06 one of two recipients is refused, the problem is solved, the server restarts: only the missing one gets the message, with what is known now', async t => {
+  const f = setup(t), a = f.agent('one'); a.updates = []; a.boot = f.now - 60 * minute; a.poll();
+  const failed = failedRestart(f, a), m = mailing(t, f, 'a@example.org,b@example.org'), saved = () => JSON.parse(f.db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value);
+  m.refuse.add('b@example.org');
+  // While the message is on its way the host starts. This message says what was known when it was made, the next one more.
+  m.during = () => { m.during = () => {}; a.boot = f.now + 1; f.advance(minute); rescan(f, a); };
+  assert.deepEqual(await m.tick(), [['a@example.org b@example.org', 'one · linux · Restart failed']]);
+  const keys = [JSON.stringify(['one', 'linux', 'failed-' + failed.finished])];
+  assert.deepEqual([saved().keys, saved().missing], [keys, { 'b@example.org': keys }], 'the key is the event, as in 3.4.2');
+  m.start(); f.restart();
+  const again = ['b@example.org', 'one · linux · Restart failed · Resolved: the host reported a later boot.'];
+  assert.deepEqual(await m.tick(), [again]);
+  m.refuse.clear(); assert.deepEqual(await m.tick(), [again]);
+  assert.deepEqual([await m.tick(), saved().missing, saved().keys], [[], undefined, keys]);
+  m.to = 'a@example.org,c@example.org'; assert.deepEqual(await m.tick(), [['c@example.org', again[1]]], 'who is new on the list has got nothing yet');
+});
+test('M06 the same job as the last one and the last installation is one alert; two jobs with the same end are both named', async t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl')]; a.poll();
+  f.order('linux', ['one']); f.due(); a.report(a.take(), { state: 'failed', message: 'broken' });
+  assert.deepEqual(await mailing(t, f).tick(), [['a@example.org', 'one · linux · Installation failed']]);
+  f.db.exec("DELETE FROM ops_state WHERE key='alerts'"); f.advance(2 * minute);
+  const { finished } = failedRestart(f, a); f.db.prepare('UPDATE schedule_result SET finished=?').run(finished);
+  const m = mailing(t, f); assert.deepEqual(await m.tick(), [['a@example.org', 'one · linux · Installation failed\none · linux · Restart failed']]); assert.deepEqual(await m.tick(), []);
 });
