@@ -86,6 +86,14 @@ export function outcomeList(raw,packages){
   return rows;
 }
 
+/** SQL for a table "step" with every host that has results, one step in the index schedule_ready (host, state,
+ *  channel) for each. No index begins with the state, so that is how open jobs are found without the whole history. */
+export const hostSteps=`step(id) AS (SELECT min(host) FROM schedule_result UNION ALL
+  SELECT (SELECT min(q.host) FROM schedule_result q WHERE q.host>step.id) FROM step WHERE step.id IS NOT NULL)`;
+/** SQL for the rowid of every result in one of these states. */
+export const resultsIn=(...states)=>`WITH RECURSIVE ${hostSteps}
+  SELECT q.rowid FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state IN (${states.map(s=>"'"+s+"'").join(',')})`;
+
 export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=null) {
   const q=sql=>db.prepare(sql);
   const settings=()=>{if(lockedPolicy)return {...structuredClone(lockedPolicy),revision:0,locked:true};const r=q('SELECT * FROM ops_config WHERE id=1').get();const saved=r&&JSON.parse(r.settings);
@@ -405,14 +413,92 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
        WHERE run_id=? AND host=? AND state='unknown'`).run(restart?'verified':'noop',message,now,job.run_id,runner.host);
     q("INSERT INTO host_agent_event(host,channel,recorded,kind,message) VALUES(?,?,?,'recovery',?)").run(runner.host,runner.channel,now,message);
   }
+  // --- What a host still has open ---------------------------------------------------------------------
+  //
+  // One rule for the Dashboard, Operations, the host card and the alerts. For every registered channel of a host
+  // and every kind of job (packages of that channel, restart) the newest job that did something decides: a success
+  // settles what came before it. A job that never started (missed, or refused by the server) is a problem of its
+  // own and settles nothing. A cancelled, waiting or running job says nothing about an earlier problem. An unknown
+  // outcome is no part of this: it always needs somebody and stops the host (see rolloutStatuses).
+  //
+  // Equal times are decided by the due time of the run and then by the order in which the runs were made.
+  // The queries start at the newest rows, in the index ops_jobs, and read only as far back as the answer needs.
+  const newest='ORDER BY q.finished DESC,r.due DESC,r.rowid DESC';
+  const prepared=new Map(); // the few texts below, compiled once. Only the statements are kept, never what they answer.
+  const fixed=sql=>prepared.get(sql) ?? prepared.set(sql,db.prepare(sql)).get(sql);
+  const lanes="WITH lane AS MATERIALIZED (SELECT value->>0 AS host,value->>1 AS channel FROM json_each(?))";
+  const laneList=rows=>JSON.stringify(rows.map(r=>[r.host,r.channel]));
+  const key=r=>r.host+'|'+r.channel;
+  const did="(q.state IN ('installed','verified','noop') OR q.started IS NOT NULL AND q.state IN ('failed','action'))";
+  const didNot="(q.state='missed' OR q.started IS NULL AND q.state IN ('failed','action'))";
+  const problemStates=['failed','action','missed'];
+  /** Only the rows of hosts that have ever had a job. The queries below need not ask for the others. */
+  const withJobs=rows=>{const hosts=new Set(fixed(`WITH RECURSIVE ${hostSteps} SELECT id FROM step`).all().map(r=>r.id));return rows.filter(r=>hosts.has(r.host));};
+  /** The newest job of each lane whatever became of it. One that runs or is not verified comes first. */
+  function latestJobs(rows){
+    if(!rows.length)return new Map();
+    const pick=(states,order)=>`(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      WHERE q.host=lane.host AND q.channel=lane.channel AND q.state ${states} ${order} LIMIT 1)`;
+    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.started,q.finished,q.run_id,r.action FROM lane
+      JOIN schedule_result q ON q.rowid=coalesce(${pick("IN ('unknown','running')",newest.replace('q.finished','coalesce(q.finished,q.started,0)'))},${pick("NOT IN ('waiting','unknown','running')",newest)})
+      JOIN schedule_run r ON r.id=q.run_id`).all(laneList(rows)).map(r=>[key(r),r]));
+  }
+  /** The newest package job of each lane that has started and ended. */
+  function latestInstallations(rows){
+    if(!rows.length)return new Map();
+    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.finished,q.run_id FROM lane
+      JOIN schedule_result q ON q.rowid=(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+        WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished IS NOT NULL AND q.started IS NOT NULL
+          AND r.action IN ('linux','winget','windows-update') ${newest} LIMIT 1)`).all(laneList(rows)).map(r=>[key(r),r]));
+  }
+  /** The time of the last complete and current inventory that offers nothing, or 0. */
+  const cleanTime=(row,now)=>row?.total===0 && completeInventory(row,now) ? row.received : 0;
+  // Only a boot after the end of a restart job proves it, only a clean inventory after the end of a package job.
+  const settled=(job,boot,clean)=>Boolean(job && problemStates.includes(job.state) && (job.action==='reboot' ? boot ?? 0 : clean() ?? 0)>job.finished);
+  const bootTimes=()=>new Map(fixed('SELECT host,boot FROM host_boot').all().map(r=>[r.host,r.boot]));
+  const rank=job=>problemStates.indexOf(job.state);
+  /** Map of host to its open problems, the most important first: failed, action, missed, then the newest.
+   *  "runners" are the registered channels to look at, "clean" gives the cleanTime of a host and channel.
+   *  "message" is for the Dashboard and the host card only. */
+  function openIssues(runners,clean,{host=null,boots=bootTimes()}={}){
+    const ends=new Set(), open=new Map();
+    const pick=condition=>`(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      WHERE q.host=lane.host AND q.channel=lane.channel AND r.action=lane.channel AND ${condition} ${newest} LIMIT 1)`;
+    // What never started matters only when it is not older than the newest job that did something.
+    const jobs=`SELECT id FROM done UNION ALL SELECT ${pick(didNot+' AND q.finished>=lane.at')} FROM done lane`;
+    // A lane has few restarts among many package jobs, so those are found by their runs.
+    const restarts=condition=>`SELECT id FROM (SELECT q.rowid AS id,row_number() OVER (PARTITION BY q.host,q.channel ${newest}) AS place
+      FROM schedule_run r CROSS JOIN schedule_result q ON q.run_id=r.id
+      WHERE r.action='reboot' AND q.finished IS NOT NULL AND ${condition} ${host===null?'':'AND q.host=(SELECT host FROM lane)'}) WHERE place=1`;
+    if(!runners.length)return open;
+    const lane=new Set(runners.map(key));
+    for(const row of fixed(`${lanes}, newest AS MATERIALIZED (SELECT lane.host,lane.channel,${pick(did+' AND q.finished IS NOT NULL')} AS id FROM lane),
+        done AS MATERIALIZED (SELECT newest.*,coalesce(q.finished,0) AS at FROM newest LEFT JOIN schedule_result q ON q.rowid=newest.id)
+      SELECT q.host,q.channel,q.state,q.finished,r.action,${did} AS did,
+        CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message
+      FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+      WHERE q.rowid IN (${jobs} UNION ALL ${restarts(did)} UNION ALL ${restarts(didNot)}) ${newest}`).all(laneList(runners))){
+      const kind=key(row)+'|'+row.action;
+      if(!lane.has(key(row)) || ends.has(kind))continue;
+      if(row.did)ends.add(kind);
+      if(!problemStates.includes(row.state) || settled(row,boots.get(row.host),()=>clean(row.host,row.channel)))continue;
+      if(!open.has(row.host))open.set(row.host,[]);
+      open.get(row.host).push({channel:row.channel,action:row.action,state:row.state,finished:row.finished,message:row.message??''});
+    }
+    for(const list of open.values())list.sort((a,b)=>rank(a)-rank(b)); // stable: the newest first within a state
+    return open;
+  }
   function health(now=clock()){
     const data=workspace(), config=settings(), byId=new Map(data.hosts.map(h=>[h.id,h]));
     const active=q(registered).all();
-    const seen=new Set(active.map(r=>r.host+'|'+r.channel));
+    const seen=new Set(active.map(key));
     for(const h of data.hosts){
       const channel=h.os==='Linux'?'linux':'windows-update';
-      if(!seen.has(h.id+'|'+channel))active.push({host:h.id,channel,missing:true});
+      if(!seen.has(h.id+'|'+channel)){active.push({host:h.id,channel,missing:true});seen.add(h.id+'|'+channel);}
     }
+    // A job that is open stops the whole host, also when the agent of its channel has been removed since.
+    for(const r of fixed(`SELECT DISTINCT host,channel FROM schedule_result WHERE channel<>'trivy' AND rowid IN (${resultsIn('unknown','running')})`).all())
+      if(!seen.has(key(r)))active.push({...r,missing:true});
     const inventory=q(`SELECT i.host,i.channel,i.received,i.update_state,i.total,i.scan_requested,i.scan_started_at,i.scan_error_at,
       i.payload->>'$.truncated' truncated,json_array_length(i.payload,'$.updates') offers,
       coalesce(json_array_length(i.payload,'$.installedPackages.rows'),json_array_length(i.payload,'$.repoPackages.rows')) collected,
@@ -421,30 +507,26 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       EXISTS(SELECT 1 FROM schedule_result q WHERE q.host=i.host AND q.channel=i.channel
         AND q.finished>i.received AND q.state IN (${inventoryChangingStates})) outdated
       FROM runner_inventory i`).all();
-    const key=r=>r.host+'|'+r.channel;
     const scans=new Map(inventory.map(r=>[key(r),r]));
-    const jobs=new Map(q(`SELECT host,channel,state,finished,started,(SELECT action FROM schedule_run WHERE id=run_id) action FROM (SELECT *,row_number() OVER(PARTITION BY host,channel
-      ORDER BY state IN ('unknown','running') DESC,coalesce(finished,started,0) DESC,rowid DESC) pos FROM schedule_result WHERE state<>'waiting') WHERE pos=1`).all().map(r=>[key(r),r]));
-    const installs=new Map(q(`SELECT host,channel,state,finished FROM (
-      SELECT q.host,q.channel,q.state,q.finished,row_number() OVER(PARTITION BY q.host,q.channel ORDER BY q.finished DESC,q.rowid DESC) pos
-      FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-      WHERE r.action IN ('linux','winget','windows-update') AND q.started IS NOT NULL AND q.finished IS NOT NULL) WHERE pos=1`).all().map(r=>[key(r),r]));
+    const worked=withJobs(active), jobs=latestJobs(worked), installs=latestInstallations(worked), boots=bootTimes();
     const age=new Map(q(`SELECT host,channel,min(first_seen) oldest,count(*) outstanding,
       sum(first_seen<=? - (CASE WHEN security THEN ? ELSE ? END)*86400000) overdue FROM offer_history WHERE resolved IS NULL GROUP BY host,channel`)
       .all(now,config.securityDays,config.days).map(r=>[key(r),r]));
-    const boots=new Map(q('SELECT host,boot FROM host_boot').all().map(r=>[r.host,r.boot]));
-    // The rule of the Dashboard: an old result needs nobody any more when a complete inventory from after it offers
-    // nothing, or for a restart when the host has started since. An unknown outcome always needs somebody.
-    const resolved=(r,row,job)=>Boolean(job && ['failed','action','missed'].includes(job.state) && (job.action==='reboot' ? boots.get(r.host)>job.finished :
-      row?.total===0 && row.received>job.finished && completeInventory({...row,active:r.last_seen>=row.received,after_patch:!row.outdated},now)));
+    const contact=new Map(active.map(r=>[key(r),r.last_seen]));
+    const clean=(host,channel)=>{const row=scans.get(host+'|'+channel);
+      return cleanTime(row&&{...row,active:contact.get(host+'|'+channel)>=row.received,after_patch:!row.outdated},now);};
+    const open=openIssues(worked.filter(r=>!r.missing),clean,{boots}), done=(r,job)=>settled(job,boots.get(r.host),()=>clean(r.host,r.channel));
     return active.filter(r=>byId.has(r.host)).map(r=>{
-      const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),a=age.get(key(r));
+      const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),last=installs.get(key(r)),a=age.get(key(r));
       const contact=r.missing?'Missing':!r.last_seen?'Never':now-r.last_seen>(data.threshold||48)*3600000?'Offline':'Reporting';
       const scan=row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':row?.scan_error_at?'Failed':!row?.received?'Missing':row.outdated?'Rescan needed':
         now-row.received>inventoryMaxAge?'Stale':row.update_state!=='ok'?row.update_state:row.truncated||row.coverage==='partial'?'Limited':'Current';
       return {id:h.id,name:h.name,team:h.team,system:h.system,group:h.group,channel:r.channel,contact,seen:r.last_seen,scan,truncated:row?.truncated===1,
         received:row?.received,packages:row?.collected,total:row?.expected,coverage:row?.coverage,offers:row?.offers,reported:row?.total,
-        installation:installs.get(key(r))?.state,jobResolved:resolved(r,row,job),installationResolved:resolved(r,row,installs.get(key(r))),installedAt:installs.get(key(r))?.finished,job:job?.state||'None',jobTime:job?.finished||job?.started,overdue:a?.overdue||0,oldest:a?Math.floor((now-a.oldest)/day):null,
+        installation:last?.state,installationResolved:done(r,last&&{...last,action:r.channel}),installedAt:last?.finished,
+        job:job?.state||'None',jobAction:job?.action,jobResolved:done(r,job),jobTime:job?.finished||job?.started,jobIsInstallation:Boolean(job&&job.run_id===last?.run_id),
+        openIssues:(open.get(r.host)??[]).filter(issue=>issue.channel===r.channel).map(({state,action,finished})=>({state,action,finished})),scanFailedAt:row?.scan_error_at??undefined,
+        overdue:a?.overdue||0,oldest:a?Math.floor((now-a.oldest)/day):null,
         window:windowOpen(h,config.windows,now)};
     });
   }
@@ -460,7 +542,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,history,save(s){
+  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,withJobs,openIssues,cleanTime,settled,latestInstallations,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();

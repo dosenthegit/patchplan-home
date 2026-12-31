@@ -1,4 +1,4 @@
-import {windowOpen,changeList,outcomeList,operations as createOps} from './operations.mjs';
+import {windowOpen,changeList,outcomeList,operations as createOps, hostSteps, resultsIn} from './operations.mjs';
 import {prepareDatabase} from './database.mjs';
 import {packageInventory} from './package-inventory.mjs';
 import { timeZone } from './timezone.mjs';
@@ -310,21 +310,21 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
   const blocking = host => Boolean(query("SELECT 1 FROM schedule_result WHERE host=? AND state IN ('running','unknown') LIMIT 1").get(host));
   const maintenanceRunning = host => Boolean(query("SELECT 1 FROM schedule_result WHERE host=? AND state='running' AND channel<>'trivy' LIMIT 1").get(host));
 
+  let restartsOfAll; // the statement, compiled once
   function rebootRequiredHosts(onlyHost=null) {
-    const rows = query(`
-      WITH required AS (
-        SELECT q.host, MAX(q.finished) AS reported
-        FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-        WHERE (? IS NULL OR q.host=?) AND r.action<>'reboot' AND json_type(q.report,'$.reboot')='true'
-        GROUP BY q.host
-      )
-      SELECT required.host FROM required
-      WHERE NOT EXISTS (
-        SELECT 1 FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-        WHERE q.host=required.host AND r.action='reboot' AND q.state='verified' AND q.finished>required.reported
-      ) AND NOT EXISTS (
-        SELECT 1 FROM host_boot b WHERE b.host=required.host AND b.boot>required.reported
-      )`).all(onlyHost,onlyHost);
+    // Only what a host has reported since its last boot and its last verified restart can still count, and the
+    // index finds that. Older reports are not read.
+    const find = onlyHost===null && restartsOfAll || query(`
+      WITH RECURSIVE ${onlyHost===null ? hostSteps : 'step(id) AS (VALUES (?))'},
+      restarted(id,at) AS (SELECT q.host,MAX(q.finished) FROM schedule_run r CROSS JOIN schedule_result q ON q.run_id=r.id
+        WHERE r.action='reboot' AND q.state='verified' ${onlyHost===null ? '' : 'AND q.host=(SELECT id FROM step)'} GROUP BY q.host),
+      since(id,at) AS (SELECT step.id,MAX(COALESCE(b.boot,0),COALESCE(restarted.at,0)) FROM step
+        LEFT JOIN host_boot b ON b.host=step.id LEFT JOIN restarted ON restarted.id=step.id)
+      SELECT since.id AS host FROM since WHERE EXISTS (SELECT 1
+        FROM json_each('["linux","windows-update","winget","trivy"]') c CROSS JOIN schedule_result q ON q.host=since.id AND q.channel=c.value AND q.finished>=since.at
+        JOIN schedule_run r ON r.id=q.run_id WHERE r.action<>'reboot' AND json_type(q.report,'$.reboot')='true')`);
+    if (onlyHost===null) restartsOfAll=find;
+    const rows = find.all(...onlyHost===null ? [] : [onlyHost]);
     const recorded = new Set(rows.map(row=>row.host));
     return hosts().filter(host=>recorded.has(host.id)).map(host=>host.id);
   }
@@ -340,7 +340,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
 
   function rolloutStatuses(now) {
     const scans = inventory.dashboard({rollout:true}).details;
-    const runners = Map.groupBy(listRunners(),row=>row.host);
+    const registered = listRunners(), runners = Map.groupBy(registered,row=>row.host);
     const removed = Map.groupBy(query(`SELECT u.host,u.channel FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),row=>row.host);
     const restarts = new Set(rebootRequiredHosts());
     const boots = new Map(query('SELECT host,boot FROM host_boot').all().map(row=>[row.host,row.boot]));
@@ -349,15 +349,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       i.scan_error AS inventory_scan_error,i.scan_error_at AS inventory_scan_error_at,
       json_extract(i.payload,'$.truncated') AS inventory_truncated
       FROM schedule_result q LEFT JOIN runner_inventory i ON i.host=q.host AND i.channel=q.channel
-      WHERE q.state IN ('running','unknown')`).all(),row=>row.host);
-    const latest = Map.groupBy(query(`
-      SELECT host,channel,state,finished,action,report FROM (
-        SELECT q.host,q.channel,q.state,q.finished,r.action,q.report,ROW_NUMBER() OVER (
-          PARTITION BY q.host,r.action ORDER BY q.finished DESC,r.due DESC,r.rowid DESC
-        ) AS position
-        FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-        WHERE r.action<>'trivy' AND q.state IN ('installed','verified','noop','failed','action','missed')
-      ) WHERE position=1`).all(),row=>row.host);
+      WHERE q.rowid IN (${resultsIn('running','unknown')})`).all(),row=>row.host);
+    const details = new Map(scans.map(scan=>[scan.id,scan]));
+    const open = ops.openIssues(ops.withJobs(registered),(host,channel)=>details.get(host)?.cleanScans[channel],{boots});
     const timeout = contactThreshold(workspace())*3600000;
     const gates=new Map(query(`SELECT q.host,g.state FROM pilot_gate g JOIN schedule_run r ON r.id=g.run_id
       JOIN schedule_result q ON q.run_id=g.run_id JOIN schedule_plan p ON p.id=r.plan_id
@@ -367,18 +361,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const agents = (runners.get(scan.id) ?? []).filter(row=>scan.os==='Linux' ? row.channel==='linux' : windows.includes(row.channel));
       const required = scan.os==='Linux' ? 'linux' : 'windows-update';
       const active = work.get(scan.id) ?? [];
-      const last = latest.get(scan.id) ?? [];
-      const unresolved = last.filter(row=>['failed','action','missed'].includes(row.state) &&
-        agents.some(agent=>agent.channel===row.channel) &&
-        (row.action==='reboot' ? (boots.get(scan.id) ?? 0)<=row.finished : (scan.cleanScans[row.channel] ?? 0)<=row.finished));
-      const issue = unresolved.find(row=>row.state==='failed') ?? unresolved[0];
-      let reportedError = '';
-      if (issue?.report) {
-        try { reportedError = JSON.parse(issue.report)?.message || ''; } catch {}
-      }
+      // Registered channels only, by the shared rule. The first one is the most important.
+      const unresolved = open.get(scan.id) ?? [];
+      const reportedError = unresolved[0]?.message || '';
       const status = (state,reason,verified=null,nextAction='') => ({
         host:scan.id,os:scan.os,state,reason,verified,pilotGate:gates.get(scan.id),reportedOsVersion:scan.reportedOsVersion,
         reportedOsName:scan.reportedOsName,nextAction,
+        openIssues:unresolved.map(({channel,action,state,finished})=>({channel,action,state,finished})),
         offers:scan.offers,awaitingScan:scan.awaitingScan,inventoryIssues:scan.inventoryIssues,inventoryEvidence:scan.inventoryEvidence,
         error:state==='Verified' ? '' : [
           reason,
@@ -677,11 +666,11 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           ELSE 'The agent did not report inventory within 30 minutes of starting the scan.' END,scan_error_at=?
         WHERE COALESCE(scan_started_at,scan_offered_at)<?`).run(now,now-30*minute);
       query(`UPDATE schedule_result SET state='failed',finished=?,reservation=NULL,report=?
-        WHERE state='running' AND channel='trivy' AND NOT EXISTS (
+        WHERE rowid IN (${resultsIn('running')}) AND channel='trivy' AND NOT EXISTS (
           SELECT 1 FROM trivy_scan s WHERE s.host=schedule_result.host AND s.lease=schedule_result.reservation AND s.expires>?
         )`).run(now,JSON.stringify({message:'Trivy scan expired before a result was received.'}),now);
       const interrupted=query(`UPDATE schedule_result SET state='unknown',finished=?,report=?
-        WHERE state='running' AND channel<>'trivy' AND started<? RETURNING host,channel`)
+        WHERE rowid IN (${resultsIn('running')}) AND channel<>'trivy' AND started<? RETURNING host,channel`)
         .all(now,JSON.stringify({message:'The agent provided no final result within 12 hours. Check the host before rescheduling.'}),now-12*60*minute);
       for (const row of interrupted) {
         queueInventory(row.host,row.channel,now);
@@ -689,7 +678,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       for (const row of query(`SELECT q.run_id,q.host,q.channel,q.attempt_count,q.first_busy_at,q.last_busy_at,r.deadline,r.name
         FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id WHERE q.state='waiting' AND q.first_busy_at IS NOT NULL`).all())
         if (row.attempt_count>=allowedAttempts() || retryEnd(row)<=now) endRetry(row,now,row.attempt_count>=allowedAttempts() ? '' : missedRetry(row,now));
-      query(`UPDATE schedule_result SET state='missed',finished=? WHERE state='waiting' AND run_id IN (SELECT id FROM schedule_run WHERE deadline <= ?)
+      query(`UPDATE schedule_result SET state='missed',finished=? WHERE rowid IN (${resultsIn('waiting')}) AND run_id IN (SELECT id FROM schedule_run WHERE deadline <= ?)
         AND (host IN (SELECT p.host FROM schedule_pilot p WHERE p.run_id=schedule_result.run_id) OR NOT EXISTS (SELECT 1 FROM pilot_gate g WHERE g.run_id=schedule_result.run_id AND g.state='pending'))`).run(now,now);
       reviewPilots(now); // ends what still waited for a pilot, with the reason
       const due = query('SELECT * FROM schedule_plan WHERE cancelled=0 AND deleted=0 AND next_due <= ? ORDER BY next_due,rowid').all(now);
@@ -1578,12 +1567,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
             row?.scan_error_at?'Failed':!current?'Needs verification':limited?'Limited inventory':m?.coverage==='partial'?'Incomplete':'Current'};
       });
       const latest=meta.find(m=>ids.has(m.channel)&&m.system);
-      const installation=query(`SELECT q.state,q.finished,q.channel FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-        WHERE q.host=? AND q.started IS NOT NULL AND q.report IS NOT NULL AND r.action IN ('linux','windows-update','winget')
-        ORDER BY q.started DESC,q.finished DESC,r.id DESC LIMIT 1`).get(key);
-      const after=summary.find(r=>r.channel===installation?.channel);
-      if (installation) installation.resolved=['failed','action'].includes(installation.state) && after?.total===0 && after.received>installation.finished && completeInventory(after,now);
-      return {channels,received:latest?.received,system:latest?JSON.parse(latest.system):{},installation,rebootRequired:rebootRequiredHosts(key).includes(key)};
+      const boots=new Map(query('SELECT host,boot FROM host_boot WHERE host=?').all(key).map(row=>[row.host,row.boot]));
+      const clean=channel=>ops.cleanTime(summary.find(r=>r.channel===channel),now);
+      const last=[...ops.latestInstallations([...ids].map(channel=>({host:key,channel}))).values()].sort((a,b)=>b.finished-a.finished)[0];
+      const installation=last && {state:last.state,finished:last.finished,channel:last.channel,
+        resolved:ops.settled({...last,action:last.channel},boots.get(key),()=>clean(last.channel))};
+      const openIssues=ops.openIssues(runners.map(({channel})=>({host:key,channel})),(host,channel)=>clean(channel),{host:key,boots}).get(key) ?? [];
+      return {channels,received:latest?.received,system:latest?JSON.parse(latest.system):{},installation,openIssues,rebootRequired:rebootRequiredHosts(key).includes(key)};
     }
     if (path === '/api/schedule/host-activity' && method === 'GET') {
       const host=parameters.get('host');

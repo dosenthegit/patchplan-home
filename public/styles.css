@@ -413,6 +413,7 @@ dialog footer .host-delete-control { margin-inline-end:auto; }
 .card-facts{background:var(--surface-subtle);padding:14px;border:1px solid var(--line);border-radius:8px}
 .card-facts dt{color:var(--muted);font-size:12px}
 .card-facts dd{margin:2px 0 0;overflow-wrap:anywhere;font-weight:600}
+.open-problems{margin:0;padding-left:20px}.open-problems small{display:block;color:var(--muted)}
 .card-notice{background:var(--amber-bg);color:var(--amber);padding:10px;border-radius:6px}
 #host-panel-summary h3{margin:16px 0 8px}
 .card-links .button{white-space:normal;text-align:center}

@@ -1,5 +1,5 @@
 import {refreshed} from './workspace.js?v=3.4.2';
-import {isDemoMode,jobStatus} from './model.js?v=3.4.2';
+import {isDemoMode,jobStatus,healthRows,hostCount,inventoryLabel,issueEnds,issueLabel,limitedInventory} from './model.js?v=3.4.2';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 import {timeZone} from '/workspace-timezone.js';
@@ -11,6 +11,7 @@ const dt=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'
 const stamp=v=>v?dt.format(v):'—';
 const ratio=(a,b)=>a==null?'—':a+' / '+(b??'?');
 function statusCell(state){
+  if(state?.issues)return state.issues.map(issue=>'<div><span class="tag '+jobStatus(issue.state)[1]+'" title="'+esc(issueEnds(issue))+'"><i></i>'+esc(issueLabel(issue))+'</span><small>'+esc(stamp(issue.finished))+'</small></div>').join('')||'—';
   if(state?.resolved)return '<span class="tag neutral" title="A later complete inventory offers no updates, or the host has restarted since. The result stays in the history."><i></i>Resolved</span><small>was '+esc(jobStatus(state.resolved)[0])+'</small>';
   if(!state||state==='None')return esc(jobStatus(state)[0]);
   const [label,tone]=jobStatus(state);
@@ -27,30 +28,17 @@ async function api(body,query=''){
   if(!r.ok)throw Error(v.message||'Operation failed');
   return v;
 }
-function limitedInventory(r){
-  return r.channel==='winget' && r.scan==='Limited' && r.truncated===false &&
-    r.coverage==='partial' && r.packages>0 && r.packages===r.total &&
-    Number.isInteger(r.offers) && r.offers===r.reported;
-}
-const inventoryLabel=r=>limitedInventory(r)?'Limited inventory':r.scan;
-function draw(countOnly=false){
+function draw(){
   if(!data)return;
-  const term=$('term').value.trim().toLowerCase(),scope=$('scope').value,boot=new Set(data.restart);
-  if(countOnly!==true)history.replaceState({...history.state,op:[...document.querySelectorAll('#health input,#health select')].map(e=>e.value)},'');
-  const rows=data.health.filter(r=>{
-    const failed=r.job==='failed'&&!r.jobResolved||['Failed','failed'].includes(r.scan);
-    const attention=failed||r.contact!=='Reporting'||(!limitedInventory(r)&&(r.scan!=='Current'||r.coverage!=='ok'))||['action','unknown','missed'].includes(r.job)&&!r.jobResolved;
-    const flags={Healthy:!attention&&!boot.has(r.id)&&!r.overdue&&!r.reported&&r.job!=='running','Needs attention':attention,Failed:failed,'Not reporting':r.contact!=='Reporting',Overdue:r.overdue,Offline:r.contact==='Offline','Restart required':boot.has(r.id),'Limited inventory':limitedInventory(r),Incomplete:r.scan!=='Current'||r.coverage!=='ok'};
-    return (!$('health-host')?.value||$('health-host').value===r.id)&&['team','system'].every(k=>!$(k).value||$(k).value===r[k])&&(!scope||flags[scope])&&[r.name,r.team,r.system,r.group,r.channel,inventoryLabel(r),r.contact,r.job,r.installation,jobStatus(r.job)[0],jobStatus(r.installation)[0],r.jobResolved||r.installationResolved?'Resolved':''].join(' ').toLowerCase().includes(term);
-  });
-  if(scope==='Healthy'){
-    const eligible=new Set(rows);
-    const bad=new Set(data.health.filter(h=>!eligible.has(h)).map(h=>h.id));
-    for(let i=rows.length-1;i>=0;i--)if(bad.has(rows[i].id))rows.splice(i,1);
+  const scope=$('scope').value,boot=new Set(data.restart);
+  history.replaceState({...history.state,op:[...document.querySelectorAll('#health input,#health select')].map(e=>e.value)},'');
+  const chosen={term:$('term').value,host:$('health-host')?.value,team:$('team').value,system:$('system').value},rows=healthRows(data,{...chosen,scope});
+  // A counter says how many hosts its button shows, with what is chosen now.
+  for(const b of $('cards').children){
+    b.textContent=b.dataset.scope+' · '+hostCount(healthRows(data,{...chosen,scope:b.dataset.scope}));
+    b.classList.toggle('primary',b.dataset.scope===scope);
   }
-  if(countOnly===true)return new Set(rows.map(r=>r.id)).size;
-  for(const b of $('cards').children)b.classList.toggle('primary',b.dataset.scope===scope);
-  $('count').textContent=new Set(rows.map(r=>r.id)).size+' hosts · '+rows.length+' channels';
+  $('count').textContent=hostCount(rows)+' hosts · '+rows.length+' channels';
   if(tab==='overdue'&&scope==='Overdue'&&data.due){
     const hosts=new Map(rows.map(h=>[JSON.stringify([h.id,h.channel]),h]));
     const due=data.due.filter(r=>hosts.has(JSON.stringify([r.host,r.channel])));
@@ -66,9 +54,9 @@ function draw(countOnly=false){
     });
     return;
   }
-  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
+  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','Open problems','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
     rows.map(r=>[r.name,r.channel,r.contact,stamp(r.seen),inventoryLabel(r),stamp(r.received),ratio(r.packages,r.total)+' · '+(r.coverage||'unknown'),
-    ratio(r.offers,r.reported),r.jobResolved?{resolved:r.job}:r.job,stamp(r.jobTime),r.installationResolved?{resolved:r.installation}:r.installation,stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,10]);
+    ratio(r.offers,r.reported),{issues:[...r.job==='unknown'?[{state:r.job,action:r.jobAction,finished:r.jobTime}]:[],...r.openIssues]},r.jobResolved?{resolved:r.job}:r.job,stamp(r.jobTime),r.installationResolved?{resolved:r.installation}:r.installation,stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
   $('rows').querySelectorAll('tbody tr').forEach((tr,i)=>{
     const a=document.createElement('a');a.textContent=rows[i].name;a.href='/?host='+encodeURIComponent(rows[i].id)+'#hosts';
     if(limitedInventory(rows[i])){
@@ -214,17 +202,14 @@ async function load(body){
   for(const [id,name] of names)picker.add(new Option(name,id));
   picker.value=hostId;
   if(history.state?.op)document.querySelectorAll('#health input,#health select').forEach((el,i)=>el.value=history.state.op[i]||'');
-  const current=$('scope').value;
   if(tab==='overdue')data.due=(await api(null,'?overdue=1')).rows;
   $('cards').replaceChildren();
   for(const name of ['Healthy','Needs attention','Failed','Restart required','Overdue','Not reporting']){
-    $('scope').value=name;const total=draw(true);
     const button=document.createElement('button');button.className='button';
-    button.textContent=name+' · '+total;
     button.dataset.scope=name;button.onclick=()=>{$('scope').value=name;draw();};
     $('cards').append(button);
   }
-  $('scope').value=current;draw();
+  draw();
 }
 async function exceptions(){
   const url='/api/schedule/exceptions';

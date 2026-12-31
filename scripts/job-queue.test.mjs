@@ -12,7 +12,7 @@ import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore } from '../backup.mjs';
 import { reports } from '../reports.mjs';
 import { inflateSync } from 'node:zlib';
-import { runStatus, jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
+import { channelFailed, healthRows, hostCount, issueLabel, recentFailures, runStatus, jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
 
 const sec = 1000, minute = 60 * sec;
 const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -1803,4 +1803,196 @@ test('Run status distinguishes a cancelled pilot, a paused empty rollout and ong
   assert.equal(runStatus({total:0,gateState:'paused'}),'paused');
   assert.equal(runStatus({total:0}),'skipped');
   assert.equal(runStatus({total:2,gateState:'released',cancelled:0}),'finished');
+});
+
+// --- 3.4.3: what a host still has open (B01-B03 and the IDs H, F and M of that assignment) -------------------------
+//
+// Every page is asked through the functions that it uses itself: the Dashboard and the host card through the API,
+// Operations through ops.health() and the functions of public/model.js.
+const states = (f, host = 'one') => {
+  const health = f.schedule.ops.health(), restart = f.schedule.rebootRequiredHosts(), status = f.get('/rollout').statuses.find(s => s.host === host), card = f.get('/host-summary', { host });
+  const said = list => list.map(i => i.channel + ' ' + i.action + ' ' + i.state), here = health.filter(r => r.id === host);
+  const operations = here.flatMap(r => r.openIssues.map(i => ({ ...i, channel: r.channel })));
+  assert.deepEqual(said(status.openIssues), said(card.openIssues), 'Dashboard and host card agree');
+  assert.deepEqual(said(operations).sort(), said(card.openIssues).sort(), 'Operations agrees');
+  const shown = scope => healthRows({ health, restart }, { scope, host }).length > 0;
+  return { dashboard: status.state, open: said(card.openIssues), healthy: shown('Healthy'), attention: shown('Needs attention'), failed: shown('Failed'), rows: here, card, status };
+};
+const rescan = (f, a) => { f.advance(2 * minute); f.api('/inventory/rescan', { host: a.host, channel: a.channel }); a.poll(); };
+const failedRestart = (f, a) => { const plan = f.order('reboot', [a.host]); f.due(); a.report(a.take(), { state: 'failed', message: 'The restart could not be started.' }); return f.row(plan, a.host); };
+
+for (const channel of ['linux', 'windows-update']) for (const later of ['installed', 'cancelled', 'missed', 'missed restart', 'waiting'])
+  test('B01 H01 H02 ' + channel + ': a failed restart stays open after a later job (' + later + '), until a later boot', t => {
+    const f = setup(t, { os: channel === 'linux' ? 'Linux' : 'Windows' }), a = f.agent('one', channel), id = channel === 'linux' ? 'openssl' : 'KB5000001';
+    a.updates = [offer(id)]; a.boot = f.now - 60 * minute; a.poll();
+    const failed = failedRestart(f, a), kind = channel + ' reboot failed';
+    rescan(f, a);
+    const plan = later === 'missed restart' ? f.order('reboot', ['one']) : f.order(channel, ['one'], { packages: id }); f.due();
+    if (later === 'installed') a.report(a.take(), DONE);
+    else if (later === 'cancelled') f.api('/cancel', { id: plan });
+    else if (later !== 'waiting') { f.advance(61 * minute); f.get(''); }
+    assert.equal(f.row(plan).state, later.split(' ')[0]);
+    a.updates = [];
+    for (const boot of [undefined, failed.finished - 1, failed.finished]) {
+      a.boot = boot; if (later === 'waiting') f.advance(minute); else rescan(f, a);
+      const s = states(f);
+      assert.deepEqual([s.dashboard, s.healthy, s.attention, s.failed], ['Failed', false, true, true], 'boot ' + boot);
+      assert.equal(s.open[0], kind, 'the failure comes first');
+      assert.match(s.status.error, /could not be started/);
+    }
+    if (later === 'waiting') return;
+    const missed = later === 'missed restart' ? f.row(plan).finished : 0;
+    if (missed) { // the boot between the two proves the first and not the second
+      a.boot = missed - 1; rescan(f, a);
+      const s = states(f); assert.deepEqual([s.dashboard, s.open, s.failed], ['Action required', [channel + ' reboot missed'], false]);
+    }
+    a.boot = Math.max(failed.finished, missed) + 1; rescan(f, a);
+    const s = states(f);
+    assert.deepEqual([s.dashboard, s.healthy, s.attention, s.failed, s.open], ['Verified', true, false, false, []]);
+    const { state, finished, report } = f.db.prepare('SELECT * FROM schedule_result WHERE run_id=?').get(failed.run_id);
+    assert.deepEqual({ state, finished, report }, { state: 'failed', finished: failed.finished, report: failed.report }, 'the history is as it was');
+    assert.equal(f.db.prepare("SELECT count(*) AS n FROM schedule_run WHERE action='reboot'").get().n, missed ? 2 : 1, 'an open restart orders nothing');
+  });
+
+const evidence = { // what the last inventory is like, and whether it settles a package job
+  'nothing offered': [{}, true], 'still offered': [{ updates: [offer('openssl')] }, false], 'from before the job': [{ before: true }, false], 'more than was sent': [{ sql: "payload=json_set(payload,'$.truncated',json('true'))" }, false],
+  'partial check': [{ sql: "update_state='partial'" }, false], 'a later scan failed': [{ sql: 'scan_error_at=received+1' }, false], 'as old as the job': [{ sql: 'received=(SELECT max(finished) FROM schedule_result)' }, false],
+  'from an agent that has not been seen since': [{ seen: -1 }, false],
+};
+for (const state of ['failed', 'action', 'missed']) for (const [name, [how, settles]] of Object.entries(evidence))
+  test('H03 H04 a package job that ended as ' + state + ' and an inventory: ' + name, t => {
+    const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl')]; a.poll();
+    const plan = f.order('linux', ['one']); f.due();
+    if (state === 'missed') { f.advance(61 * minute); f.get(''); } else a.report(a.take(), { state, message: 'broken' });
+    if (!how.before) { a.updates = how.updates ?? []; rescan(f, a); }
+    if (how.sql) f.db.exec('UPDATE runner_inventory SET ' + how.sql);
+    if (how.seen) f.db.exec('UPDATE schedule_runner SET last_seen=(SELECT received FROM runner_inventory)-1');
+    const before = JSON.stringify(f.row(plan)), s = states(f);
+    assert.deepEqual([s.open, s.dashboard === 'Verified', s.healthy], [settles ? [] : ['linux linux ' + state], settles, settles]);
+    assert.deepEqual([s.rows[0].job, s.rows[0].jobResolved, s.rows[0].openIssues.length], [state, settles, settles ? 0 : 1]);
+    if (state !== 'missed') assert.deepEqual([s.rows[0].installation, s.rows[0].installationResolved, s.card.installation.resolved], [state, settles, settles]);
+    assert.equal(JSON.stringify(f.row(plan)), before);
+  });
+test('H04 F04 WinGet: a limited list of applications settles a WinGet job only, and nothing of Windows Update or a restart', t => {
+  const f = setup(t, { os: 'Windows' }), w = f.agent('one', 'winget'), u = f.agent('one', 'windows-update');
+  w.updates = [offer('App.One')]; u.updates = [offer('KB5000001')]; w.poll(); u.poll();
+  for (const [a, id] of [[w, 'App.One'], [u, 'KB5000001']]) { f.order(a.channel, ['one'], { packages: id }); f.due(); a.report(a.take(), { state: 'failed', message: 'broken' }); rescan(f, w); rescan(f, u); }
+  failedRestart(f, u);
+  assert.deepEqual(states(f).open, ['windows-update reboot failed', 'windows-update windows-update failed', 'winget winget failed'], 'all three, the newest first');
+  w.updates = []; rescan(f, w);
+  f.db.exec("UPDATE runner_inventory SET payload=json_set(payload,'$.installedPackages',json('{\"state\":\"partial\",\"total\":1,\"rows\":[{\"name\":\"a\"}]}')) WHERE channel='winget'");
+  let s = states(f);
+  assert.deepEqual([s.open, s.dashboard, s.failed], [['windows-update reboot failed', 'windows-update windows-update failed'], 'Failed', true]);
+  u.updates = []; rescan(f, u);
+  s = states(f); assert.deepEqual(s.open, ['windows-update reboot failed']);
+  u.boot = f.now; rescan(f, u);
+  s = states(f); assert.deepEqual([s.open, s.attention, s.failed, s.healthy], [[], false, false, true]);
+  assert.equal(healthRows({ health: s.rows, restart: [] }, { scope: 'Limited inventory' }).length, 1);
+});
+test('H05 the age of the inventory decides without any change in the database, at the same moment everywhere', t => {
+  const f = setup(t), a = f.agent('one'); a.updates = [offer('openssl')]; a.poll();
+  f.order('linux', ['one']); f.due(); a.report(a.take(), { state: 'failed', message: 'broken' }); a.updates = []; rescan(f, a);
+  const read = f.now, changes = () => f.db.prepare('SELECT total_changes() AS n').get().n, before = changes();
+  for (const [age, open] of [[12 * 60 * minute - 1, false], [12 * 60 * minute, false], [12 * 60 * minute + 1, true]]) {
+    f.now = read + age;
+    const s = states(f); assert.deepEqual([s.open.length > 0, s.healthy, s.failed], [open, !open, open], String(age));
+  }
+  assert.equal(changes(), before);
+});
+test('H06 an unknown outcome and a running job: nothing lifts them, and an earlier failure is still shown', t => {
+  const f = setup(t, { os: 'Windows' }), u = f.agent('one', 'windows-update'), w = f.agent('one', 'winget');
+  u.updates = [offer('KB5000001')]; w.updates = [offer('App.One')]; u.poll(); w.poll();
+  failedRestart(f, u); rescan(f, u); rescan(f, w);
+  f.order('winget', ['one'], { packages: 'App.One' }); f.due();
+  const job = w.take();
+  let s = states(f); assert.deepEqual([s.dashboard, s.failed, s.healthy, s.open], ['Maintenance in progress', true, false, ['windows-update reboot failed']]);
+  w.report(job, { state: 'unknown', message: 'lost' }); u.updates = []; w.updates = []; u.boot = f.now; rescan(f, u); rescan(f, w);
+  s = states(f); assert.deepEqual([s.dashboard, s.open, s.healthy, s.attention], ['Verification pending', [], false, true], 'clean inventories and a boot do not lift it');
+  assert.equal(s.rows.find(r => r.channel === 'winget').jobResolved, false);
+  const next = f.order('windows-update', ['one'], { packages: 'KB5000001' }); f.due();
+  assert.equal(u.poll(), null, 'nothing starts on the host'); assert.equal(f.row(next).state, 'waiting');
+  // The agent of that channel is removed. The host is still blocked, so Operations cannot call it healthy.
+  f.api('/runner', { host: 'one', channel: 'winget', revoke: true });
+  s = states(f); assert.deepEqual([s.dashboard, s.healthy, s.attention, s.rows.map(r => [r.channel, r.contact, r.job])],
+    ['Verification pending', false, true, [['windows-update', 'Reporting', 'failed'], ['winget', 'Missing', 'unknown']]]);
+});
+test('H08 an agent that is revoked and enrolled again: never healthy without it, and the problem is still there', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), a = f.agent('one'), b = f.agent('two');
+  for (const x of [a, b]) { x.updates = []; x.poll(); }
+  failedRestart(f, a); rescan(f, a); rescan(f, b);
+  f.api('/runner', { host: 'one', channel: 'linux', revoke: true });
+  let s = states(f); assert.deepEqual([s.dashboard, s.healthy, s.attention, s.rows[0].contact], ['Planned', false, true, 'Missing']);
+  assert.equal(states(f, 'two').healthy, true, 'the other host has nothing to do with it');
+  const again = f.agent('one'); again.updates = []; again.boot = f.now - 60 * minute; rescan(f, again);
+  s = states(f); assert.deepEqual([s.dashboard, s.open, s.failed], ['Failed', ['linux reboot failed'], true]);
+  const removal = f.api('/host-removal', { host: 'one', confirmed: true });
+  f.api('/host-removal', { host: 'one', action: 'force-removal', confirmed: true, removalId: removal.id });
+  assert.deepEqual(f.schedule.ops.health().map(r => r.id), ['two']);
+});
+test('H07 hundreds of random histories: every page gives what a plain reading of the whole history gives, also for equal times', () => {
+  let n = 99; const random = k => { n = (n * 1664525 + 1013904223) % 4294967296; return Math.floor(n / 4294967296 * k); }, one = a => a[random(a.length)];
+  let ties = 0, several = 0;
+  for (let round = 0; round < 150; round++) {
+    const f = setup(null, { hosts: ['a', 'b', 'c', 'd'], managed: { c: 'Windows', d: 'Windows' } }), q = sql => f.db.prepare(sql), lanes = [['a', 'linux'], ['b', 'linux'], ['c', 'windows-update'], ['c', 'winget'], ['d', 'windows-update']];
+    for (const [h, c] of lanes) { q('INSERT INTO schedule_runner(host,channel,token_hash,last_seen) VALUES(?,?,?,?)').run(h, c, Buffer.from(h + c), f.now);
+      q("INSERT INTO runner_inventory(host,channel,received,update_state,total,payload) VALUES(?,?,?,'ok',?,?)").run(h, c, f.now - random(5) * 60 * minute, random(3) ? 0 : 2, '{"system":{},"updates":[],"repos":[],"notes":[]}'); }
+    for (const h of 'abcd') if (random(2)) q('INSERT INTO host_boot VALUES(?,?)').run(h, f.now - random(40) * minute * 10);
+    const all = [];
+    for (let i = 0; i < 24; i++) {
+      const channel = one(['linux', 'windows-update', 'winget']), action = channel !== 'winget' && random(3) === 0 ? 'reboot' : channel, due = f.now - random(6) * 60 * minute;
+      q("INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel,intent) VALUES(?,'p',?,'[]','[]','2026-01-01T00:00','once',60,1,?)").run('p' + i, action, action === 'reboot' ? 'none' : 'all');
+      q("INSERT INTO schedule_run(id,plan_id,due,deadline,name,action,intent) VALUES(?,?,?,?,'p',?,?)").run('r' + random(1e9) + '-' + i, 'p' + i, due, due, action, action === 'reboot' ? 'none' : 'all');
+      const run = q('SELECT id FROM schedule_run ORDER BY rowid DESC LIMIT 1').get().id;
+      for (const [host, lane] of random(2) ? lanes : lanes.toReversed()) if (lane === channel && random(4)) {
+        const state = one(['installed', 'noop', 'failed', 'failed', 'action', 'missed', 'cancelled']), finished = due + one([0, 0, minute]), started = ['missed', 'cancelled'].includes(state) || state === 'action' && !random(3) ? null : due;
+        q("INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished,report) VALUES(?,?,?,?,?,?,?,'{\"message\":\"m\"}')").run(run, host, host, channel, state, started, finished);
+        all.push({ host, channel, action, state, started, finished, due, order: i });
+      }
+    }
+    // The rule as a sentence, over all rows: newest first; problems up to and including the newest job that did something.
+    const newest = (a, b) => b.finished - a.finished || b.due - a.due || b.order - a.order, rank = r => ['failed', 'action', 'missed'].indexOf(r.state);
+    for (const host of 'abcd') {
+      const open = [], boot = q('SELECT boot FROM host_boot WHERE host=?').get(host)?.boot ?? 0;
+      for (const [h, channel] of lanes) if (h === host) for (const action of new Set([channel, 'reboot'])) {
+        const rows = all.filter(r => r.host === host && r.channel === channel && r.action === action).sort(newest), i = q('SELECT * FROM runner_inventory WHERE host=? AND channel=?').get(host, channel);
+        ties += rows.some((r, k) => k && r.finished === rows[k - 1].finished);
+        const changed = all.some(r => r.host === host && r.channel === channel && !['missed', 'cancelled'].includes(r.state) && r.finished > i.received), clean = i.total === 0 && !changed ? i.received : 0;
+        let unstarted = false; const did = r => ['installed', 'noop'].includes(r.state) || r.started !== null && ['failed', 'action'].includes(r.state);
+        for (const r of rows) {
+          if (r.state === 'cancelled') continue;
+          const last = did(r); if (!last && unstarted) continue; if (!last) unstarted = true;
+          if (rank(r) >= 0 && (action === 'reboot' ? boot : clean) <= r.finished) open.push(r);
+          if (last) break;
+        }
+      }
+      open.sort((a, b) => rank(a) - rank(b) || newest(a, b)); several += open.length > 1;
+      assert.deepEqual(states(f, host).open, open.map(r => r.channel + ' ' + r.action + ' ' + r.state), 'round ' + round + ' host ' + host);
+    }
+    // The card of the Dashboard and the list that it leads to count the same hosts.
+    const health = f.schedule.ops.health(), failed = f.get('/rollout').statuses.filter(s => s.openIssues.some(i => i.state === 'failed')).map(s => s.host).sort();
+    assert.deepEqual([...new Set(healthRows({ health, restart: [] }, { scope: 'Failed' }).map(r => r.id))].sort(), failed);
+    assert.equal(new Set(health.filter(channelFailed).map(r => r.id)).size, failed.length);
+    const recent = recentFailures(health, 99); assert.deepEqual(recent.map(r => r.at), recent.map(r => r.at).toSorted((a, b) => b - a)); assert.equal(new Set(recent.map(r => r.row.id)).size, failed.length);
+    f.db.close();
+  }
+  assert.ok(ties > 100 && several > 100, 'the cases that matter were there: ' + ties + ', ' + several);
+});
+test('P01 P02 no page and no timer reads the whole history, and more hosts need no more statements', () => {
+  const statements = hosts => {
+    const f = setup(null, { hosts: Array.from({ length: hosts }, (_, i) => 'h' + i) }), prepare = f.db.prepare.bind(f.db), seen = [];
+    for (const { id } of f.hosts) { const a = f.agent(id); a.updates = []; a.poll(); }
+    f.db.prepare = sql => { const statement = prepare(sql); return new Proxy(statement, { get: (s, k) => ['get', 'all', 'run'].includes(k) ? (...a) => { seen.push(sql); return s[k](...a); } : s[k] }); };
+    f.restart();
+    const parts = {};
+    for (const [name, fn] of Object.entries({ health: () => f.schedule.ops.health(), rollout: () => f.get('/rollout'), restarts: () => f.schedule.rebootRequiredHosts(), timer: () => f.schedule.tick() })) {
+      seen.length = 0; fn(); parts[name] = seen.length;
+      for (const sql of new Set(seen)) for (const { detail } of prepare('EXPLAIN QUERY PLAN ' + sql).all()) {
+        assert.doesNotMatch(detail, /^SCAN (q|schedule_result)$/, name + ': ' + sql);
+        // An update that starts from the runs would read every result of every run that has ended.
+        if (/^\s*UPDATE schedule_result/.test(sql)) assert.doesNotMatch(detail, /^SEARCH schedule_result .*\(run_id=/, name + ': ' + sql);
+      }
+    }
+    f.db.close(); return parts;
+  };
+  assert.deepEqual(statements(40), statements(3));
 });
