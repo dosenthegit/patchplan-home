@@ -1,9 +1,9 @@
-import {refreshed} from './workspace.js?v=3.4.2';
-import {isDemoMode,jobStatus,healthRows,hostCount,inventoryLabel,issueEnds,issueLabel,limitedInventory} from './model.js?v=3.4.2';
+import {refreshed} from './workspace.js?v=3.4.3';
+import {isDemoMode,jobStatus,healthRows,hostCount,inventoryLabel,issueEnds,issueLabel,limitedInventory} from './model.js?v=3.4.3';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 import {timeZone} from '/workspace-timezone.js';
-import {operationsTabs} from './workspace.js?v=3.4.2';
+import {operationsTabs} from './workspace.js?v=3.4.3';
 const params=new URLSearchParams(location.search);
 const settings=location.pathname==='/settings';
 const tab=params.get('tab')||(settings?'general':'health');

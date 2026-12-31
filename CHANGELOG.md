@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.4.3 — not published yet
+
+Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-342-to-343).
+
+### The state of a host is the same everywhere
+
+- **A later job no longer hides an earlier problem.** Restarts and installations of a host share a channel, and *Operations* looked at the last job of the channel only. After a failed restart and a later installation, cancelled job or missed start it could call a host *Healthy* that the Dashboard showed as *Failed*. The server now works out once what is still open, for each kind of job, and the Dashboard, the host card, *Operations* and the host checks all show that.
+- *Operations* has a new column *Open problems*: what is open, since when, and what ends it. The host card lists all of them, also when the Dashboard shows only the most important one.
+- A missed start, or a job that the server did not queue, does not replace an earlier failure any more. It started nothing, so it proves nothing. The Dashboard then shows *Failed*, not *Action required*.
+- When the agent of a channel is removed while its job is not verified, *Operations* keeps showing that channel. The host is blocked, and it was missing from the list.
+- **A search no longer changes the health of a host.** Whether a host is healthy depends on all its channels, and that is decided before any filter. Before, *Healthy* together with a search for one channel hid a healthy Windows host with two channels. The counters above the table now follow the search and the other filters at once.
+
+### Alerts
+
+- An alert about a failed job says so when the problem was solved before the message went out: *Installation failed · Resolved: a later complete inventory offered no updates.* or *Restart failed · Resolved: the host reported a later boot.* Nobody gets a new message because a problem was solved. An unknown outcome is never called resolved.
+- An alert says whether it was an installation or a restart.
+
+### Speed and texts
+
+- The Dashboard, *Operations*, the alerts and the timer of the server read only the newest results of each host, not the whole history. With 250 hosts and 25 000 results the state of all hosts takes less than a fifth of the time.
+- *Agent management* says *Retries automatically if the package manager is busy*. The old text could be read as if the agent was waiting right now.
+
 ## 3.4.2 — 2026-12-31
 
 Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-341-to-342).
