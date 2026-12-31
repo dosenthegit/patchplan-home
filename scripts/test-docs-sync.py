@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -88,15 +89,39 @@ for name, text in d['render'](receipt, history['releases']).items():
     run('git', 'add', str(state))
     run(sys.executable, '-I', 'scripts/docs-sync.py', 'check', published, ok=False)
     run('git', 'restore', '--staged', '--worktree', str(state))
-    server = root / 'server.mjs'
-    server.write_text(server.read_text() + '\n// example change\n')
-    run('git', 'add', 'server.mjs')
+    # A change of the source alone, as Dependabot proposes it, leaves the documentation right.
+    log = root / 'CHANGELOG.md'
+    for name, old, new in (('Dockerfile', 'FROM python:', '# base image\nFROM python:'), ('server.mjs', '', '// example change\n'),
+                           ('package.json', '"pdf-lib": "^', '"pdf-lib": "^9')):
+        path = root / name
+        path.write_text(path.read_text().replace(old, new, 1))
+        run('git', 'add', name)
+        run(sys.executable, '-I', 'scripts/docs-sync.py', 'check', published)
+        docs('hook')
+    assert set(run('git', 'diff', '--cached', '--name-only').split()) == {'Dockerfile', 'server.mjs', 'package.json'}
+    # Notes for the next version stay as they are until it gets its number. Then they become its section.
+    log.write_text(log.read_text().replace('# Changelog\n\n', '# Changelog\n\n## Unreleased\n\n- A note.\n\n', 1))
+    run('git', 'add', 'CHANGELOG.md')
+    docs('check', ok=False)  # RELEASE-NOTES.md shows them too
     docs('hook')
-    assert '## Unreleased — not published yet' in (root / 'CHANGELOG.md').read_text()
-    run('git', 'restore', '--staged', '--worktree', 'server.mjs')
+    docs('check')
+    text = log.read_text()
+    assert text.startswith('# Changelog\n\n## Unreleased\n\n- A note.\n\n## ' + data['version'] + ' — 2030-01-02\n')
+    a, b, c = data['version'].split('.')
+    number = f'{a}.{b}.{int(c)+1}'
+    package.write_text(package.read_text().replace('"version": "' + data['version'] + '"', '"version": "' + number + '"', 1))
+    run('git', 'add', 'package.json')
+    docs('check', ok=False)
     docs('hook')
-    assert (root / 'CHANGELOG.md').read_text().count('## ' + data['version'] + ' — ') == 1
-    print('PASS: simulated publication, same-version edit refused, unpublished work and revert')
+    text = log.read_text()
+    section = text.split('\n## ', 2)[1]
+    assert section.startswith(number + ' — not published yet\n') and '- A note.' in section and 'Unreleased' not in text
+    assert 'Changed source components' not in section and text.count('## ' + data['version'] + ' — ') == 1
+    # The release itself says what has changed, from the files and not from a text that somebody has to keep up.
+    env['GITHUB_REPOSITORY'] = 'example/patchplan-home'
+    notes = docs('notes')
+    assert '- A note.' in notes and re.search('^Changed source components since the previous publication: .*release-identity.*server-', notes, re.M)
+    print('PASS: simulated publication, same-version edit refused, source changes without documentation, notes before a version')
     history.write_text('{}')
     run('git', 'add', str(history))
     docs('ledger', ok=False)

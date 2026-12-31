@@ -67,6 +67,19 @@ def replace(text, pattern, value):
     return out
 
 
+def since_publication():
+    """The record of the last publication, the components of the index, and which of them differ."""
+    raw = read(PUBLIC)
+    prev = json.loads(raw.split('```json\n')[1].split('\n```')[0])
+    require(snapshot(prev) == raw, 'Invalid publication record')
+    current, old = fingerprint(), prev['components']
+    return prev, current, sorted(k for k in current.keys() | old.keys() if current.get(k) != old.get(k))
+
+
+def changed(names):
+    return '\n\nChanged source components since the previous publication: ' + (', '.join(names) or 'none') + '.'
+
+
 def render(receipt=None, entries=None):
     pkg = json.loads(read('package.json'))
     c = pkg['components']
@@ -79,12 +92,7 @@ def render(receipt=None, entries=None):
                 f"Guard {c['guard']}, agent protocol {c['api']}, database schema {schema}.")
     if entries is None:
         entries = ledger(read(LEDGER).encode())
-    raw = read(PUBLIC)
-    prev = json.loads(raw.split('```json\n')[1].split('\n```')[0])
-    require(snapshot(prev) == raw, 'Invalid publication record')
-    current = fingerprint()
-    old = prev['components']
-    changes = sorted(k for k in current.keys() | old.keys() if current.get(k) != old.get(k))
+    prev, current, changes = since_publication()
     outputs = {}
     if receipt:
         prev = dict(entry=receipt['ledgerEntry'], date=receipt['publishedAt'][:10],
@@ -115,23 +123,21 @@ def render(receipt=None, entries=None):
     compat = replace(compat, r'(?<=`components.api` \()\d+', str(c['api']))
     outputs['docs/COMPATIBILITY.md'] = replace(compat, r'(?<=`PRAGMA user_version` \()\d+', schema)
     log = read('CHANGELOG.md')
-    # Preserve reviewed prose. Replace only the generated summary of the active section.
-    pending = ver == pub and changes and not receipt
-    label = 'Unreleased' if pending else ver
-    date = day if ver == pub and not pending else 'not published yet'
-    heading = f'## {label} — {date}'
-    if log.startswith('# Changelog\n\n## Unreleased — ') and not pending:
-        if ver == pub and not receipt:
-            pending_section, _, previous = log[len('# Changelog\n\n'):].partition('\n## ')
-            require(not pending_section.partition('<!-- /auto-summary -->')[2].strip(),
-                    'Preserve the editorial notes before removing an empty Unreleased section')
-            log = '# Changelog\n\n## ' + previous
-        else:
-            log = replace(log, '^## Unreleased — .*', heading)
-    marker = '# Changelog\n\n'
+    # Preserve reviewed prose. Replace only the generated summary of the section of this version.
+    marker, open_heading = '# Changelog\n\n', '## Unreleased'
     require(log.startswith(marker), 'Missing changelog heading')
-    if not log.startswith(marker + '## ' + label + ' — '):
-        require('\n## ' + label + ' — ' not in log, 'Changelog version out of order')
+    heading = f"## {ver} — {day if ver == pub else 'not published yet'}"
+    unreleased = ''
+    if log.startswith(marker + open_heading):
+        if ver == pub and not receipt:
+            # Notes for a version that has no number yet. They are editorial and stay as they are.
+            unreleased, found, rest = log[len(marker):].partition('\n## ')
+            require(found, 'Missing changelog of the published version')
+            unreleased, log = unreleased + '\n', marker + '## ' + rest
+        else:
+            log = replace(log, '^' + open_heading + '.*', heading)
+    if not log.startswith(marker + '## ' + ver + ' — '):
+        require('\n## ' + ver + ' — ' not in log, 'Changelog version out of order')
         log = marker + heading + '\n\n' + log[len(marker):]
     section, sep, history = log[len(marker):].partition('\n## ')
     body = section.partition('\n')[2].strip()
@@ -139,13 +145,14 @@ def render(receipt=None, entries=None):
         body, end, extra = body.partition('<!-- /auto-summary -->')
         require(end, 'Unclosed auto-summary')
         body = extra.strip()
-    names = prev['changes'] if date == day else changes
-    summary = identity + '\n\nChanged source components since the previous publication: ' + (', '.join(names) or 'none') + '.'
+    # The list of changed components is a fact of a publication. Before that it would be stale after every
+    # source change, also in a pull request that no person has written.
+    summary = identity + (changed(prev['changes']) if ver == pub else '')
     section = heading + '\n\n<!-- auto-summary -->\n' + summary + '\n<!-- /auto-summary -->\n'
     if body:
         section += '\n' + body + '\n'
-    outputs['CHANGELOG.md'] = marker + section + (sep + history if sep else '')
-    outputs[NOTES] = ('# Source and release notes\n\n' + section.replace('](docs/', '](')
+    outputs['CHANGELOG.md'] = marker + unreleased + section + (sep + history if sep else '')
+    outputs[NOTES] = ('# Source and release notes\n\n' + (unreleased + section).replace('](docs/', '](')
         + f'\nLatest publication [{pub}]({link}) on {day}. Packages {release["packages"]}.\n\n'
         + f'Approved image `{image}`\n\nSource `{release["commit"]}` · Release index SHA-256 `{release["releaseIndexSha256"]}`\n\n'
         + '[Upgrade and migration](MAINTENANCE.md) · [Compatibility](COMPATIBILITY.md) · [Protocol](AGENT-PROTOCOL.md) · '
@@ -213,7 +220,8 @@ if __name__ == '__main__':
         body = read('CHANGELOG.md').split('\n## ', 2)[1]
         require(body.startswith(ver + ' — '), 'Missing release notes')
         print('\n' + body.partition('\n')[2].strip().replace('](docs/', '](' +
-              'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/blob/v' + ver + '/docs/'))
+              'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/blob/v' + ver + '/docs/')
+              + changed(since_publication()[2]))
     elif mode == 'ledger':
         print('PASS ledger:', len(ledger(read(LEDGER).encode())), 'entries')
     elif mode in ('sync', 'check', 'hook'):
