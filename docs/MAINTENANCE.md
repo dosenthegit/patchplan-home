@@ -62,6 +62,7 @@ Only the server changes. Database schema, agent protocol and agent packages are 
 - *Resolved* says what is known now. The history keeps the result of the job. If the host then sends no inventory for twelve hours, an installation problem is shown as open again: nobody knows how the host is today.
 - When several problems are open, the Dashboard shows the most important one: failed, then action required, then missed, and the newest first. The host card and *Operations* show all of them.
 - Alerts that have been sent are not sent again. The next alerts have the new texts.
+- A host that a restore had locked because of a running vulnerability scan is free again within ten seconds. The scan is shown as *Failed*. Order a new one if you need it.
 
 **Back to 3.4.2** with the same volume works: put its image reference back and start. No history, hold or alert record is lost. The old view comes back with it: a host with a failed restart and a later job can again be *Healthy* in *Operations* while the Dashboard shows *Failed*, and the column *Open problems* is gone.
 

@@ -665,8 +665,9 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         scan_error=CASE WHEN scan_started_at IS NULL THEN 'The agent did not confirm the scan start within 30 minutes.'
           ELSE 'The agent did not report inventory within 30 minutes of starting the scan.' END,scan_error_at=?
         WHERE COALESCE(scan_started_at,scan_offered_at)<?`).run(now,now-30*minute);
+      // An unknown scan comes from a restore by a version before 3.4.3. It changed nothing on the host and nobody can release it.
       query(`UPDATE schedule_result SET state='failed',finished=?,reservation=NULL,report=?
-        WHERE rowid IN (${resultsIn('running')}) AND channel='trivy' AND NOT EXISTS (
+        WHERE rowid IN (${resultsIn('running','unknown')}) AND channel='trivy' AND NOT EXISTS (
           SELECT 1 FROM trivy_scan s WHERE s.host=schedule_result.host AND s.lease=schedule_result.reservation AND s.expires>?
         )`).run(now,JSON.stringify({message:'Trivy scan expired before a result was received.'}),now);
       const interrupted=query(`UPDATE schedule_result SET state='unknown',finished=?,report=?

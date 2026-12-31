@@ -1997,6 +1997,24 @@ test('P01 P02 no page and no timer reads the whole history, and more hosts need 
   assert.deepEqual(statements(40), statements(3));
 });
 
+test('A backup from the middle of a vulnerability scan does not lock the host; an installation still has to be verified', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pph-scan-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scan = (run, host) => ["INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel,intent) VALUES('" + run + "','Scan','trivy','[]','[]','2026-01-01T00:00','once',60,1,'none')",
+    "INSERT INTO schedule_run(id,plan_id,due,deadline,name,action,intent) VALUES('" + run + "','" + run + "',1,1,'Scan','trivy','none')", "INSERT INTO schedule_result(run_id,host,hostname,channel,state,started) VALUES('" + run + "','" + host + "','" + host + "','trivy','running',1)"].join(';');
+  const live = openDatabase(join(dir, 'patchplan-home.sqlite')), f = setup(null, { hosts: ['one', 'two'], db: live }), a = f.agent('one'), b = f.agent('two');
+  a.poll(); b.poll(); f.order('linux', ['two']); f.due(); assert.ok(b.take()); live.exec(scan('s', 'one'));
+  mkdirSync(join(dir, 'backups')); const name = 'patchplan-1700000000000-12345678-1234-1234-1234-123456789012.sqlite'; await backup(live, join(dir, 'backups', name));
+  const file = await restore(dir, name, { tokens: 'keep' }), db = openDatabase(file); live.close(); t.after(() => db.close());
+  const g = setup(null, { hosts: ['one', 'two'], db }), state = host => db.prepare('SELECT state,report FROM schedule_result WHERE host=? ORDER BY rowid').get(host);
+  assert.deepEqual([state('one').state, JSON.parse(state('one').report).message], ['failed', 'The database was restored while this scan was running. Start a new scan.']);
+  assert.equal(state('two').state, 'unknown', 'what may have changed the host is not settled by this');
+  g.now = Date.now(); const one = g.agent('one'); one.poll(); const plan = g.order('linux', ['one']); g.due(); one.report(one.take(), DONE); assert.equal(g.row(plan).state, 'installed', 'the host works on');
+  // A database that an earlier version restored: the timer of the server frees the host, and nothing else.
+  db.exec(scan('old', 'one').replace("'trivy','running',1)", "'trivy','unknown',1)")); assert.equal(g.get('/rollout').statuses[0].state, 'Verification pending');
+  g.schedule.tick(); assert.deepEqual([db.prepare("SELECT state FROM schedule_result WHERE run_id='old'").get().state, state('two').state], ['failed', 'unknown']);
+  assert.notEqual(g.get('/rollout').statuses[0].state, 'Verification pending'); assert.equal(g.get('/rollout').statuses[1].state, 'Verification pending');
+});
+
 // The alerts of the server with the real hosts, the real table and a mail server that is only a function.
 function mailing(t, f, to = 'a@example.org') {
   const dir = mkdtempSync(join(tmpdir(), 'pph-alerts-')); t.after(() => rmSync(dir, { recursive: true, force: true }));

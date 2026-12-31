@@ -17,6 +17,10 @@ Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3
 - An alert about a failed job says so when the problem was solved before the message went out: *Installation failed · Resolved: a later complete inventory offered no updates.* or *Restart failed · Resolved: the host reported a later boot.* Nobody gets a new message because a problem was solved. An unknown outcome is never called resolved.
 - An alert says whether it was an installation or a restart.
 
+### Restore of a backup
+
+- **A backup that was made during a vulnerability scan no longer locks the host.** After the restore the scan stood as *Verification required*. Nobody could release it, the host got no jobs and could not be removed. The restore now ends the scan as *Failed*, and the server also frees hosts that an earlier version left like that. An installation or a restart that was running still has to be verified.
+
 ### Speed and texts
 
 - The Dashboard, *Operations*, the alerts and the timer of the server read only the newest results of each host, not the whole history. With 250 hosts and 25 000 results the state of all hosts takes less than a fifth of the time.

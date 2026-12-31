@@ -100,6 +100,9 @@ export async function restore(root,name,{tokens,live=join(root,'patchplan-home.s
       UPDATE schedule_plan SET cancelled=1,next_due=NULL;
       UPDATE pilot_gate SET state='cancelled' WHERE state='pending';
       UPDATE schedule_result SET state='cancelled',finished=unixepoch()*1000,reservation=NULL WHERE state='waiting';
+      -- A vulnerability scan only reads. Nobody has to verify the host after it, so it must not block the host.
+      UPDATE schedule_result SET state='failed',finished=unixepoch()*1000,reservation=NULL,report='{"message":"The database was restored while this scan was running. Start a new scan."}'
+        WHERE state='running' AND channel='trivy';
       UPDATE schedule_result SET state='unknown',finished=unixepoch()*1000,reservation=NULL WHERE state='running';
       UPDATE report_definition SET enabled=0,next_due=NULL;
       DELETE FROM agent_enrollment;
