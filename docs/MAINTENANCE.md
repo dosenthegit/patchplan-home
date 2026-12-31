@@ -47,6 +47,25 @@ Restore a snapshot: README, *Restore a backup*.
 
 Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
 
+### From 3.4.2 to 3.4.3
+
+Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps [above](#upgrade-the-server). If you come from an older release, read the sections below too.
+
+*Operations* can show more under *Needs attention* and *Failed* right after the upgrade. Those problems were there before; a later job hid them. Nothing is ordered because of them. What ends a problem:
+
+| Open problem | It ends when |
+|---|---|
+| A restart that failed, needs action or was missed | the host reports a boot from after the end of that job, or a new restart is verified. An inventory without updates does not prove a restart. |
+| An installation that failed, needs action or was missed | a later, complete and current inventory of the same channel offers nothing, or a new installation succeeds. The inventory of another channel does not count. |
+| *Verification required* | an administrator has checked the host and released it in *View host results*, or the agent proves the result. Never by an inventory alone. |
+
+- *Resolved* says what is known now. The history keeps the result of the job. If the host then sends no inventory for twelve hours, an installation problem is shown as open again: nobody knows how the host is today.
+- When several problems are open, the Dashboard shows the most important one: failed, then action required, then missed, and the newest first. The host card and *Operations* show all of them.
+- Alerts that have been sent are not sent again. The next alerts have the new texts.
+- A host that a restore had locked because of a running vulnerability scan is free again within ten seconds. The scan is shown as *Failed*. Order a new one if you need it.
+
+**Back to 3.4.2** with the same volume works: put its image reference back and start. No history, hold or alert record is lost. The old view comes back with it: a host with a failed restart and a later job can again be *Healthy* in *Operations* while the Dashboard shows *Failed*, and the column *Open problems* is gone.
+
 ### From 3.4.1 to 3.4.2
 
 Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps [above](#upgrade-the-server). If you come from 3.4.0 or 3.3.0, read [From 3.4.0 to 3.4.1](#from-340-to-341) too: the schema and the agents changed there.

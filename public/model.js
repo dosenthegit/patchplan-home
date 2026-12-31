@@ -191,6 +191,48 @@ export const jobStates = {
 export function jobStatus(state) {
   return Object.hasOwn(jobStates,state) ? jobStates[state] : [state==='None'?'No job':state||'—','neutral'];
 }
+// --- Health of hosts, for the Dashboard and Operations -------------------------------------------------
+//
+// The server decides what is an open problem ("openIssues"). These functions only count and select. A row is one
+// channel of a host. Whether a host is healthy depends on all its channels, so that is decided before any filter.
+/** One open problem in words, for example "Restart · Failed". */
+export const issueLabel = issue => (issue.action==='reboot'?'Restart':'Installation')+' · '+jobStatus(issue.state)[0];
+/** What ends it. The server has no other rule. */
+export const issueEnds = issue => issue.state==='unknown' ? 'Open until the host has been verified. See View host results in Schedules.' : issue.action==='reboot' ? 'Open until the host reports a later boot or a new restart is verified.' :
+  'Open until a later complete inventory offers no updates or a new installation succeeds.';
+export const limitedInventory = r => r.channel==='winget' && r.scan==='Limited' && r.truncated===false &&
+  r.coverage==='partial' && r.packages>0 && r.packages===r.total &&
+  Number.isInteger(r.offers) && r.offers===r.reported;
+export const inventoryLabel = r => limitedInventory(r)?'Limited inventory':r.scan;
+export const scanFailed = r => ['Failed','failed'].includes(r.scan);
+export const channelFailed = r => (r.openIssues ?? []).some(issue=>issue.state==='failed') || scanFailed(r);
+const needsAttention = r => (r.openIssues ?? []).length>0 || channelFailed(r) || r.contact!=='Reporting' ||
+  !limitedInventory(r) && (r.scan!=='Current' || r.coverage!=='ok') || r.job==='unknown';
+/** The IDs of the hosts of which no channel has anything against it. "restart" holds the IDs that need a restart. */
+export function healthyHosts(health, restart) {
+  const healthy = new Set(health.map(r=>r.id));
+  for (const r of health) if (needsAttention(r) || restart.has(r.id) || r.overdue || r.reported || r.job==='running') healthy.delete(r.id);
+  return healthy;
+}
+const healthScopes = {
+  'Needs attention':needsAttention, Failed:channelFailed, 'Not reporting':r=>r.contact!=='Reporting', Overdue:r=>r.overdue,
+  Offline:r=>r.contact==='Offline', 'Limited inventory':limitedInventory, Incomplete:r=>r.scan!=='Current'||r.coverage!=='ok'
+};
+/** The rows to show. A search narrows what is shown and never changes what a host is. */
+export function healthRows({health, restart}, {scope='', term='', host='', team='', system=''} = {}) {
+  const boot = new Set(restart), healthy = scope==='Healthy' ? healthyHosts(health,boot) : null, words = term.trim().toLowerCase();
+  const matches = !scope ? ()=>true : healthy ? r=>healthy.has(r.id) : scope==='Restart required' ? r=>boot.has(r.id) : healthScopes[scope] ?? (()=>false);
+  return health.filter(r=>(!host || r.id===host) && (!team || r.team===team) && (!system || r.system===system) && matches(r) &&
+    (!words || [r.name,r.team,r.system,r.group,r.channel,channelNames[r.channel],inventoryLabel(r),r.contact,r.job,r.installation,jobStatus(r.job)[0],jobStatus(r.installation)[0],
+      ...(r.openIssues ?? []).map(issueLabel),r.jobResolved||r.installationResolved?'Resolved':''].join(' ').toLowerCase().includes(words)));
+}
+export const hostCount = rows => new Set(rows.map(r=>r.id)).size;
+const channelNames = {linux:'Linux','windows-update':'Windows Update',winget:'WinGet'};
+/** What failed most recently and is still open, over all channels. One entry for each problem. */
+export function recentFailures(health, limit = 5) {
+  return health.flatMap(r=>[...(r.openIssues ?? []).filter(issue=>issue.state==='failed').map(issue=>({row:r,label:issueLabel(issue),at:issue.finished})),
+    ...(scanFailed(r) ? [{row:r,label:'Inventory scan · Failed',at:r.scanFailedAt ?? 0}] : [])]).sort((a,b)=>b.at-a.at).slice(0,limit);
+}
 // Why a job waits, in the words of the server's own dispatch rules. A reason that this page does not know is
 // shown as such, never as an installation that runs.
 const waitTexts = {

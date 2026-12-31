@@ -130,11 +130,14 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
     `;
   const summary=db.prepare(summarySql+' ORDER BY i.received DESC');
   const hostSummary=db.prepare(summarySql+' WHERE i.host=? ORDER BY i.received DESC');
-  const distributionName = db.prepare(`SELECT (${distributionReport}) AS name
-    FROM (SELECT ? AS host, ? AS os) h`);
-  const distributionByHost = () => new Map(listHosts().map(host=>[
-    host.id,hostDistribution(host.os,distributionName.get(host.id,host.os).name)
-  ]));
+  // The same choice as distributionReport, for all hosts at once.
+  const reportedSystems = db.prepare(`SELECT host,channel,os FROM (SELECT host,channel,received,json_extract(payload,'$.system.os') AS os FROM runner_inventory)
+    WHERE length(trim(os))>0 ORDER BY received DESC,channel`);
+  const distributionByHost = () => {
+    const reported = Map.groupBy(reportedSystems.all(),row=>row.host);
+    return new Map(listHosts().map(({id,os})=>[id,hostDistribution(os,reported.get(id)?.find(({channel})=>
+      os==='Linux' ? channel==='linux' : os==='Windows' && ['windows-update','winget'].includes(channel))?.os)]));
+  };
   const registrations = db.prepare(registeredRunners);
   const get = db.prepare('SELECT host,channel,received,update_state,payload,scan_requested,scan_error,scan_error_at,scan_started_at,scan_offered_at FROM runner_inventory WHERE host=? ORDER BY received DESC,channel');
   const last = db.prepare('SELECT received,update_state,scan_requested,scan_error,scan_error_at,scan_started_at,scan_attempt FROM runner_inventory WHERE host=? AND channel=?');

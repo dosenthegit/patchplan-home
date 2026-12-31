@@ -1,8 +1,8 @@
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.2';
+import { jobStatus, issueLabel, issueEnds, channelFailed, recentFailures, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.3';
 
-import {icon,renderNavigation,views} from './navigation.js?v=3.4.2';
+import {icon,renderNavigation,views} from './navigation.js?v=3.4.3';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const $ = selector => document.querySelector(selector);
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle:'short', timeStyle:'short', timeZone });
@@ -21,7 +21,7 @@ const tones = {
 };
 const tag = (label, tone = tones[label] ?? 'neutral') => '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 const btn = (label, action, glyph, kind = '') => '<button type="button" class="button '+kind+'" data-action="'+action+'">'+(glyph ? icon(glyph,17) : '')+esc(label)+'</button>';
-import {operationsTabs,refreshed} from './workspace.js?v=3.4.2';
+import {operationsTabs,refreshed} from './workspace.js?v=3.4.3';
 const currentRoute = () => {
   const route = location.hash.slice(1);
   return route === 'issues' ? 'agents' : views.has(route) ? route : 'overview';
@@ -457,7 +457,7 @@ function agentRow(host) {
     const labels={current:'Component matches target',available:'Component update available',required:'Component update required',newer:'Newer component than target',unknown:'Version unknown'};
     const updateStatus=runner && runner.agent_version ? (labels[runner.versionStatus]||'Version unknown')+
       (runner.versionStatus==='available'?' ('+runner.target+')':'')+' · Guard '+(runner.guard_version?runner.guard_version+' · '+labels[runner.guardStatus]:'unreported')+
-      ' · API '+(runner.agent_api||'unreported')+(runner.busyRetry?' · Waits while the package manager is busy':' · No automatic retry while the package manager is busy')+(runner.update_available?' · Upgrade locally':'') : '';
+      ' · API '+(runner.agent_api||'unreported')+(runner.busyRetry?' · Retries automatically if the package manager is busy':' · Does not retry automatically if the package manager is busy')+(runner.update_available?' · Upgrade locally':'') : '';
     return '<div class="agent-channel"><b>'+esc(channelName[channel])+'</b>'+
       '<div class="agent-channel-status">'+tag(status.status)+'<div class="agent-channel-details">'+
       (runner?.uninstalled_at ? '<small>Removal reported '+fmt(runner.uninstalled_at)+'</small>' : runner ? '<small>'+esc(runner.agent_version || 'Version unreported')+
@@ -550,7 +550,8 @@ function guideView() {
   const rows = visible.map(({host,report,contactEvidence,issues})=>'<tr><td><button type="button" class="text-btn" data-action="agent-host:'+esc(host.id)+'">'+esc(host.name)+'</button></td>'+
     '<td>'+tag(report.state)+'</td><td>'+esc(contactEvidence)+'</td><td>'+esc([...issues,...(report.inventoryEvidence ?? []).filter(item=>item.received).map(item=>
       (channelName[item.channel] ?? item.channel)+' · '+(item.current?'Current inventory':'Previous inventory')+' · '+fmt(item.received))].join(' / ') || '—')+'</td>'+
-    '<td>'+esc(report.error || report.reason || host.evidence || '—')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
+    '<td>'+esc(report.error || report.reason || host.evidence || '—')+
+    (report.openIssues ?? []).map(issue=>'<small>'+esc((channelName[issue.channel] ?? issue.channel)+' · '+issueLabel(issue))+' · '+fmt(issue.finished)+'</small>').join('')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
   return title+operationsTabs('guide')+'<p class="scheduler-message" role="status">'+esc([notice, !demo && contactError].filter(Boolean).join(' '))+'</p>'+
     metrics([['Verified',verified,'Current agent and patch evidence','shield','green'],
       ['Needs attention',attention,'Failed, action or restart required','alert','amber'],
@@ -796,7 +797,7 @@ function mountHostActivityTabs(form, host) {
       ['Host group',host.group],['Team',host.team],['System',host.system],
       ['Last boot',system.boot?fmt(system.boot):''],
       ['Uptime at report',system.boot&&v.received>=system.boot?Math.floor((v.received-system.boot)/3600000)+' h '+Math.floor((v.received-system.boot)/60000)%60+' min':''],
-      ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished)+(job.resolved?' · resolved, a later inventory offers no updates':''):'']];
+      ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished)+(job.resolved?' · resolved, a later complete inventory offers no updates':''):'']];
     const notice=report.state==='Verified'?'':[report.error||report.reason,report.nextAction].filter(Boolean).join(' · ');
     const rows=(v.channels||[]).map(c=>{
       const status=c.uninstalledAt?'Uninstalled':c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
@@ -805,6 +806,8 @@ function mountHostActivityTabs(form, host) {
     return '<div class="actions">'+(demo&&!v.report?tag('Sample host'):tag(report.state))+(v.rebootRequired&&report.state!=='Restart required'?tag('Restart required','amber'):'')+'</div>'+
       (notice?'<p class="card-notice">'+esc(notice)+'</p>':'')+
       '<dl class="card-facts">'+details.filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
+      (v.openIssues?.length?'<h3>Open problems</h3><ul class="open-problems">'+v.openIssues.map(issue=>'<li><b>'+esc((channelName[issue.channel]||issue.channel)+' · '+issueLabel(issue))+'</b> · '+fmt(issue.finished)+
+        '<small>'+esc([issue.message,issueEnds(issue)].filter(Boolean).join(' '))+'</small></li>').join('')+'</ul>':'')+
       (rows?'<h3>Agent &amp; patch status</h3><div class="table-wrap"><table><thead><tr><th>Channel</th><th>Contact</th><th>Inventory</th><th>Updates</th></tr></thead><tbody>'+rows+'</tbody></table></div>':v.loading?'<p>Loading agent status…</p>':'<p>Agent details unavailable.</p>')+
       '<h3>Quick actions</h3><div class="card-links">'+links+
       (canAct&&v.channels?.some(c=>c.registered)?btn('Queue inventory scan','inventory-scan:'+host.id,'history'):'')+
@@ -1341,20 +1344,20 @@ function insights(detail){
   if(!detail)return '';
   const {ops,critical,patch,jobs}=detail;
   const count=fn=>ops?new Set(ops.health.filter(fn).map(h=>h.id)).size:'—';
-  const recent=ops?.health.filter(h=>h.job==='failed'&&!h.jobResolved||h.scan==='Failed').sort((a,b)=>b.jobTime-a.jobTime).slice(0,5);
+  const recent=ops&&recentFailures(ops.health);
   const next=jobs?.plans.filter(p=>p.next_due&&!p.cancelled).sort((a,b)=>a.next_due-b.next_due).slice(0,5);
   return metrics([
     ['Security updates',patch?.total??'—','Reported packages','shield','amber','security-patches'],
     ['Critical vulnerabilities',critical?.total??'—','Reported Linux findings','alert','red','critical-findings'],
     ['Restart required',ops?.restart.length??'—','Hosts pending restart','history','blue','restarts'],
-    ['Failed jobs or scans',count(h=>h.job==='failed'&&!h.jobResolved||h.scan==='Failed'),'Latest result per channel','alert','red','failed-hosts'],
+    ['Failed jobs or scans',count(channelFailed),'Hosts with an open failure','alert','red','failed-hosts'],
     ['Agents offline',count(h=>h.contact==='Offline'),'Hosts outside contact threshold','activity','amber','offline'],
     ['Overdue patches',count(h=>h.overdue),'Hosts past deadline','clock','amber','overdue']
   ]).replace('data-action="critical-findings"','data-critical')+
   '<div class="summary-pair"><section class="panel">'+panelTitle('Upcoming maintenance')+
   (next?.map(p=>'<a class="search-hit" href="/schedules?edit='+encodeURIComponent(p.id)+'">'+esc(p.name)+' · '+fmt(p.next_due)+'</a>').join('')||(next?'No upcoming schedules':'Unavailable'))+
   '</section><section class="panel">'+panelTitle('Recent failures')+
-  (recent?.map(h=>'<a class="search-hit" href="/?host='+encodeURIComponent(h.id)+'#hosts">'+esc(h.name+' · '+h.channel+' · '+(h.scan==='Failed'?'Scan failed':'Job failed'))+'</a>').join('')||(recent?'No failures in latest results':'Unavailable'))+'</section></div>';
+  (recent?.map(({row,label,at})=>'<a class="search-hit" href="/?host='+encodeURIComponent(row.id)+'#hosts">'+esc(row.name+' · '+(channelName[row.channel]||row.channel)+' · '+label)+(at?' · '+fmt(at):'')+'</a>').join('')||(recent?'No open failures':'Unavailable'))+'</section></div>';
 }
 async function historyTimeline(background=false){
   const target=$('#timeline');

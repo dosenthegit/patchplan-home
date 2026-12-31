@@ -944,20 +944,31 @@ def reserve(packages):
         require(there == entry, f'Version {version} is reserved for other packages or another commit. It is never changed; raise the version')
         print('RESERVED before:', json.dumps(entry, sort_keys=True))
         return
+    made = reservation_commit(entry, commit)
+    require(output('git', 'diff', '--name-only', commit, made).decode().split() == [G['LEDGER']], 'The ledger entry changes other files')
+    remote_git('push', '--quiet', 'origin', f'{made}:refs/heads/ledger/v{version}')
+    require(reservation(version) == entry, 'The reservation did not arrive')
+    print('RESERVED:', json.dumps(entry, sort_keys=True))
+
+
+def reservation_commit(entry, commit):
+    version = entry['product']
     raw = json.dumps({'schema': 'patchplan-home-published-packages-v1', 'releases': [*G['read_ledger'](output('git', 'show', commit + ':' + G['LEDGER'])), entry]}, indent=1) + '\n'
     G['read_ledger'](raw.encode())
+    return bot_commit(commit, f'Ledger: Patchplan Home {version}', {G['LEDGER']: raw.encode()})
+
+
+def bot_commit(commit, title, files):
     when = output('git', 'show', '-s', '--format=%cI', commit).decode().strip()
     with tempfile.TemporaryDirectory() as tmp:
         who = {f'GIT_{role}_{field}': value for role in ('AUTHOR', 'COMMITTER') for field, value in (('NAME', 'github-actions[bot]'), ('EMAIL', '41898282+github-actions[bot]@users.noreply.github.com'), ('DATE', when))}
         env = dict(os.environ, GIT_INDEX_FILE=tmp + '/index', **who)
         git = lambda *a, **kw: cmd('git', *a, capture=True, env=env, **kw).stdout.decode().strip()
         git('read-tree', commit)
-        git('update-index', '--cacheinfo', f"100644,{git('hash-object', '-w', '--stdin', input=raw.encode())},{G['LEDGER']}")
-        made = git('commit-tree', git('write-tree'), '-p', commit, '-m', f'Ledger: Patchplan Home {version}')
-    require(output('git', 'diff', '--name-only', commit, made).decode().split() == [G['LEDGER']], 'The ledger entry changes other files')
-    remote_git('push', '--quiet', 'origin', f'{made}:refs/heads/ledger/v{version}')
-    require(reservation(version) == entry, 'The reservation did not arrive')
-    print('RESERVED:', json.dumps(entry, sort_keys=True))
+        for path, data in files.items():
+            obj = git('hash-object', '-w', '--stdin', input=data)
+            git('update-index', '--add', '--cacheinfo', f'100644,{obj},{path}')
+        return git('commit-tree', git('write-tree'), '-p', commit, '-m', title)
 
 
 def publisher(user):
