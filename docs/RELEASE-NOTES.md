@@ -1,6 +1,6 @@
 # Source and release notes
 
-## 3.4.3 — not published yet
+## 3.4.3 — 2026-12-31
 
 <!-- auto-summary -->
 Server 3.4.3, packages 3.4.1, Linux 3.4.1, Windows 3.4.1, Guard 3.3.0, agent protocol 1, database schema 3.
@@ -37,10 +37,10 @@ Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3
 - The Dashboard, *Operations*, the alerts and the timer of the server read only the newest results of each host, not the whole history. With 250 hosts and 25 000 results the state of all hosts takes less than a fifth of the time.
 - *Agent management* says *Retries automatically if the package manager is busy*. The old text could be read as if the agent was waiting right now.
 
-Latest publication [3.4.2](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.2) on 2026-12-31. Packages 3.4.1.
+Latest publication [3.4.3](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3) on 2026-12-31. Packages 3.4.1.
 
-Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:c899eaf3bd2dde4cafde360b80a34a0c4e0f60bc63ca03bd167799a37c058a2f`
+Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:6c28970ce74a58491abc13cc8a3abacf3b6c5ed56433ce9ea75f503d2e40a9ed`
 
-Source `965b03dd1330effbac7a628656e68e4b1477404c` · Release index SHA-256 `5025721299f34fd5ac6b81ed2ee8ca3ca3f30d3627b0b118716bd22b96e2da70`
+Source `d0b5a0c2466992515123da4d028008af565102b7` · Release index SHA-256 `5025721299f34fd5ac6b81ed2ee8ca3ca3f30d3627b0b118716bd22b96e2da70`
 
 [Upgrade and migration](MAINTENANCE.md) · [Compatibility](COMPATIBILITY.md) · [Protocol](AGENT-PROTOCOL.md) · [Security](../SECURITY.md) · [Release evidence and scans](PRODUCTION-RELEASE.md)

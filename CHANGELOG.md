@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.4.3 — not published yet
+## 3.4.3 — 2026-12-31
 
 <!-- auto-summary -->
 Server 3.4.3, packages 3.4.1, Linux 3.4.1, Windows 3.4.1, Guard 3.3.0, agent protocol 1, database schema 3.
