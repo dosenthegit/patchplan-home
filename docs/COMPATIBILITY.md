@@ -1,6 +1,6 @@
 # Versions and compatibility
 
-Applies to Patchplan Home Edition 3.4.3: server 3.4.3, packages, Linux agent and Windows agent 3.4.1, Guard 3.3.0. 3.3.0 was the first release of this generation.
+Applies to Patchplan Home Edition. Server 3.4.3, packages 3.4.1, Linux 3.4.1, Windows 3.4.1, Guard 3.3.0, agent protocol 1, database schema 3. 3.3.0 was the first release of this generation.
 
 ## What each version means
 

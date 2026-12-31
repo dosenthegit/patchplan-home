@@ -2,8 +2,9 @@
 # The only publication path. No signing key is needed here and nothing is built but the scanner.
 #   production-publish.sh verify    read everything again and decide; writes nothing outside this machine
 #   production-publish.sh copy      reserve the version, then copy the approved image to the public package
-#   production-publish.sh release   the GitHub release, its files, the receipt and the ledger pull request
-# publish runs the three after the owner's approval; only copy gets the publishing token, and it runs no
+#   production-publish.sh release   the GitHub release, its files, the receipt
+#   production-publish.sh documentation  verified release docs and ledger pull request
+# publish runs these steps after the owner's approval; only copy gets the publishing token, and it runs no
 # scanner and no container.
 set -euo pipefail
 umask 077
@@ -77,6 +78,7 @@ release() {
   if [[ "$state" == copied ]]; then
     printf 'Patchplan Home %s\n\nReleased from commit %s after the automatic release gate and two approvals. Deploy by the digest in APPROVED-IMAGE.txt.\n\nTested for every release: see docs/RELEASE-ACCEPTANCE.md. Systems that are supported by design but not tested for every release are listed there.\n' \
       "$version" "$GITHUB_SHA" > "$work/release-notes.txt"
+    python3 -I scripts/docs-sync.py notes >> "$work/release-notes.txt"
     gh release create "v$version" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
       --title "Patchplan Home $version" --notes-file "$work/release-notes.txt" --draft
   fi
@@ -92,16 +94,25 @@ release() {
     gh release edit "v$version" --repo "$GITHUB_REPOSITORY" --draft=false
   fi
   pipeline receipt "$work/evidence" "$work/packages" "$notes" "$work/release-receipt.json" "$GITHUB_RUN_ID"
-  # The reservation becomes history when the owner merges it. Nothing here can write to main.
+}
+
+documentation() {
+  rm -f "$work/open-ledger-pr"
+  python3 -I scripts/publish-docs.py
+  if [[ ! -f "$work/open-ledger-pr" ]]; then return 0; fi
+  version=$(cat "$work/open-ledger-pr")
   branch=ledger/v$version
-  if [[ -z $(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all --json number --jq '.[].number') ]]; then
+  existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --state open --json number --jq '.[].number')
+  if [[ -z "$existing" ]]; then
     gh pr create --repo "$GITHUB_REPOSITORY" --head "$branch" --base main --title "Ledger: Patchplan Home $version" \
       --body "The published release $version, run $GITHUB_RUN_ID. Merge it before the next release; until then the next release stops." ||
-      echo "::warning::The release is complete, but GitHub Actions may not open pull requests here. Open one from the branch $branch to main yourself."
+      { echo "::warning::The release is complete, but GitHub Actions may not open pull requests here. Open one from the branch $branch to main yourself."
+        printf '[Open the ledger and documentation PR](https://github.com/%s/compare/main...%s?expand=1)\n' "$GITHUB_REPOSITORY" "$branch" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+      }
   fi
 }
 
 case "$part" in
-  verify|copy|release) "$part" ;;
-  *) echo 'Usage: production-publish.sh verify|copy|release' >&2; exit 2 ;;
+  verify|copy|release|documentation) "$part" ;;
+  *) echo 'Usage: production-publish.sh verify|copy|release|documentation' >&2; exit 2 ;;
 esac

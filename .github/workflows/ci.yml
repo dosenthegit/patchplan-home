@@ -17,6 +17,10 @@ jobs:
         with: {fetch-depth: 0, persist-credentials: false}
       - name: Directory for the results of this job
         run: echo "CI_EVIDENCE=$RUNNER_TEMP/ci-evidence" >> "$GITHUB_ENV"
+      - name: Check generated documentation and publication record
+        run: python3 -I scripts/docs-sync.py check
+      - name: Exercise automatic documentation in an isolated checkout
+        run: python3 -I scripts/test-docs-sync.py
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         # These dependency-free modules have no go.sum; disable the default cache.
         with: {go-version: '1.27.5', cache: false}

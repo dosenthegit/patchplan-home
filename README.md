@@ -2,7 +2,7 @@
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**The latest official production release is 3.4.2, published on 31 December 2026.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.2) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md#from-341-to-342). 3.4.2 changes only the server; its agents and packages stay 3.4.1 and Guard 3.3.0. From 3.4.0 or earlier the database gets a new schema: read [that part of the upgrade guide](docs/MAINTENANCE.md#from-340-to-341) first, because going back then needs more than the earlier image. The source on `main` can be ahead of the published release; the [changelog](CHANGELOG.md) says which version is not published yet. The public container registry is GitHub Container Registry (GHCR), not Docker Hub.
+**The latest official production release is 3.4.2, published on 2026-12-31.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.2) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md) · [Source versions and changes](docs/RELEASE-NOTES.md). From 3.4.0 or earlier, read the [database migration instructions](docs/MAINTENANCE.md#from-340-to-341) before upgrading. Source on main can be ahead of production. Use GitHub Container Registry (GHCR).
 
 3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 

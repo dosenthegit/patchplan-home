@@ -677,7 +677,7 @@ def static():
         loose=[l.strip() for l in f.read_text().splitlines() if not l.lstrip().startswith('#') and re.search(r'(^|[\s(;&"])python3?\s+(?!-I\b)(-|\S+\.py\b)',l)]
         assert not loose,(f.name,loose)
     assert sign.index('! -type f ! -type d')<sign.index('printf \'%s\\n\' "$PRODUCTION_KEY"')<sign.index('python3 -I -B packaging/build.py')
-    verify,copy,release=(publish.split(f'\n{n}() {{\n',1)[1].split('\n}\n',1)[0] for n in ('verify','copy','release'))
+    verify,copy,release,documentation=(publish.split(f'\n{n}() {{\n',1)[1].split('\n}\n',1)[0] for n in ('verify','copy','release','documentation'))
     assert 'scan-image.sh local patchplan-home:ci-signed' in ci and 'scan-image.sh remote "$ref"' in verify and '--image-src remote' in scan and 'scan-check' in scan
     assert 'INTEGRATION_IMAGE: "${{ runner.temp }}/integration-image"' in ci and 'name: "integration-image-${{ github.run_attempt }}"' in ci
     for text in (scan,integration):
@@ -687,18 +687,20 @@ def static():
         assert text.count('--target scanner-export')==1 and '"${SCANNER_SOURCE:-.}"\n' in text.split('--target scanner-export',1)[1].split('\n',1)[0]+'\n' and text.count('"$work/scanner/trivy" "$@"')==1
     # Everything is verified once, behind the approval and before the first write; no switch makes it weaker.
     assert wf.count('production-publish.sh verify')==1 and 'production-publish.sh' not in jobs['accept'] and 'REHEARSAL' not in wf+publish
-    assert [jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release')]==sorted(jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release'))
+    assert [jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation')]==sorted(jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation'))
+    assert jobs['publish'].index('Keep the receipt') < jobs['publish'].index('production-publish.sh documentation')
     # Decision and history; reservation before the first public byte; copy; draft, check, publish. Nothing is replaced or forced.
     for text,steps in ((verify,['fetch-evidence','PUBLISHER_PRESENT','scan-image.sh remote','fetch-integration','integration-image.sh rescan','pipeline approve','pipeline package-history','pipeline publication-state']),
                        (copy,['pipeline publication-state','pipeline publisher','pipeline reserve','skopeo copy --all --preserve-digests','pipeline check-published']),
-                       (release,['pipeline check-published','pipeline publication-state','gh release create','gh release upload','pipeline check-draft','--draft=false','pipeline receipt','gh pr create'])):
+                       (release,['pipeline check-published','pipeline publication-state','gh release create','gh release upload','pipeline check-draft','--draft=false','pipeline receipt']),
+                       (documentation,['scripts/publish-docs.py','gh pr list','gh pr create'])):
         assert [text.index(x) for x in steps]==sorted(text.index(x) for x in steps)
     # What can write is only where it belongs, and the step with the publishing token runs no container.
-    assert not any(x in verify for x in ('skopeo','gh release','gh pr','pipeline reserve','token')) and not any(x in copy+release for x in ('docker ','scan-image','integration-image')) and 'token' not in release
+    assert not any(x in verify for x in ('skopeo','gh release','gh pr','pipeline reserve','token')) and not any(x in copy+release for x in ('docker ','scan-image','integration-image')) and 'token' not in release+documentation and 'gh pr' not in release
     assert publish.index('unset PUBLISH_TOKEN')<publish.index('pipeline()') and copy.count('$token')==2
     source=(ROOT/'scripts/production-pipeline.py').read_text()
     assert re.findall(r"remote_git\('push'.*",source)==["remote_git('push', '--quiet', 'origin', f'{made}:refs/heads/ledger/v{version}')"]
-    for text in (publish,source,wf,access,script('registry-access-check.sh')):
+    for text in (publish,source,script('publish-docs.py'),wf,access,script('registry-access-check.sh')):
         assert not any(x in text for x in ('--force','--clobber','push -f','gh release delete','origin main:','HEAD:main','git push origin main','--method','-X ')),'overwrite'
     assert not any('docker push' in x for x in (publish,source,wf))
     probe=script('check-buildkit-provenance.sh')

@@ -2,7 +2,18 @@
 
 ## 3.4.3 — not published yet
 
+<!-- auto-summary -->
+Server 3.4.3, packages 3.4.1, Linux 3.4.1, Windows 3.4.1, Guard 3.3.0, agent protocol 1, database schema 3.
+
+Changed source components since the previous publication: interface, release-identity, server-boundary, server-deployment, server-process, verification.
+<!-- /auto-summary -->
+
 Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-342-to-343).
+
+### Maintaining a release
+
+- A [one-time local setup](docs/PRODUCTION-RELEASE.md#automatic-documentation) keeps source versions and changed components in sync at commit time. Both CI workflows check the result.
+- After publication, the release job rechecks the attested receipt and adds documentation to the ledger pull request. Approval and merge stay with the maintainer.
 
 ### The state of a host is the same everywhere
 

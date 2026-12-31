@@ -9,8 +9,8 @@ There is a quick check for every change (`rapid`), a complete CI for the commit 
 3. *Actions → production release → Run workflow* on `main`, for the same commit. The version field may stay empty.
 4. Approve `production-signing`. Look at the job `plan` first: it shows the commit, the changed components and whether the release chain itself changed.
 5. Approve `production-publish` when `accept` is green and says READY. The job verifies everything again, with new scans, and stops before the first write if anything is wrong.
-6. Confirm `publish` and its attested receipt say PUBLISHED for the expected commit and digest. With automatic PR creation disabled, open a pull request from `ledger/vX.Y.Z` into `main` (title *Ledger: Patchplan Home X.Y.Z*), wait for `rapid-readiness` and merge it like any other change. The ledger alone needs no `ci`, no new release and no new policy revision.
-7. Name the new release in a pull request of documentation: version, date and approved image in `README.md`, the date in `CHANGELOG.md`, and `SECURITY.md`. They cannot be right before the digest exists.
+6. Check the attested PUBLISHED receipt against the release, then review the ledger and generated documentation together in the pull request from `ledger/vX.Y.Z`. If Actions cannot open it, use the link in the job summary. Wait for `rapid-readiness` and merge. Never merge the reservation alone while publishing.
+
 
 | Workflow | Starts | Is |
 |---|---|---|
@@ -41,9 +41,17 @@ flowchart LR
 | READY | The evidence is complete and attested. **Still not published.** | `release-evidence-<n>` |
 | PUBLISHED | Image tag, GitHub release and assets are public and were read back. | `release-receipt-<n>`, attested |
 
-### With fewer pull requests
+### Automatic documentation
 
-The entry of a published release has to be on `main` before the *next* release starts, not at once. You can therefore bring it in with the version pull request of the next release: merge the branch `ledger/vX.Y.Z` into it (a merge commit, not a retyped entry). One review covers both. Nothing is skipped: the release still compares every reservation, image and GitHub release with the ledger on `main`, the ledger with its own history, and the packages with every earlier entry. Until then no other release can start, also no urgent one. For the ledger of a release that was interrupted, use the procedure below.
+In a trusted checkout, run `npm run docs:install` once per clone. Git runs the hook at commit time, including ordinary version bumps. The hook reads staged source and stages only generated Markdown changes. Stage any editorial changes first. Existing hooks and custom hook paths are preserved. In that case add `python3 -I scripts/docs-sync.py hook` to your own pre-commit chain. Keep the executable hook only in a checkout whose scripts you trust.
+
+Both CI workflows check the result without write access. For a web edit or a clone without the hook, stage the source, run `npm run docs:sync`, review and stage the resulting Markdown, then run `npm run docs:check`. The command `npm run ledger:verify` checks the staged ledger format and package identities. The mandatory rapid check also checks the commit history and append-only order.
+
+The changelog keeps reviewed prose below the generated summary. New versions receive a heading automatically. Changes after publication appear under Unreleased until a version is assigned. Component names come from the release risk policy and the difference between indexed files and the last publication. Documentation and ledger changes do not count as product changes. The generator updates versions and schema numbers, not claims about supported upgrade paths, migration safety, test results or the meaning of a feature. Review those claims when behavior changes.
+
+The initial publication record copies the 3.4.2 release identity, date and digest from the existing ledger and README. Component comparison starts from the 3.4.2 main snapshot. The record is informational. Only the production workflow produces the next record, after the receipt is attested and retained. It compares a new live receipt with the attested bytes, then appends a documentation-only commit to the exact reservation. A repeat accepts identical output. If another change is on the branch, inspect it and retry the failed job after resolving the discrepancy. Never force-push. A documentation error at this stage can occur after public release. Keep the receipt and use the same workflow run.
+
+The publication PR contains both the original reservation and the generated documentation. Merge it before starting work on the next version to avoid conflicts in generated sections. If main advanced, preserve both changes and check the resulting documentation before merging.
 
 `PATCHPLAN_POLICY_REVISION` is needed once for a release, after its last pull request, and only if the protected chain has changed: not once for each changed test.
 
@@ -67,7 +75,7 @@ What the evidence contains and why it can be trusted: [RELEASE-ACCEPTANCE.md](RE
 | Environment `production-signing` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PRODUCTION_RELEASE_KEY`. Variable `PATCHPLAN_POLICY_REVISION`. |
 | Environment `production-publish` | Required reviewer, `main` only, *Allow administrators to bypass* off. Secret `PATCHPLAN_PUBLISH_TOKEN`, variables `PATCHPLAN_PUBLISH_USER` and `PATCHPLAN_POLICY_REVISION`. No signing key. |
 | Variables of the repository | `PATCHPLAN_PRODUCTION_RELEASE_PUBKEY`, `PATCHPLAN_ACCEPTANCE_PUBKEY`, `PATCHPLAN_LAB_RELEASE_PUBKEY`, equal to `release/trust-roots.json`. |
-| Actions, General | Workflow permissions: read. Keep *Allow GitHub Actions to create and approve pull requests* off in the normal single-maintainer setup. Publication still reserves the version and completes; open the ledger PR yourself. If deliberately enabled, the workflow may instead propose the PR; the required check and human review still apply. |
+| Actions, General | Keep default workflow permissions read-only. For automatic PR opening, the repository must permit GitHub Actions to create pull requests. The combined create/approve setting also enables approval capabilities for workflows with sufficient rights. Review that tradeoff first. With it off the job still prepares the complete branch and provides a link. This workflow never approves or merges. |
 | Code security | Secret scanning with push protection, Dependabot alerts. |
 
 If you are the only reviewer, leave *Prevent self-review* off; otherwise nobody can approve. The workflow checks reviewers, branch and bypass at every start, and never changes a setting.
@@ -152,6 +160,6 @@ If the message says *has other content*, *already names other content* or *is re
 
 Only if the package registry has no tag `X.Y.Z` and there is no release or draft may you delete the branch instead. The registry is asked as well: an image without a ledger entry stops the next release even if the branch is gone.
 
-**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. Normally open the ledger pull request yourself. If the workflow opened it with `GITHUB_TOKEN`, GitHub may create approval-required PR workflow runs: use *Approve workflows to run* if shown, as described in [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). If `rapid` did not start and no approval is pending, close and reopen the PR yourself. Never bypass `rapid-readiness`; merge when green. The next release needs a `ci` of its own commit. If a correction to a test is necessary, review it through a separate PR before retrying the ledger PR; a protected test change needs the approved policy revision updated in both environments after review and green CI. Do not modify the signed release or its ledger identity.
+**After `publish`:** the release is complete. Until the ledger pull request is merged the next release stops. Use the existing PR or the fallback link if the repository disallows automatic opening. If the workflow opened it with `GITHUB_TOKEN`, GitHub may create approval-required PR workflow runs: use *Approve workflows to run* if shown, as described in [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow). If `rapid` did not start and no approval is pending, close and reopen the PR yourself. Never bypass `rapid-readiness`; merge when green. The next release needs a `ci` of its own commit. If a correction to a test is necessary, review it through a separate PR before retrying the ledger PR; a protected test change needs the approved policy revision updated in both environments after review and green CI. Do not modify the signed release or its ledger identity.
 
 **A published release is bad:** do not remove it. Raise the version, release the correction, and mark the old release in its notes. On a host, `rollback` goes one step back ([MAINTENANCE.md](MAINTENANCE.md)).

@@ -12,6 +12,10 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
+    "docs:sync": "python3 -I scripts/docs-sync.py sync",
+    "docs:check": "python3 -I scripts/docs-sync.py check",
+    "docs:install": "python3 -I scripts/docs-sync.py install",
+    "ledger:verify": "python3 -I scripts/docs-sync.py ledger",
     "build": "node scripts/build.mjs",
     "start": "node scripts/image-integrity.mjs"
   },

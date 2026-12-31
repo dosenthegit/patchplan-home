@@ -165,7 +165,7 @@ elif a[0] == 'release':
     elif a[1] == 'edit':
         assert '--draft=false' in a
         step('publish', lambda: (found[0].update(draft=False, published_at=state['now']), git('tag', a[2], found[0]['target_commitish'])))
-elif a[:2] == ['pr', 'list']: assert opt('--state') == 'all'; print('\n'.join('1' for p in state['pulls'] if p == opt('--head')))
+elif a[:2] == ['pr', 'list']: assert opt('--state') == 'open' and opt('--base') == 'main'; print('\n'.join('1' for p in state['pulls'] if p == opt('--head')))
 elif a[:2] == ['pr', 'create']:
     if state.get('noPulls'): sys.exit('GitHub Actions is not permitted to create or approve pull requests')
     state['pulls'].append(opt('--head')); save()
@@ -270,6 +270,7 @@ class World:
         # The story below starts with the first release of the generation, whatever this source is numbered now.
         package = json.loads((self.src / 'package.json').read_text())
         (self.src / 'package.json').write_text(json.dumps({**package, 'version': '3.3.0', 'agentVersion': '3.3.0'}, indent=2) + '\n')
+        (self.src / 'CHANGELOG.md').write_text('# Changelog\n\n## 3.3.0 — not published yet\n\nTest release.\n')
         first = self.commit('first')
         policy = json.loads((self.src / 'release/risk-policy.json').read_text())
         policy['initialBaseline'] = first
@@ -459,6 +460,7 @@ class World:
         f = temp / 'patchplan-release-publish/release-receipt.json'
         self.attest(sha(f.read_bytes()), RELEASE, run, attempt)
         self.upload(f, f'release-receipt-{attempt}', run)
+        out += self.job('publish', 'bash', 'scripts/production-publish.sh', 'documentation', **both)
         return out
 
     def release(self, run):
@@ -485,6 +487,38 @@ class World:
         assert {'RELEASE-INDEX.json', 'RELEASE-INDEX.sig', 'RELEASE-TRUST.txt', 'APPROVED-IMAGE.txt'} <= names and len(names) == len(releases[0]['assets'])
 
 
+def publication_checks(published):
+    """Replay only the post-attestation step against local disposable services."""
+    def rerun(w, **kw):
+        return w.job('publish', 'bash', 'scripts/production-publish.sh', 'documentation', **kw)
+    w = published.copy(published.base.parent / 'docs-replay')
+    before = w.git('ls-remote', '--heads', 'origin')
+    receipt = w.base / 'runner-publish-2002-1/patchplan-release-publish/release-receipt.json'
+    original = receipt.read_bytes()
+    receipt.write_bytes(original + b' ')
+    rerun(w, ok=False, needle='Receipt changed after attestation')
+    receipt.write_bytes(original)
+    with w.edit() as state:
+        state.update(pulls=[], noPulls=True)
+    assert '::warning::The release is complete' in rerun(w)
+    with w.edit() as state:
+        state['noPulls'] = False
+    rerun(w)
+    rerun(w)
+    assert w.state()['pulls'] == ['ledger/v3.3.0']
+    assert w.git('ls-remote', '--heads', 'origin') == before
+    w.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
+    w.git('switch', '-q', '--detach', 'FETCH_HEAD')
+    w.git('commit', '-qm', 'unexpected branch change', '--allow-empty')
+    w.git('push', '-q', 'origin', 'HEAD:refs/heads/ledger/v3.3.0')
+    w.git('switch', '-q', 'main')
+    changed = w.git('ls-remote', '--heads', 'origin')
+    rerun(w, ok=False, needle='Branch differs from the exact reservation')
+    assert w.git('ls-remote', '--heads', 'origin') == changed
+    shutil.rmtree(w.base)
+    print('PASS (simulated): changed receipt and divergent branch refused, closed or missing PR recovered once, denied PR permission leaves branch unchanged')
+
+
 def normal(work):
     """Start to ledger without any ID, and then the next versions."""
     w = World(work / 'normal').create()
@@ -505,7 +539,10 @@ def normal(work):
     s = w.state()
     assert s['pulls'] == ['ledger/v3.3.0'] and s['calls'][0] == 'reserve' and s['calls'][1] == 'copy' and w.git('ls-remote', 'origin', 'refs/heads/main').split()[0] == w.head
     w.git('fetch', '-q', 'origin', 'ledger/v3.3.0')
-    assert w.git('diff', '--name-only', w.head, 'FETCH_HEAD') == 'release/published-packages.json' and w.git('rev-parse', 'FETCH_HEAD~1') == w.head
+    assert w.git('diff', '--name-only', w.head, 'FETCH_HEAD~1') == 'release/published-packages.json' and w.git('rev-parse', 'FETCH_HEAD~2') == w.head
+    assert set(w.git('diff', '--name-only', 'FETCH_HEAD~1', 'FETCH_HEAD').split()) <= {'README.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/COMPATIBILITY.md', 'docs/RELEASE-NOTES.md', 'docs/PUBLICATION.md'}
+    assert '## 3.3.0 — ' + s['now'][:10] in w.git('show', 'FETCH_HEAD:CHANGELOG.md')
+    assert w.git('show', 'FETCH_HEAD:release/published-packages.json') == w.git('show', 'FETCH_HEAD~1:release/published-packages.json')
     w.publish(attempt=2)  # nothing is left to do: no second write of any kind
     assert w.state()['calls'] == s['calls'] and w.state()['pulls'] == s['pulls']
     weekly(w, 'The ledger on main does not know 3.3.0')
@@ -566,9 +603,11 @@ def next_releases(w):
             assert text.count(old) == 1, (name, old)
             text = text.replace(old, new)
         f.write_text(text)
-    product = lambda old, new: change('package.json', (f'"version": "{old}"', f'"version": "{new}"'))
+    def product(old, new):
+        change('package.json', (f'"version": "{old}"', f'"version": "{new}"'))
+        (w.src / 'CHANGELOG.md').write_text(f'# Changelog\n\n## {new} — not published yet\n\nTest release.\n')
     # The released version again: refused at once.
-    w.commit('documentation', **{'README.md': 'changed'})
+    w.commit('documentation', **{'README.md': (w.src / 'README.md').read_text() + '\nChanged.\n'})
     assert risk()['groups'] == ['R-BUILD'] and risk()['base'] == entry('3.3.0')['commit']
     w.ci(run='1002')
     w.pipeline('plan', 'start', '3.3.0', ok=False, needle='already published')
@@ -708,6 +747,8 @@ def one_pull_request(published):
         f.write_text(f.read_text().replace('"version": "3.3.0"', '"version": "3.3.1"'))
         n.git('commit', '-qam', 'version')
         n.git('merge', '-q', '-m', 'ledger of 3.3.0', 'FETCH_HEAD')
+        (n.src / 'CHANGELOG.md').write_text('# Changelog\n\n## 3.3.1 — not published yet\n\nTest.\n')
+        n.git('commit', '-qam', 'release notes')
         if change:
             f = n.src / 'release/published-packages.json'
             f.write_text(change(f.read_text()))
@@ -1022,6 +1063,7 @@ if __name__ == '__main__':
     work = Path(tempfile.mkdtemp(prefix='flow-', dir=os.path.expanduser('~')))
     try:
         signed, ready, published, w = normal(work)
+        publication_checks(published)
         next_releases(w)
         interrupted(ready)
         one_pull_request(published)
