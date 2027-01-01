@@ -200,13 +200,13 @@ export const jobStates = {
   noop:['Completed · no changes needed','neutral'], failed:['Failed','red'], action:['Action required','amber'], unknown:['Unknown · verification required','amber'],
   missed:['Blocked · start window missed','amber'], cancelled:['Cancelled','neutral']
 };
-export const refused = job => job?.state==='missed' || job?.state==='action' && (job.started===null || refusalCodes.includes(job.code ?? job.report?.code));
 /** The words and the colour for a state. With the job itself ("started", "code" or "report"), "action" says whether the
  *  job was refused before it changed anything or its result has to be reviewed. Without proof of either it stays neutral. */
 export function jobStatus(state, job) {
   if (state==='action' && job) {
-    if (refused({...job,state})) return ['Blocked','amber'];
-    if (reviewCodes.includes(job.code ?? job.report?.code)) return ['Result requires review','amber'];
+    const code = job.code ?? job.report?.code;
+    if (job.started===null || refusalCodes.includes(code)) return ['Blocked','amber'];
+    if (reviewCodes.includes(code)) return ['Result requires review','amber'];
   }
   return Object.hasOwn(jobStates,state) ? jobStates[state] : [state==='None'?'No job':state||'—','neutral'];
 }

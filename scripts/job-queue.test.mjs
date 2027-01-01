@@ -2055,10 +2055,10 @@ test('H17 thousands of failures: bounded messages, in order, none lost and none 
   const [f] = quietHost(t, 'linux', { hosts: ['one', 'two'] }), m = mailing(t, f); await m.tick();
   f.db.prepare("INSERT INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel,intent) VALUES('x','x','linux','[]','[]','2026-01-01T00:00','once',60,1,'all')").run();
   const add = (from, to) => { for (let i = from; i < to; i++) { f.db.prepare("INSERT INTO schedule_run(id,plan_id,due,deadline,name,action,intent) VALUES(?,'x',?,?,?,'linux','all')").run('x' + i, i, i, 'n' + i); for (const h of ['one', 'two'])
-    f.db.prepare("INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished) VALUES(?,?,?,'linux','failed',?,?)").run('x' + i, h, h, f.now, f.now + Math.floor(i / 300)); } };
+    f.db.prepare("INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished) VALUES(?,?,?,'linux','failed',?,?)").run('x' + i, h, h, f.now, f.now + (i < 700 ? Math.floor(i / 300) : (i - 700) * minute)); } };
   add(0, 700); m.refuse.add('a@example.org');
   for (let i = 0; i < 4; i++) assert.equal((await m.tick())[0][1].split('\n').length, 200, 'no more than that while it cannot be delivered');
-  assert.ok(JSON.stringify(alerted(f)).length < 120000); m.refuse.clear(); add(700, 900);
+  assert.ok(JSON.stringify(alerted(f)).length < 120000); m.refuse.clear(); add(700, 900); f.advance(200 * minute); // and then one a minute for hours, while the first ones wait
   const lines = []; for (let i = 0; i < 12; i++) for (const [, text] of await m.tick()) lines.push(...text.split('\n'));
   assert.equal(lines.length, 1800); assert.equal(new Set(lines).size, 1800);
 });
