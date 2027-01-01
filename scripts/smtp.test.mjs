@@ -130,7 +130,7 @@ test('Alerts go once to every recipient, and again when a problem comes back',as
   const all=['"a..b"@example.org','First.Last+x@example.org','ops@example.org'];
   const first=await a.minute();
   assert.deepEqual(first,{sent:[all],failed:false,last:first.now,now:first.now});
-  assert.deepEqual(Object.keys(a.state()),['to','keys','at']);
+  assert.deepEqual(Object.keys(a.state()),['to','keys','at','jobs']);
   assert.deepEqual(sentAndFailed(await a.minute()),quiet);
   a.restart();
   assert.deepEqual(sentAndFailed(await a.minute()),quiet);

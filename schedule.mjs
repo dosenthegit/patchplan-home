@@ -57,8 +57,9 @@ const localResultMessages=Object.freeze({
   PACKAGE_NOT_INSTALLED:'A selected package is not installed on the host. This job only updates installed packages. Nothing was started.',
   PACKAGE_HELD:'A selected package is locked on the host or excepted. Nothing was started. Only a local administrator can release the lock.',
   PACKAGE_STATUS_UNKNOWN:'The host offers no update for a selected package and cannot confirm that it is current. Nothing was started. Check the package and the repositories on the host.',
-  PLAN_NOT_ALLOWED:'The package manager would do more than update the selected packages and what they need, for example remove or downgrade something. Nothing was started.',
-  LOCAL_POLICY_CHANGED:'The packages were updated, but a local list of wanted packages is not what it was before. Check /etc/apk/world on the host.',
+  PLAN_NOT_ALLOWED:'The package manager would do something that this job does not allow, for example remove or downgrade a package or change one that has an exception. Nothing was started. The output is its plan.',
+  PLAN_NOT_USABLE:'The package manager has no complete and reliable plan for this job, or it leaves a selected package out. Nothing was started, and that proves neither a lock nor that the package is current. A package that only came along with another one is updated together with that one: select both, or order all updates. The output is its plan.',
+  LOCAL_POLICY_CHANGED:'The package manager has run, but a rule of the host does not hold any more: its list of wanted packages (/etc/apk/world) or a package with an exception has changed. Check both on the host.',
   INTENT_UNSUPPORTED:'The agent of the host is too old to find the latest allowed version itself. Nothing was started. Upgrade the agent, or order an exact version.',
   SOURCE_NOT_CONFIRMED:'The installation ended with the ordered version, but the package manager does not confirm that it came from the ordered repository. Check the package on the host.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
@@ -71,8 +72,8 @@ const localResultMessages=Object.freeze({
   EXECUTOR_START_FAILED:'The local package executor could not be started. The job was not started.',
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'
 });
-// With these codes the package manager has run, or may have. Its output then belongs to the result.
-const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','PARTIAL_RESULT','PLAN_NOT_ALLOWED','LOCAL_POLICY_CHANGED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
+// With these codes the package manager has run, may have run, or was asked for its plan. Its output then belongs to the result.
+const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','PARTIAL_RESULT','PLAN_NOT_ALLOWED','PLAN_NOT_USABLE','LOCAL_POLICY_CHANGED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
 // Automatic retries when the package manager of a host is busy (3.4.1). Hard limits: a setting can only
 // lower the number of retries. All times are server time and are written once for each accepted result.
 export const busyPolicy=Object.freeze({

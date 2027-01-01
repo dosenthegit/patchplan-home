@@ -109,7 +109,7 @@ func TestWhatCannotBeReadIsNotBusy(t *testing.T) {
 	if r := refusal(); r == nil || r.Code != "PACKAGE_STATE_UNREADABLE" || r.RetryDisposition != "" || r.State != "action" {
 		t.Fatalf("%+v", r)
 	}
-	if r := orBusy(job{}, result{State: "failed", Message: "x"}); r.State != "failed" {
+	if r := busyOr(job{}, &result{State: "failed", Message: "x"}); r.State != "failed" {
 		t.Fatal("an unreadable host does not explain a failure")
 	}
 }
@@ -336,7 +336,7 @@ func TestOnlyAJobWithAnExactVersionIsRetried(t *testing.T) {
 		if r := refusalFor(all); r == nil || r.RetryDisposition != safeBusy {
 			t.Fatalf("%s, everything: %+v", manager, r)
 		}
-		if r := orBusy(named, result{State: "failed", Message: "x"}); r.Code != "PACKAGE_MANAGER_BUSY" || (r.RetryDisposition == safeBusy) != retried {
+		if r := busyOr(named, &result{State: "failed", Message: "x"}); r.Code != "PACKAGE_MANAGER_BUSY" || (r.RetryDisposition == safeBusy) != retried {
 			t.Fatalf("%s, preparation: %+v", manager, r)
 		}
 	}

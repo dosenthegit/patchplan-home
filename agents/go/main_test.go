@@ -11,24 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-func TestDebianVersionCompare(t *testing.T) {
-	cases := []struct {
-		left, right string
-		want        int
-	}{
-		{"1:1.0-1", "1.0-99", 1},
-		{"1.0~rc1-1", "1.0-1", -1},
-		{"1.0-2", "1.0-1", 1},
-		{"1.0-1", "1.0-1", 0},
-		{"1.0-1ubuntu1", "1.0-1", 1},
-	}
-	for _, tc := range cases {
-		if got := debianVersionCompare(tc.left, tc.right); got != tc.want {
-			t.Errorf("debianVersionCompare(%q, %q) = %d, want %d", tc.left, tc.right, got, tc.want)
-		}
-	}
-}
-
 func TestAgentConfigMustBePrivateRegularRootFile(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("root ownership is a deployment invariant; CI executes this test as root")
@@ -229,11 +211,12 @@ func TestInventoryPackageMetadata(t *testing.T) {
 
 func TestLocalCommandBoundary(t *testing.T) {
  allowed:=[][]string{
- {"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=0","update"},
+ {"apt-get","-o","APT::Update::Error-Mode=any","-o","Acquire::Retries=1","-o","Acquire::http::Timeout=15","-o","Acquire::https::Timeout=15","update"},
  {"apt-get","-y","-o","Dpkg::Options::=--force-confold","--no-remove","--only-upgrade","install","--","curl:amd64"},
  {"dnf","--exclude=curl","-y","--refresh","upgrade","openssl.x86_64"},
  {"zypper","--non-interactive","--no-refresh","update","curl.x86_64"},
- {"apk","upgrade","--","curl"},
+ {"apk","upgrade"}, {"apk","upgrade","--no-self-upgrade"}, {"apk","upgrade","--","curl"}, {"apk","upgrade","--simulate","--","curl"},
+ {"apk","upgrade","--no-self-upgrade","--ignore","--","curl"}, {"apk","upgrade","--simulate","--no-self-upgrade","--ignore","--","curl"},
  {"shutdown","-r","+1","Scheduled Patchplan restart"},
  {"apt-cache","policy","curl"},
  }
@@ -245,7 +228,8 @@ func TestLocalCommandBoundary(t *testing.T) {
  {"apt-get","-y","-o","Dpkg::Options::=--force-confold","--no-remove","--only-upgrade","install","--","curl-"},
  {"dnf","-y","--refresh","upgrade","--allowerasing"},
  {"zypper","--non-interactive","--no-refresh","update","https://example.test/pkg.rpm"},
- {"apk","upgrade","--","curl;id"}, {"systemctl","disable","--now","sshd.service"},
+ {"apk","upgrade","--","curl;id"}, {"apk","upgrade","--"}, {"apk","upgrade","--simulate","--"}, {"apk","upgrade","--simulate","--simulate","--","curl"},
+ {"apk","upgrade","--available"}, {"apk","upgrade","--no-self-upgrade","--ignore","--"}, {"apk","upgrade","--","--available"}, {"apk","upgrade","--simulate"}, {"apk","fix","--upgrade","--simulate","--","curl"}, {"apk","add","--simulate","--upgrade","curl"}, {"apk","add","curl"}, {"apk","del","curl"}, {"systemctl","disable","--now","sshd.service"},
  {"userdel","root"}, {"shutdown","-h","now"}, {"apt-cache","policy","--help"},
  }
  for _,args:=range denied{if authorizedCommand(args){t.Errorf("unsafe command accepted: %q",args)}}

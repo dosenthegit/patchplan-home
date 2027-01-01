@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -217,76 +218,140 @@ func chooseLatest(manager string, snap inventory, o job) (map[string]string, []o
 	return versions, outcomes, nil
 }
 
-var apkStep = regexp.MustCompile(`^\([0-9]+/[0-9]+\) ([A-Z][a-z]+)(?: pinned)? (\S+)(?: \((\S+?)(?: -> (\S+?))?\))?$`)
+// --- The plan of APK ----------------------------------------------------------------------------------------
+//
+// APK takes no version, and "--ignore" does not keep it from updating a package along with another one. So it is
+// asked first what the very same command would do, and the answer has to fit the job. "apk upgrade" with names
+// updates only them and what they need, never writes the host's own list of wanted packages, and leaves a name out
+// without an error when that package only came along with another one (checked with apk-tools 2.14 and 3.0).
 
-// planLatest is for APK, which takes no version. It asks APK itself what it would do for these names. "apk upgrade"
-// with names updates only them and what they need, and never writes the host's own list of wanted packages (checked
-// with apk-tools 2.14 and 3.0). Anything else in the plan than an update or a needed new package refuses the job.
-func planLatest(o job, selected []string, versions, installed map[string]string, excluded []string, outcomes []outcome) *result {
-	if managerName() != "apk" {
-		return &result{State: "action", Code: "CANDIDATE_UNCLEAR", Message: "This package manager cannot limit an update to the selected packages. Nothing was started."}
-	}
-	out, err := runCommand(append([]string{"apk", "upgrade", "--simulate", "--"}, selected...), 90*time.Second)
-	if err != nil {
-		return orBusyPointer(o, result{State: "action", Code: "PLAN_NOT_ALLOWED", Message: "APK finds no way to update the selected packages. Nothing was started.", PackageOutput: packageLog(out), Outcomes: outcomes})
-	}
-	return checkPlan(out, versions, installed, excluded, outcomes)
-}
+var askAPK = runCommand // replaced in tests
 
-func checkPlan(out string, versions, installed map[string]string, excluded []string, outcomes []outcome) *result {
-	to := map[string]string{}
+var (
+	apkStep       = regexp.MustCompile(`^\(\s*([0-9]+)/([0-9]+)\) ([A-Z][a-z]+)(?: pinned)? (\S+)(?: \((\S+?)(?: -> (\S+?))?\))?$`)
+	apkUnreliable = regexp.MustCompile(`(?i)simulation .*reliab|upgrad\w+ critical|new apk-tools`)
+)
+
+type planStep struct{ action, name, from, to string }
+
+// readPlan returns the steps of a simulation. It returns false for an answer that is not whole or that nobody can
+// rely on: a line that is not known, a missing step, no end, or a warning of APK about its own answer.
+func readPlan(out string) ([]planStep, bool) {
+	steps, total, ended := []planStep{}, "", false
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || !strings.HasPrefix(line, "(") {
-			continue
-		}
 		m := apkStep.FindStringSubmatch(line)
-		if m == nil || m[1] != "Upgrading" && m[1] != "Installing" || slices.Contains(excluded, m[2]) || m[1] == "Upgrading" && (installed[m[2]] != m[3] || m[4] == "") {
-			return &result{State: "action", Code: "PLAN_NOT_ALLOWED", Message: "APK would do more than update the selected packages and what they need. Nothing was started.", PackageOutput: packageLog(out), Outcomes: outcomes}
+		switch {
+		case line == "":
+		case apkUnreliable.MatchString(line):
+			return nil, false
+		case m != nil:
+			steps = append(steps, planStep{m[3], m[4], m[5], m[6]})
+			if ended || m[1] != strconv.Itoa(len(steps)) || total != "" && m[2] != total {
+				return nil, false
+			}
+			total = m[2]
+		case strings.HasPrefix(line, "OK: "):
+			ended = true
+		case strings.HasPrefix(line, "WARNING: ") || strings.HasPrefix(line, "NOTE: ") || strings.HasPrefix(line, "fetch "):
+		default:
+			return nil, false
 		}
-		to[m[2]] = m[4]
 	}
-	refused := ""
+	return steps, ended && (total == "" || total == strconv.Itoa(len(steps)))
+}
+
+// apkPlan is nil when the command does what the job allows. "args" is the command itself. In a job of named
+// packages only they and what they need may change. In a job for everything only the exceptions may not.
+func apkPlan(o job, args []string, versions, installed map[string]string, outcomes []outcome) *result {
+	world := worldFile()
+	out, err := askAPK(slices.Insert(slices.Clone(args), 2, "--simulate"), 90*time.Second)
+	refuse := func(code, message string) *result {
+		return &result{State: "action", Code: code, Message: message + " Nothing was started.", PackageOutput: packageLog(out), Outcomes: outcomes}
+	}
+	steps, whole := readPlan(out)
+	if err != nil || !whole {
+		return busyOr(o, refuse("PLAN_NOT_USABLE", "APK gives no complete and reliable plan for this job."))
+	}
+	to := map[string]string{}
+	for _, s := range steps {
+		name, _, _ := strings.Cut(s.name, "@")
+		update := s.action == "Upgrading" && installed[name] != "" && installed[name] == s.from && s.to != ""
+		added := s.action == "Installing" && installed[name] == "" && s.from != "" && s.to == ""
+		if slices.Contains(o.Excluded, name) || len(o.Packages) > 0 && (!update && !added || to[name] != "") {
+			return refuse("PLAN_NOT_ALLOWED", "APK would do something that this job does not allow: "+strings.ToLower(s.action)+" "+name+".")
+		}
+		to[name] = s.to
+	}
+	refused := (*result)(nil)
 	for i, u := range outcomes {
 		if u.State != "offered" || to[u.ID] == versions[u.ID] {
 			continue
 		}
-		// Offered, but not taken: the administrator's list keeps another version. Another version: the index has changed.
-		if to[u.ID] == "" {
-			outcomes[i].State, refused = "held", "PACKAGE_HELD"
-		} else if refused == "" {
-			outcomes[i].State, refused = "unknown", "CANDIDATE_CHANGED"
+		// Left out proves nothing about the package: neither that it is locked nor that it is current. Only the rule
+		// in the host's own list that names another version does.
+		switch outcomes[i].State = "unknown"; {
+		case to[u.ID] != "":
+			refused = refuse("CANDIDATE_CHANGED", "APK plans another version than the one that this host has just found.")
+		case pinned(world, u.ID, versions[u.ID]):
+			outcomes[i].State = "held"
+			refused = refuse("PACKAGE_HELD", "/etc/apk/world keeps "+u.ID+" at another version.")
+		default:
+			return refuse("PLAN_NOT_USABLE", "An update is offered for "+u.ID+", but APK leaves it out of its plan. A rule in /etc/apk/world may keep it, or it belongs to another package: then order both.")
 		}
 	}
-	if refused != "" {
-		return &result{State: "action", Code: refused, Message: "APK does not take the update that this host has just found. Nothing was started.", Outcomes: outcomes}
-	}
-	return nil
+	return refused
 }
 
-func orBusyPointer(o job, failed result) *result { r := orBusy(o, failed); return &r }
+// pinned: an entry "name=version" for another version than the offered one.
+func pinned(world, name, version string) bool {
+	for _, entry := range strings.Fields(world) {
+		if kept, ok := strings.CutPrefix(entry, name+"="); ok && kept != version {
+			return true
+		}
+	}
+	return false
+}
 
+// worldPath is the host's own list of wanted packages. Patchplan only reads it.
+var worldPath = "/etc/apk/world"
+
+const unreadableWorld = "unreadable"
+
+// worldFile returns the entries in order, each as it is written. APK writes the file again in an order of its own
+// when it has changed a package (checked with apk-tools 2.14 and 3.0), and neither that nor a repeated entry means
+// anything. Everything else counts: a version, a tag, a "!" and entries that contradict each other.
 func worldFile() string {
-	b, err := os.ReadFile("/etc/apk/world")
+	b, err := os.ReadFile(worldPath)
 	if err != nil {
-		return "unreadable"
+		return unreadableWorld
 	}
-	return "world\n" + string(b)
+	entries := strings.Fields(string(b))
+	sort.Strings(entries)
+	return "world\n" + strings.Join(slices.Compact(entries), "\n")
 }
 
-func listChanges(before, after map[string]string) *changeList {
-	list := &changeList{Complete: true, Rows: []change{}}
+func changedNames(before, after map[string]string) []string {
+	names := []string{}
 	for name, version := range after {
 		if before[name] != version {
-			list.Rows = append(list.Rows, change{name, version})
+			names = append(names, name)
 		}
 	}
 	for name := range before {
 		if _, ok := after[name]; !ok {
-			list.Rows = append(list.Rows, change{ID: name})
+			names = append(names, name)
 		}
 	}
-	sort.Slice(list.Rows, func(i, j int) bool { return list.Rows[i].ID < list.Rows[j].ID })
+	sort.Strings(names)
+	return names
+}
+
+func listChanges(before, after map[string]string) *changeList {
+	list := &changeList{Complete: true, Rows: []change{}}
+	for _, name := range changedNames(before, after) {
+		list.Rows = append(list.Rows, change{name, after[name]})
+	}
 	if raw, err := json.Marshal(list.Rows); err != nil || len(list.Rows) > maxChanges || len(raw) > maxChangeBytes {
 		return &changeList{Rows: []change{}}
 	}
@@ -440,25 +505,81 @@ func originOf(repositories []string, addresses map[string][]string) string {
 	return strings.Join(found, ",")
 }
 
-var aptOriginRE = regexp.MustCompile(`^\s*-?\d+\s+([a-z][a-z0-9+.-]*:\S+)\s+(.+?)\s+Packages\s*$`)
+// --- What "apt-cache policy" says ---
 
-// noteOrigins reads "apt-cache policy NAME...": the repositories of every version, by package and version.
-func noteOrigins(output string, origins map[string]map[string][]string) {
+// aptPackage is one package of its answer. APT lists the versions from the newest to the oldest.
+type aptPackage struct {
+	installed, candidate string
+	order                []string
+	versions             map[string][]aptSource
+}
+
+// aptSource is one line below a version: the address, and the suite with the component and the architecture.
+type aptSource struct {
+	address, index string
+	barred         bool // a negative priority: APT never takes a version from there
+}
+
+var aptSourceRE = regexp.MustCompile(`^\s*(-?)\d+\s+([a-z][a-z0-9+.-]*:\S+)\s+(.+?)\s+Packages\s*$`)
+
+func aptRepository(line string) (aptSource, bool) {
+	m := aptSourceRE.FindStringSubmatch(line)
+	if m == nil {
+		return aptSource{}, false
+	}
+	return aptSource{m[2], m[3], m[1] != ""}, true
+}
+
+func (s aptSource) suite() string { suite, _, _ := strings.Cut(s.index, " "); return suite }
+func (s aptSource) web() bool {
+	return !s.barred && (strings.HasPrefix(s.address, "http://") || strings.HasPrefix(s.address, "https://")) && len(strings.Fields(s.index)) == 2
+}
+
+// latest is the newest version that a repository on the network has.
+func (p aptPackage) latest() (string, string) {
+	for _, version := range p.order {
+		for _, s := range p.versions[version] {
+			if s.web() {
+				return version, httpOrigin(s.address) + " · " + s.suite()
+			}
+		}
+	}
+	return "", ""
+}
+
+// origin is the fingerprint of every repository that has the version.
+func (p aptPackage) origin(version string) string {
+	found := []string{}
+	for _, s := range p.versions[version] {
+		if f := fingerprint(s.address + " " + s.index); !slices.Contains(found, f) && len(found) < 16 {
+			found = append(found, f)
+		}
+	}
+	sort.Strings(found)
+	return strings.Join(found, ",")
+}
+
+func readAptPolicy(output string, rows map[string]aptPackage) {
 	name, version := "", ""
 	for _, line := range strings.Split(output, "\n") {
-		if m := aptPolicyPackageRE.FindStringSubmatch(line); len(m) == 3 {
+		row, trimmed := rows[name], strings.TrimSpace(line)
+		if m := aptPolicyPackageRE.FindStringSubmatch(line); m != nil {
 			if name, version = m[1], ""; name == "" {
 				name = m[2]
 			}
-			origins[name] = map[string][]string{}
-		} else if m := aptPolicyVersionRE.FindStringSubmatch(line); len(m) == 2 {
-			version = m[1]
-		} else if m := aptOriginRE.FindStringSubmatch(line); len(m) == 3 && name != "" && version != "" {
-			if f := fingerprint(m[1] + " " + m[2]); !slices.Contains(origins[name][version], f) && len(origins[name][version]) < 16 {
-				origins[name][version] = append(origins[name][version], f)
-				sort.Strings(origins[name][version])
-			}
+			row = aptPackage{versions: map[string][]aptSource{}}
+		} else if name == "" {
+			continue
+		} else if value, ok := strings.CutPrefix(trimmed, "Installed: "); ok {
+			row.installed = strings.TrimPrefix(value, "(none)")
+		} else if value, ok := strings.CutPrefix(trimmed, "Candidate: "); ok {
+			row.candidate = strings.TrimPrefix(value, "(none)")
+		} else if m := aptPolicyVersionRE.FindStringSubmatch(line); m != nil {
+			version, row.order = m[1], append(row.order, m[1])
+		} else if s, ok := aptRepository(line); ok && version != "" {
+			row.versions[version] = append(row.versions[version], s)
 		}
+		rows[name] = row
 	}
 }
 
