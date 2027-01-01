@@ -500,3 +500,61 @@ func TestCommandsOfLatest(t *testing.T) {
 		t.Error("the question about the repository")
 	}
 }
+
+// D12: what APK was asked about has to be the same right before the start. Otherwise nothing starts.
+func TestPlanOfAPKIsOnlyForWhatItWasAskedAbout(t *testing.T) {
+	fakeAPK(t, "curl\n", "")
+	oldRoot, oldDenial := apkRoot, startDenial
+	t.Cleanup(func() { apkRoot, startDenial = oldRoot, oldDenial })
+	startDenial = func(job) string { return "" }
+	apkRoot = t.TempDir()
+	local := filepath.Join(apkRoot, "repo")
+	write := func(name, text string) {
+		t.Helper()
+		file := filepath.Join(apkRoot, name)
+		if os.MkdirAll(filepath.Dir(file), 0o755) != nil || os.WriteFile(file, []byte(text), 0o600) != nil {
+			t.Fatal(file)
+		}
+	}
+	all := []string{"etc/apk/repositories", "etc/apk/keys/a.pub", "var/cache/apk/APKINDEX.0.tar.gz", "lib/apk/db/installed", "repo/x86_64/APKINDEX.tar.gz"}
+	for _, name := range all {
+		write(name, "1")
+	}
+	write(all[0], "https://cdn.example/main\n"+local+"\n@edge "+local+"\n")
+	for _, name := range append(all, "world", "etc/apk/cache/APKINDEX.1.tar.gz", "") {
+		before := apkInputs()
+		if before != apkInputs() || strings.Count(before, "\n") < 5 {
+			t.Fatal(before)
+		}
+		ran := false
+		if name == "world" {
+			_ = os.WriteFile(worldPath, []byte("curl=1\n"), 0o600)
+		} else if name != "" {
+			write(name, local+" changed "+name)
+		}
+		_, _, started, _, r := startTransaction(job{Deadline: time.Now().Add(time.Minute).UnixMilli()}, []string{"no", "such", "command"}, nil, func() *result {
+			ran = true
+			if before == apkInputs() {
+				return nil
+			}
+			return stop("CANDIDATE_CHANGED", "x")
+		})
+		if !ran || started || (r == nil) != (name == "") || r != nil && (r.Code != "CANDIDATE_CHANGED" || r.RetryDisposition != "") {
+			t.Errorf("%q: %+v", name, r)
+		}
+	}
+}
+
+// C12 H05: DNF does not say that the version comes from the approved repository.
+func TestSourceThatIsNotConfirmed(t *testing.T) {
+	old := hasVersions
+	t.Cleanup(func() { hasVersions = old })
+	hasVersions = func(string, map[string]string, map[string]string) bool { return true }
+	versions := map[string]string{"no-such-package": "2"}
+	o := job{Packages: []string{"no-such-package"}, Versions: versions, Sources: map[string]string{"no-such-package": "x"}}
+	s := selection{names: o.Packages, versions: versions, offers: []update{{ID: "no-such-package", Name: "no-such-package.x86_64", Source: "base"}}}
+	r := describe("dnf", o, s, map[string]string{"no-such-package.x86_64": "1"}, map[string]string{"no-such-package.x86_64": "2"})
+	if r.State != "action" || r.Code != "SOURCE_NOT_CONFIRMED" || r.Installed == "" {
+		t.Errorf("%+v", r)
+	}
+}

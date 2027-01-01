@@ -15,6 +15,8 @@ import (
 )
 
 // table points the probe to a process table and lock files of its own.
+var unchanged = func() *result { return nil }
+
 func table(t *testing.T) (root string, process func(pid, name, stat string)) {
 	root = t.TempDir()
 	oldRoot, oldPid, oldLocks, oldFiles := procRoot, zyppPid, lockTable, packageLockFiles
@@ -239,18 +241,18 @@ func TestLastLookIsRightBeforeThePackageManager(t *testing.T) {
 	startDenial = func(job) string { return "" }
 	named := job{ID: testID, Action: "linux", Packages: []string{"curl"}, Deadline: time.Now().Add(time.Hour).UnixMilli()}
 	stubActivity(t, false, false, true)
-	if _, _, started, _, r := startTransaction(named, []string{"apt-get", "--version"}, nil); started || r == nil || r.RetryDisposition != safeBusy {
+	if _, _, started, _, r := startTransaction(named, []string{"apt-get", "--version"}, nil, unchanged); started || r == nil || r.RetryDisposition != safeBusy {
 		t.Fatal("L-05: started beside another operation")
 	}
 	stubActivity(t, false, false, false)
 	// Not on the allowlist, so nothing runs here. The point is that the package manager was asked for.
-	if _, _, started, err, r := startTransaction(named, []string{"apt-get", "--version"}, nil); started || err == nil || r != nil {
+	if _, _, started, err, r := startTransaction(named, []string{"apt-get", "--version"}, nil, unchanged); started || err == nil || r != nil {
 		t.Fatal("an idle host was refused")
 	}
 	// M03: the window closed, or a right went away, while the indexes were read.
 	refused := func(j job, code string) {
 		t.Helper()
-		if _, _, started, err, r := startTransaction(j, []string{"apt-get", "--version"}, nil); started || err != nil || r == nil || r.State != "action" || r.Code != code || r.RetryDisposition != "" {
+		if _, _, started, err, r := startTransaction(j, []string{"apt-get", "--version"}, nil, unchanged); started || err != nil || r == nil || r.State != "action" || r.Code != code || r.RetryDisposition != "" {
 			t.Fatalf("%s: %+v", code, r)
 		}
 	}

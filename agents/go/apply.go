@@ -137,15 +137,23 @@ func applyUpdates(offered job) result {
 	if refused != nil {
 		return *refused
 	}
-	world := ""
+	world, changed := "", func() *result { return nil }
 	if manager == "apk" {
 		world = worldFile()
 		if len(s.versions) > 0 || len(excluded) > 0 {
+			inputs := apkInputs()
 			if refused := apkPlan(offered, args, s.versions, before, s.outcomes); refused != nil {
 				return *refused
 			}
-			if now := worldFile(); now != world || now == unreadableWorld {
-				return *stop("PLAN_NOT_USABLE", "/etc/apk/world cannot be read, or it has just changed. Nothing was started.")
+			if world == unreadableWorld {
+				return *stop("PLAN_NOT_USABLE", "/etc/apk/world cannot be read. Nothing was started.")
+			}
+			// APK takes no version and no exception that it always keeps, so the plan is the only thing that binds the job.
+			changed = func() *result {
+				if inputs == apkInputs() {
+					return nil
+				}
+				return stop("CANDIDATE_CHANGED", "The package index, the installed packages or the settings of APK have changed since it was asked for its plan. Nothing was started.")
 			}
 		}
 	}
@@ -153,7 +161,7 @@ func applyUpdates(offered job) result {
 	// started is "failed"; a non-zero exit is "failed" only when installed versions are unchanged, the exit was not a
 	// signal, no package operation is still active and the read-only database check passes; anything else after start
 	// is "unknown".
-	commandOutput, exit, started, runErr, refused := startTransaction(offered, args, env)
+	commandOutput, exit, started, runErr, refused := startTransaction(offered, args, env, changed)
 	if refused != nil {
 		return *refused
 	}
@@ -328,9 +336,6 @@ func describe(manager string, o job, s selection, before, after map[string]strin
 	r.Installed = limitReportText(strings.Join(mine, "\n"), 15000)
 	all, some := true, false
 	if len(s.versions) > 0 {
-		if manager == "apk" {
-			s.versions = apkTaken(o, before, after, s.versions)
-		}
 		r.Outcomes, all, some = afterwards(manager, before, after, s.versions, s.outcomes)
 	}
 	switch {

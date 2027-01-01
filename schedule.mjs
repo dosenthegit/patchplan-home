@@ -1208,9 +1208,15 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const detail = JSON.stringify({message,...(code?{code}:{}), installed:text(body.installed,16000), reboot:body.reboot === true,
       ...(packageOutput ? {packageOutput} : offeredOutput ? {outputWithheld:true} : {}),
       ...(patchChannels.includes(run.action) && ['installed','noop','action'].includes(state) && body.changes ? {changes:changeList(runner.channel,body.changes)} : {}), ...(outcomes ? {outcomes} : {})});
+    // The one end of a job that an agent reports, with and without attempts.
+    const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
+    const finish = () => {
+      endTarget(id,run.host,state,now,JSON.parse(detail));
+      recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
+      if (state==='unknown') queueInventory(runner.host,runner.channel,now);
+    };
     if (attempt) {
       const hash = digest(JSON.stringify([state,detail,body.retryDisposition ?? null,body.mutationStarted ?? null]));
-      const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
       // Sent again because the answer was lost: the same answer, and nothing happens twice.
       if (attempt.report_hash && hash.equals(attempt.report_hash)) { seen(); return {ok:true}; }
       const current = run.active_attempt_id===attempt.attempt_id;
@@ -1231,9 +1237,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         query("UPDATE schedule_attempt SET status='finished',finished_at=?,outcome=?,code=?,report_hash=? WHERE attempt_id=?")
           .run(now,busy?'busy':state,code,hash,attempt.attempt_id);
         if (wait) { deferBusy(run,attempt,now); return {ok:true}; }
-        endTarget(id,run.host,state,now,JSON.parse(detail));
-        recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
-        if (state==='unknown') queueInventory(runner.host,runner.channel,now);
+        finish();
         return {ok:true};
       });
     }
@@ -1249,22 +1253,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           query('UPDATE schedule_result SET late_report=? WHERE run_id=? AND host=? AND state=\'unknown\'').run(late,id,runner.host);
           recordAgentEvent(runner,now,'late result','Late agent result kept as evidence: '+state+'. The host stays blocked until verified release.');
         }
-        query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
+        seen();
         return {ok:true,late:true};
       });
     }
     if (!alreadySaved && run.state !== 'running') return {ok:true,stale:true};
-    transaction(() => {
-      if (!alreadySaved) {
-        query('UPDATE schedule_result SET state=?,finished=?,report=? WHERE run_id=? AND host=?')
-          .run(state,now,detail,id,runner.host);
-        recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
-      }
-      query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
-      if (!alreadySaved && state==='unknown') {
-        queueInventory(runner.host,runner.channel,now);
-      }
-    });
+    transaction(() => { if (!alreadySaved) finish(); seen(); });
     return { ok:true };
   }
 

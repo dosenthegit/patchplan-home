@@ -193,10 +193,13 @@ func startRefusal(j job) *result {
 }
 
 // startTransaction takes the last look and starts the package manager. Until here only indexes were read, which
-// can take minutes. Once runPackageManager has been called nothing is ever "safely busy", whatever it returns,
+// can take minutes. "changed" is asked last: what the command was checked against may be another by now. Once runPackageManager has been called nothing is ever "safely busy", whatever it returns,
 // and nothing here ends it: a deadline that passes then has no effect.
-func startTransaction(j job, args []string, extra map[string]string) (string, *exec.ExitError, bool, error, *result) {
+func startTransaction(j job, args []string, extra map[string]string, changed func() *result) (string, *exec.ExitError, bool, error, *result) {
 	if r := startRefusal(j); r != nil {
+		return "", nil, false, nil, r
+	}
+	if r := changed(); r != nil {
 		return "", nil, false, nil, r
 	}
 	text, exit, started, err := runPackageManager(args, extra)

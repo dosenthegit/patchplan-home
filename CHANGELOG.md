@@ -28,6 +28,7 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 - **All updates with an exception on Alpine Linux keeps the exception or starts nothing.** `apk upgrade --ignore` updates an excepted package along with another one. The agent asks for the plan first and refuses such a job.
 - An exception for a package that is not installed on an Alpine host no longer makes every such job fail.
 - A plan of APK 3 with ten steps or more is read correctly. A plan that is not complete, or that APK itself calls unreliable, starts nothing.
+- APK takes no version, so the plan is all that binds such a job. If the package index, the repositories or the installed packages change between the plan and the start, nothing is started. Before, a package from a repository that nobody had approved could be installed in that moment and was reported only afterwards.
 - APK may write `/etc/apk/world` again in another order. That is no change of the host's own rules any more. A real one is reported for every job, also when the installation failed.
 - A change of an excepted package is never a success, whatever package manager is used.
 - Simpler inside: every job goes the same way for every package manager. The agent's own comparison of Debian versions, a second reading of `apt-cache policy` and separate refresh commands for jobs are gone. A version that the administrator has barred with a negative priority is shown as the version of the repository.

@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"net/url"
 	"os"
 	"path"
@@ -25,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -313,6 +315,41 @@ func pinned(world, name, version string) bool {
 	return false
 }
 
+// apkInputs is what APK decides from: its settings, its index, and what is installed. Each file by name, size, time and
+// inode, so a look costs next to nothing. The folders are those of apk-tools 2.14 and 3.0.
+func apkInputs() string {
+	patterns := []string{worldPath, apkRoot + "/etc/apk/repositories", apkRoot + "/etc/apk/repositories.d/*", apkRoot + "/etc/apk/arch", apkRoot + "/etc/apk/keys/*",
+		apkRoot + "/etc/apk/cache/*", apkRoot + "/var/cache/apk/*", apkRoot + "/lib/apk/db/installed", apkRoot + "/usr/lib/apk/db/installed"}
+	// A repository in a folder of this host has its index there, and APK reads it directly.
+	files, _ := filepath.Glob(apkRoot + "/etc/apk/repositories.d/*")
+	for _, file := range append(files, apkRoot+"/etc/apk/repositories") {
+		raw, _ := os.ReadFile(file)
+		for _, word := range strings.Fields(string(raw)) {
+			if strings.HasPrefix(word, "/") {
+				patterns = append(patterns, word, word+"/*/*.tar.gz", word+"/*/*.adb")
+			}
+		}
+	}
+	found := []string{}
+	for _, pattern := range patterns {
+		files, _ := filepath.Glob(pattern)
+		for _, file := range files {
+			line := file + " ?"
+			if info, err := os.Stat(file); err == nil && !info.IsDir() {
+				inode := uint64(0)
+				if s, ok := info.Sys().(*syscall.Stat_t); ok {
+					inode = s.Ino
+				}
+				line = fmt.Sprintf("%s %d %d %d", file, info.Size(), info.ModTime().UnixNano(), inode)
+			}
+			found = append(found, line)
+		}
+	}
+	return strings.Join(found, "\n")
+}
+
+var apkRoot = "" // another folder in tests
+
 // worldPath is the host's own list of wanted packages. Patchplan only reads it.
 var worldPath = "/etc/apk/world"
 
@@ -400,23 +437,6 @@ func afterwards(manager string, before, after, versions map[string]string, outco
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result, all, some
-}
-
-// apkTaken: APK chooses the version itself, so it can be a newer one than a moment before. That is what "latest" is
-// for, when it comes from an approved repository as well. Otherwise the version of the plan stays the expected one.
-func apkTaken(o job, before, after, versions map[string]string) map[string]string {
-	result := map[string]string{}
-	for name, planned := range versions {
-		result[name] = planned
-		if now := after[name]; now != planned && now != before[name] && now != "" {
-			offer := map[string]update{name: {ID: name, Name: name, Candidate: now}}
-			apkPolicy(map[string]string{name: now}, offer, map[string]bool{})
-			if approvedSource("apk", o.Sources[name], sourceLines([]update{offer[name]}, name)) {
-				result[name] = now
-			}
-		}
-	}
-	return result
 }
 
 func sortedKeys(m map[string]string) []string {
