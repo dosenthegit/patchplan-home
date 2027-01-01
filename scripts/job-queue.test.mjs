@@ -7,78 +7,14 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { openDatabase, prepareDatabase } from '../database.mjs';
+import { openDatabase } from '../database.mjs';
 import { busyPolicy, scheduler, wallTime } from '../schedule.mjs';
 import { restore, service } from '../backup.mjs';
 import { reports } from '../reports.mjs';
 import { inflateSync } from 'node:zlib';
 import { channelFailed, deviationCodes, healthRows, hostCount, jobStatus, matterLabel, refusalCodes, runStatus, jobAttempts, jobWait, noOutput, packageLines, waitReasons } from '../public/model.js';
+import { DONE, EXHAUSTED, NOTHING, SAFE, did, from, guid, mailing, minute, offer, scan, sec, setup } from './simulated-hosts.mjs';
 
-const sec = 1000, minute = 60 * sec;
-const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
-  retryDisposition: 'SAFE_PRE_MUTATION_BUSY', mutationStarted: false };
-const DONE = { state: 'installed', message: 'Package versions changed after the update.', installed: 'openssl 1 → 2' };
-// What an agent lists as changed by its job: [id, version] or [id, version, source]; for Windows Update [KB numbers, identity].
-const did = (...rows) => ({ complete: true, rows: rows.map(([id, to, source]) => /^[0-9a-f-]{36}\./.test(to) ? { id, identity: to } : source ? { id, to, source } : { id, to }) });
-const NOTHING = { state: 'noop', message: 'No package versions changed.', changes: did() };
-// How the server keeps an ordered version of the simulated Linux hosts: with the source of the offer.
-const from = (id, version = '2', source = 'winget') => [version, [id, source, ''].join('\t')].join('\n');
-const EXHAUSTED = 'PACKAGE_MANAGER_BUSY_TIMEOUT';
-// Windows Update names no version. The number then is the revision of an update of its own.
-const guid = id => '00000000-0000-4000-8000-' + (id.match(/\d+/)?.[0] ?? '0').padStart(12, '0');
-const offer = (id, candidate = '2', current = '1') => /^KB/.test(id) ? { id, name: 'Update ' + id, current: '', candidate: '', identity: guid(id) + '.' + candidate }
-  : { id, name: id, current, candidate, source: 'winget' };
-const scan = (updates = [offer('openssl')], installed = [], boot) => ({ system: { boot }, updateState: 'ok', repoState: 'ok', repos: [], updates, total: updates.length,
-  packageComparison: true, installedPackages: { state: 'ok', total: installed.length, rows: installed } });
-
-function setup(t, { hosts = ['one'], os = 'Linux', serverPolicy, jitter = () => 0, db = new DatabaseSync(':memory:'), managed = {} } = {}) {
-  if (t) t.after(() => { try { db.close(); } catch {} });
-  prepareDatabase(db);
-  const f = { db, now: Date.parse('2026-12-01T10:00:00Z'), hosts: hosts.map(id => ({ id, name: id, os: managed[id] ?? os, site: 'QA', group: 'QA', env: 'Test' })) };
-  db.prepare('INSERT OR IGNORE INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify({ hosts: f.hosts }));
-  const start = () => { f.schedule = scheduler(db, () => f.now, { components: { linux: '3.4.1', windows: '3.4.1', guard: '3.3.0', api: 1 }, agentRelease: '3.4.1', centralTrivy: true, serverPolicy, jitter }); };
-  start();
-  f.restart = start;
-  f.advance = ms => { f.now += ms; };
-  f.api = (path, body) => f.schedule.api('/api/schedule' + path, body ? 'POST' : 'GET', body ?? {}, undefined, new URLSearchParams(), '', true, { role: 'admin' });
-  f.get = (path, params) => f.schedule.api('/api/schedule' + path, 'GET', {}, undefined, new URLSearchParams(params), '', true, { role: 'admin' });
-  f.call = (path, body, token) => f.schedule.api('/api/runner/' + path, 'POST', body, 'Bearer ' + token, new URLSearchParams(), '', true);
-  // One agent. "capable" is an agent of 3.4.1, otherwise one of 3.3.0.
-  f.agent = (host, channel = 'linux', { capable = true } = {}) => {
-    const token = f.call('enroll', { channel }, f.api('/runner', { host, channel }).token).token;
-    const a = { host, channel, token, capable, updates: undefined, installed: undefined };
-    const base = () => ({ agentVersion: a.capable ? '3.4.1' : '3.3.0', agentApi: 1, reserveJob: true, packageExceptions: true, inventoryAttemptProtocol: true,
-      ...(a.capable ? { jobAttemptsV1: !a.restricted, jobVersionsV1: !a.testBuild, jobIntentV1: !a.noIntent } : {}), localHold: a.hold ?? null, ...(a.permissions ? { permissions: a.permissions } : {}) });
-    a.raw = extra => f.call('poll', { ...base(), ...extra }, a.token);
-    // The cycle of a real agent: contact, inventory if it is due, then perhaps a job in the same cycle.
-    a.poll = () => {
-      let reply = a.raw();
-      if (reply.inventoryDue && !reply.job) {
-        assert.equal(f.call('poll', { inventoryStart: reply.inventoryAttempt }, a.token).inventoryStartAccepted, true);
-        reply = a.raw({ inventoryAttempt: reply.inventoryAttempt, ...(a.failScan ? { inventoryFailure: 'locked' } : { inventory: { ...scan(a.updates, a.installed, a.boot), ...(channel === 'windows-update' && a.capable ? { updateIdentities: true } : {}) } }) });
-      }
-      return reply.job;
-    };
-    a.claim = job => f.call('poll', { claim: { id: job.id, reservation: job.reservation } }, a.token).accepted;
-    a.report = (job, result) => f.call('report', { id: job.id, ...(job.attempt ? { reservation: job.reservation } : {}), ...result }, a.token);
-    a.take = () => { const job = a.poll(); if (job) assert.equal(a.claim(job), true); return job; };
-    a.busy = () => { const job = a.take(); assert.ok(job, 'an attempt was offered'); a.report(job, SAFE); return job; };
-    return a;
-  };
-  f.order = (action, targets, { packages = 'openssl', window = 60, parallel = 100, ...rest } = {}) => {
-    const plan = f.api('/plans', { name: rest.name ?? action + ' ' + packages, action, targets, window, parallel, wall: wallTime(f.now + minute), repeat: 'once', scope: 'selected',
-      packages: action === 'reboot' ? '' : packages, all: true, confirmReboot: true, ...rest }).id;
-    return plan;
-  };
-  f.due = () => { f.advance(minute); f.get(''); };
-  f.run = plan => db.prepare('SELECT id FROM schedule_run WHERE plan_id=?').get(plan)?.id;
-  f.row = (plan, host = 'one') => db.prepare('SELECT * FROM schedule_result WHERE run_id=? AND host=?').get(f.run(plan), host);
-  f.view = (plan, host = 'one') => f.get('/result', { id: f.run(plan), host }).rows[0];
-  f.attempts = (plan, host = 'one') => db.prepare('SELECT * FROM schedule_attempt WHERE run_id=? AND host=? ORDER BY sequence').all(f.run(plan), host);
-  f.events = kind => db.prepare('SELECT * FROM host_agent_event WHERE kind=? ORDER BY id').all(kind);
-  f.toNext = plan => { f.now = Math.max(f.now, f.row(plan).next_eligible_at); };
-  return f;
-}
 // What the page shows for one host, and what it sends back when the user chooses that host.
 const seen = (f, channel, pkg, host = 'one') => { const row = f.get('/patches/hosts', { channel, package: pkg }).hosts.find(h => h.host === host);
   return { ...row, pick: { host, version: row?.version ?? '', candidate: row?.candidateId || '0'.repeat(64) } }; };
@@ -1998,14 +1934,6 @@ test('A backup from the middle of a vulnerability scan does not lock the host; a
   assert.notEqual(g.get('/rollout').statuses[0].state, 'Verification pending'); assert.equal(g.get('/rollout').statuses[1].state, 'Verification pending');
 });
 
-// The alerts of the server with the real hosts, the real table and a mail server that is only a function.
-function mailing(t, f, to = 'a@example.org') {
-  const dir = mkdtempSync(join(tmpdir(), 'pph-alerts-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const m = { to, sent: [], refuse: new Set(), mono: 0, during: () => {}, start() { m.service = service(f.db, dir, { rebootRequiredHosts: () => f.schedule.rebootRequiredHosts(), get ops() { return { ...f.schedule.ops, settings: () => ({ ...f.schedule.ops.settings(), backupHours: 0, alerts: m.to }) }; } },
-    { notify: async (list, text) => { m.sent.push([list.join(' '), text]); await m.during(); return list.filter(x => !m.refuse.has(x)); } }, { monotonic: () => m.mono }); },
-    async tick() { const n = m.sent.length; m.mono += minute; m.service.tick(); await m.service.stop(); return m.sent.slice(n); } };
-  m.start(); return m;
-}
 const at = ms => new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Stockholm', dateStyle: 'short', timeStyle: 'short' }).format(ms);
 const alerted = f => JSON.parse(f.db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get()?.value ?? 'null');
 // A host that gives no alert but those of its jobs.
