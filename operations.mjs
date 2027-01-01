@@ -518,11 +518,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
    *  reviewed that one. Nothing else takes one away: neither a later job nor an inventory says anything about it. "host": only that one. */
   function matters(host=null){
     const steps=host===null?hostSteps:'step(id) AS (VALUES (?1))', found=new Map();
-    for(const row of fixed(`WITH RECURSIVE ${steps}, open(id) AS MATERIALIZED (
-        SELECT q.rowid FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state='unknown' AND q.channel<>'trivy'
-        UNION ALL SELECT q.rowid FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'} AND ${reviewed('q')} IS NOT 1)
-      SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,
-        CASE WHEN q.state='action' THEN coalesce(${reviewed('q')},0) END AS review
+    for(const row of fixed(`WITH RECURSIVE ${steps}, deviation(id,review) AS MATERIALIZED (
+        SELECT q.rowid,coalesce(${reviewed('q')},0) FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'}),
+      open(id,review) AS MATERIALIZED (SELECT q.rowid,NULL FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state='unknown' AND q.channel<>'trivy'
+        UNION ALL SELECT id,review FROM deviation WHERE review<>1)
+      SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,open.review
       FROM open CROSS JOIN schedule_result q ON q.rowid=open.id CROSS JOIN schedule_run r ON r.id=q.run_id
       ORDER BY q.state='unknown' DESC,q.finished DESC,q.rowid DESC`).all(...host===null?[]:[host])){
       const {host:id,message,review,...rest}=row, deviation=row.state!=='unknown';

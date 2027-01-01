@@ -208,6 +208,7 @@ test('VB21 a stored review that is damaged, from another version or about someth
   for (const v of bad) { put.run(v, key); const [m] = f.schedule.ops.matters().get('one') ?? []; assert.ok(m, 'open again: ' + v); assert.deepEqual([m.reviewable, m.reviewFault], [false, true], String(v)); assert.match(matterNote(m), /saved review .* cannot be read/i); assert.equal(healthy(f), 0);
     assert.equal(status(() => review(f, item)), 409, String(v)); assert.equal(saved(f)[0].value, v); assert.deepEqual(f.get('/jobs', {}).rows[0].review, { unreadable: true }); }
   put.run(Buffer.from(value), key); assert.equal(open(f).length, 1); assert.deepEqual(audited(f), events); put.run(value, key); assert.deepEqual(open(f), []); assert.equal(healthy(f), 1);
+  f.db.exec("UPDATE schedule_result SET state='noop'"); assert.equal(f.get('/jobs', {}).rows[0].review, undefined, 'a result that is no deviation any more'); assert.deepEqual(open(f), []);
 });
 
 test('VB22 when the reviews cannot be read there is an error, never an empty list, a healthy host or a report', async t => {
