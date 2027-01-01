@@ -248,7 +248,7 @@ async function jobHistory(hosts){
     if(!r.ok)throw Error(v.message||'Could not load the job history');
     if(!before)list.replaceChildren();
     for(const job of v.rows)list.append(jobRow(job));
-    $('job-note').textContent=list.children.length?list.children.length+' jobs'+(v.next?' · older ones follow':''):'No jobs match.';
+    $('job-note').textContent=list.children.length?list.children.length+(list.children.length===1?' job':' jobs')+(v.next?' · older ones follow':''):'No jobs match.';
     more.hidden=!v.next;more.onclick=()=>page(v.next).catch(error);
   }
   await page('');
@@ -257,7 +257,7 @@ function jobRow(job){
   const row=document.createElement('details'),[label,tone]=jobStatus(job.state,job);
   row.className='job-row';
   row.innerHTML='<summary><span class="tag '+tone+'"><i></i>'+esc(label)+'</span> <b>'+esc(job.hostname)+'</b> · '+esc(jobChannels[job.channel]||job.channel)+' · '+esc(jobKind(job))+' · '+esc(job.name)+
-    '<small>'+esc([stamp(job.finished),job.action==='reboot'?'':job.packages.length?job.packages.join(', ')+(intentLabel(job.intent)?' ('+intentLabel(job.intent)+')':''):'All updates'].filter(Boolean).join(' · '))+'</small></summary><div>Loading…</div>';
+    '<small>'+esc([stamp(job.finished),job.action==='reboot'?'':job.packages.length?(job.packages.length>6?job.packages.slice(0,5).join(', ')+' and '+(job.packages.length-5)+' more':job.packages.join(', '))+(intentLabel(job.intent)?' ('+intentLabel(job.intent)+')':''):'All updates'].filter(Boolean).join(' · '))+'</small></summary><div>Loading…</div>';
   row.ontoggle=async()=>{
     if(!row.open||row.dataset.loaded)return;
     row.dataset.loaded='1';

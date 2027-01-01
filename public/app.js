@@ -258,7 +258,7 @@ function overview() {
   const portion = count => stats.total ? count/stats.total : 0;
   const patchLevels = [
     ['Updates available',stats.pending,'amber'],
-    ['Fully updated',stats.clear,'green'],
+    ['No updates reported',stats.clear,'green'],
     ['Inventory incomplete',stats.incomplete,'amber']
   ];
   const distribution = systems.map(system=>'<tr class="os-family"><th scope="row">'+esc(system.os)+'</th><td>'+number.format(system.total)+'</td><td>'+
