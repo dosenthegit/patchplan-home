@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$Config, [switch]$InventoryOnly,
     [ValidateSet('claim','report','execute','reboot')][string]$GoWorker, [switch]$InventoryJson)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$agentVersion = '3.4.1'
+$agentVersion = '3.5.0'
 $script:runnerLog = $null
 $script:runnerStage = 'startup'
 $script:inventoryHash = ''

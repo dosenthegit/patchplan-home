@@ -1,10 +1,10 @@
 {
   "name": "patchplan-home",
-  "version": "3.4.3",
-  "agentVersion": "3.4.1",
+  "version": "3.5.0",
+  "agentVersion": "3.5.0",
   "components": {
-    "linux": "3.4.1",
-    "windows": "3.4.1",
+    "linux": "3.5.0",
+    "windows": "3.5.0",
     "guard": "3.3.0",
     "api": 1
   },

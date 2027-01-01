@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.4.3';
+import {refreshed} from './workspace.js?v=3.5.0';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, refreshMarkup } from './auto-refresh.js';
 import { id, intentTexts, isDemoMode } from './model.js';
@@ -195,8 +195,8 @@ async function openTargets(patch, opener) {
         '<label class="field" id="patch-wall" hidden><span>Start time ('+timeZone+')</span><input type="datetime-local" name="wall" disabled></label>'+
         '<label class="field"><span>Install</span><select name="intent">'+[['latest',newest],['exact',hosts.some(host=>host.selectable)]].map(([key,possible])=>'<option value="'+key+'" '+(possible?'':'disabled')+'>'+e(intentTexts[key][0])+'</option>').join('')+'</select></label>'+
         '<label class="field"><span>Maximum concurrent hosts</span><input type="number" name="parallel" min="1" max="100" value="10" required></label></div>'+
-        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Action required.</p>'+
-        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required.</p>'+
+        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Blocked. Packages that a selected one needs are updated with it. A package that only came along with another one may have to be updated with that one: select both.</p>'+
+        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Blocked.</p>'+
         '<p class="muted">For an immediate start the agent picks up the job on its next contact within 60 minutes. Jobs of one host run one at a time, the oldest first. Other hosts do not wait for them.</p>'+
         (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older" hidden>An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
       (!demo && canSchedule?'<details><summary>Defer package for a host group</summary><label>Group <select id="exception-group">'+options([...new Set(hosts.map(h=>h.group).filter(Boolean))].map(g=>[g,g]))+'</select></label> <label>Days <input id="exception-days" type="number" min="1" max="365" value="7"></label> <label>Reason <input id="exception-reason" maxlength="500"></label> '+button('Save exception','defer')+'</details>':'')+

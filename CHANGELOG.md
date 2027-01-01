@@ -1,6 +1,43 @@
 # Changelog
 
-## Unreleased
+## 3.5.0 — not published yet
+
+<!-- auto-summary -->
+Server 3.5.0, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
+<!-- /auto-summary -->
+
+Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchanged. Agent protocol 1; database schema 3. Patchplan orders the patching; the package manager of the host decides about its packages. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-343-to-350).
+
+### A job, the updates of a host and what has to be verified are three things
+
+- **A job keeps its result.** Earlier releases called a failed or refused job *Resolved* when a later inventory offered no updates, or dropped it when a later job succeeded, also one for another package. Nothing does that any more. Whether a host is patched is said only by its latest complete inventory.
+- **Job history**, a new tab in *Operations*: every job that ended, page by page, by host, channel, result, date and text. The failures on the Dashboard come from there.
+- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. These stay until the host has been checked, and no inventory and no later job removes them. They do not stop other jobs. Such a host is not *Healthy*.
+- One vocabulary everywhere: *Queued*, *Running*, *Completed*, *Blocked* (refused before anything changed), *Failed*, *Result requires review*, *Unknown* and *Cancelled*. *Action required* stays only for reports that do not say whether the package manager had run. The plan of a refused job is called a simulation.
+- The report lists what has to be verified, apart from the history of jobs.
+
+### Alerts
+
+- **No failure is lost between two looks.** Alerts looked at the last job of a channel once a minute. A job that failed while the next one succeeded in the same minute was never mentioned. Every job that fails, is refused or ends unknown is now an event of its own, kept until each recipient has got it, across restarts and database errors.
+- An alert names the job and its time, and no longer says *Resolved*.
+- The upgrade mails no history: only jobs that ended in the last hour, and what a recipient had not got before.
+
+### Linux agent
+
+- **An update that APK leaves out of its plan is no longer called locked.** For a package that only came along with another one, such as `ssl_client` with BusyBox, the job said `PACKAGE_HELD`. It now ends as `PLAN_NOT_USABLE` and says what to do: order both. Nothing is started.
+- **All updates with an exception on Alpine Linux keeps the exception or starts nothing.** `apk upgrade --ignore` updates an excepted package along with another one. The agent asks for the plan first and refuses such a job.
+- An exception for a package that is not installed on an Alpine host no longer makes every such job fail.
+- A plan of APK 3 with ten steps or more is read correctly. A plan that is not complete, or that APK itself calls unreliable, starts nothing.
+- APK may write `/etc/apk/world` again in another order. That is no change of the host's own rules any more. A real one is reported for every job, also when the installation failed.
+- A change of an excepted package is never a success, whatever package manager is used.
+- Simpler inside: every job goes the same way for every package manager. The agent's own comparison of Debian versions, a second reading of `apt-cache policy` and separate refresh commands for jobs are gone. A version that the administrator has barred with a negative priority is shown as the version of the repository.
+
+### Windows agent
+
+- Windows Update is searched once for a job when its offers answer for the whole order. The second search, for installed updates, can take minutes.
+- Simpler inside: one admission for installations and restarts, one decision about the named packages and one description of the result for both channels. Order of the steps, limits, licenses and sources are as before.
+
+### Other
 
 - The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
 - The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.

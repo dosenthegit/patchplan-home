@@ -1,46 +1,46 @@
 # Source and release notes
 
-## Unreleased
-
-- The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
-- The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
-
-## 3.4.3 — 2026-12-31
+## 3.5.0 — not published yet
 
 <!-- auto-summary -->
-Server 3.4.3, packages 3.4.1, Linux 3.4.1, Windows 3.4.1, Guard 3.3.0, agent protocol 1, database schema 3.
-
-Changed source components since the previous publication: interface, release-identity, server-boundary, server-deployment, server-process, verification.
+Server 3.5.0, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
 <!-- /auto-summary -->
 
-Server release. Agents, Guard and packages stay as published with 3.4.1 (Guard 3.3.0), byte for byte; agent protocol 1; database schema 3. No host needs anything. Upgrade and return: [MAINTENANCE.md](MAINTENANCE.md#from-342-to-343).
+Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchanged. Agent protocol 1; database schema 3. Patchplan orders the patching; the package manager of the host decides about its packages. Upgrade and return: [MAINTENANCE.md](MAINTENANCE.md#from-343-to-350).
 
-### Maintaining a release
+### A job, the updates of a host and what has to be verified are three things
 
-- A [one-time local setup](PRODUCTION-RELEASE.md#automatic-documentation) keeps source versions and changed components in sync at commit time. Both CI workflows check the result.
-- After publication, the release job rechecks the attested receipt and adds documentation to the ledger pull request. Approval and merge stay with the maintainer.
-
-### The state of a host is the same everywhere
-
-- **A later job no longer hides an earlier problem.** Restarts and installations of a host share a channel, and *Operations* looked at the last job of the channel only. After a failed restart and a later installation, cancelled job or missed start it could call a host *Healthy* that the Dashboard showed as *Failed*. The server now works out once what is still open, for each kind of job, and the Dashboard, the host card, *Operations* and the host checks all show that.
-- *Operations* has a new column *Open problems*: what is open, since when, and what ends it. The host card lists all of them, also when the Dashboard shows only the most important one.
-- A missed start, or a job that the server did not queue, does not replace an earlier failure any more. It started nothing, so it proves nothing. The Dashboard then shows *Failed*, not *Action required*.
-- When the agent of a channel is removed while its job is not verified, *Operations* keeps showing that channel. The host is blocked, and it was missing from the list.
-- **A search no longer changes the health of a host.** Whether a host is healthy depends on all its channels, and that is decided before any filter. Before, *Healthy* together with a search for one channel hid a healthy Windows host with two channels. The counters above the table now follow the search and the other filters at once.
+- **A job keeps its result.** Earlier releases called a failed or refused job *Resolved* when a later inventory offered no updates, or dropped it when a later job succeeded, also one for another package. Nothing does that any more. Whether a host is patched is said only by its latest complete inventory.
+- **Job history**, a new tab in *Operations*: every job that ended, page by page, by host, channel, result, date and text. The failures on the Dashboard come from there.
+- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. These stay until the host has been checked, and no inventory and no later job removes them. They do not stop other jobs. Such a host is not *Healthy*.
+- One vocabulary everywhere: *Queued*, *Running*, *Completed*, *Blocked* (refused before anything changed), *Failed*, *Result requires review*, *Unknown* and *Cancelled*. *Action required* stays only for reports that do not say whether the package manager had run. The plan of a refused job is called a simulation.
+- The report lists what has to be verified, apart from the history of jobs.
 
 ### Alerts
 
-- An alert about a failed job says so when the problem was solved before the message went out: *Installation failed · Resolved: a later complete inventory offered no updates.* or *Restart failed · Resolved: the host reported a later boot.* Nobody gets a new message because a problem was solved. An unknown outcome is never called resolved.
-- An alert says whether it was an installation or a restart.
+- **No failure is lost between two looks.** Alerts looked at the last job of a channel once a minute. A job that failed while the next one succeeded in the same minute was never mentioned. Every job that fails, is refused or ends unknown is now an event of its own, kept until each recipient has got it, across restarts and database errors.
+- An alert names the job and its time, and no longer says *Resolved*.
+- The upgrade mails no history: only jobs that ended in the last hour, and what a recipient had not got before.
 
-### Restore of a backup
+### Linux agent
 
-- **A backup that was made during a vulnerability scan no longer locks the host.** After the restore the scan stood as *Verification required*. Nobody could release it, the host got no jobs and could not be removed. The restore now ends the scan as *Failed*, and the server also frees hosts that an earlier version left like that. An installation or a restart that was running still has to be verified.
+- **An update that APK leaves out of its plan is no longer called locked.** For a package that only came along with another one, such as `ssl_client` with BusyBox, the job said `PACKAGE_HELD`. It now ends as `PLAN_NOT_USABLE` and says what to do: order both. Nothing is started.
+- **All updates with an exception on Alpine Linux keeps the exception or starts nothing.** `apk upgrade --ignore` updates an excepted package along with another one. The agent asks for the plan first and refuses such a job.
+- An exception for a package that is not installed on an Alpine host no longer makes every such job fail.
+- A plan of APK 3 with ten steps or more is read correctly. A plan that is not complete, or that APK itself calls unreliable, starts nothing.
+- APK may write `/etc/apk/world` again in another order. That is no change of the host's own rules any more. A real one is reported for every job, also when the installation failed.
+- A change of an excepted package is never a success, whatever package manager is used.
+- Simpler inside: every job goes the same way for every package manager. The agent's own comparison of Debian versions, a second reading of `apt-cache policy` and separate refresh commands for jobs are gone. A version that the administrator has barred with a negative priority is shown as the version of the repository.
 
-### Speed and texts
+### Windows agent
 
-- The Dashboard, *Operations*, the alerts and the timer of the server read only the newest results of each host, not the whole history. With 250 hosts and 25 000 results the state of all hosts takes less than a fifth of the time.
-- *Agent management* says *Retries automatically if the package manager is busy*. The old text could be read as if the agent was waiting right now.
+- Windows Update is searched once for a job when its offers answer for the whole order. The second search, for installed updates, can take minutes.
+- Simpler inside: one admission for installations and restarts, one decision about the named packages and one description of the result for both channels. Order of the steps, limits, licenses and sources are as before.
+
+### Other
+
+- The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
+- The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
 
 Latest publication [3.4.3](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3) on 2026-12-31. Packages 3.4.1.
 

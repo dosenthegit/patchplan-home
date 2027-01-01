@@ -267,7 +267,7 @@ const waitTexts = {
   pilot:['Waiting for pilot verification','The pilot hosts have not been verified yet. That takes a complete inventory after their jobs that shows everything that the jobs were for and changed, and no other change going on there.'],
   window:['Waiting for maintenance window','No maintenance window is open for this host.'],
   inventory:['Waiting for inventory','A complete and current inventory of the host is needed first.'],
-  permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Action required at the next contact.']
+  permission:['Waiting for permission','The local policy of the host does not allow this job. It ends as Blocked at the next contact.']
 };
 export const waitReasons = Object.keys(waitTexts);
 /** {label, text} for a waiting result, or null. "time" formats an instant. Texts are plain; the page escapes them. */

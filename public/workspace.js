@@ -93,7 +93,8 @@ function decorate(t){
 function update(){
   filterCounts();
   document.querySelectorAll('table:not([data-tools])').forEach(decorate);
-  document.querySelectorAll('.tag:not([title])').forEach(tag=>tag.title=({'No changes needed':'No further installation was needed. Review the job details for evidence.',Reporting:'Recent agent contact. Check inventory separately.',Installed:'Installation reported. Check verification and restart status.', 'Verification required':'The result is uncertain. Review fresh host evidence.'})[tag.textContent.trim()]||tag.textContent.trim());
+  document.querySelectorAll('.tag:not([title])').forEach(tag=>tag.title=({'Completed · no changes needed':'No further installation was needed. Review the job details for evidence.',Reporting:'Recent agent contact. Check inventory separately.',Installed:'Installation reported. Check verification and restart status.', Completed:'The job did what was ordered. Which updates the host offers now is in its inventory.',Blocked:'Refused before the package manager changed anything.',
+    'Result requires review':'The package manager has run, and the result is not quite what was ordered.','Unknown · verification required':'The result is uncertain. Review fresh host evidence.'})[tag.textContent.trim()]||tag.textContent.trim());
 }
 let pending=false;
 new MutationObserver(records=>{
