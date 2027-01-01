@@ -11,6 +11,7 @@ import {request} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {reviews} from './browser-reviews.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const origin = 'https://localhost:3000';
@@ -41,6 +42,7 @@ async function browser(spki) {
   await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
   const waiting = new Map(), problems = [], requests = [];
   let last = 0;
+  const page = {problems, requests, paused: null}; // "paused" gets the requests that a check holds back
   socket.onmessage = ({data}) => {
     const m = JSON.parse(data);
     if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); return; }
@@ -48,6 +50,7 @@ async function browser(spki) {
     if (m.method === 'Runtime.exceptionThrown') problems.push('script error: ' + (p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
     if (m.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(p.type)) problems.push('console: ' + p.args.map(a => a.value ?? a.description).join(' '));
     if (m.method === 'Log.entryAdded' && p.entry.level === 'error' && p.entry.url !== origin + '/favicon.ico') problems.push('browser: ' + p.entry.text + ' ' + (p.entry.url ?? ''));
+    if (m.method === 'Fetch.requestPaused') page.paused(p);
     if (m.method === 'Network.responseReceived') requests.push(p.response.url.replace(origin, ''));
     if (m.method === 'Network.requestWillBeSent' && !/^(blob|data):/.test(p.request.url) && !p.request.url.startsWith(origin + '/')) problems.push('request outside the server: ' + p.request.url);
   };
@@ -68,7 +71,7 @@ async function browser(spki) {
     await send('Page.navigate', {url: origin + path});
     await until(path + ' loads', () => run('location.origin === ' + JSON.stringify(origin) + ' && document.readyState === "complete"').catch(() => false));
   };
-  return {send, run, open, problems, requests};
+  return Object.assign(page, {send, run, open});
 }
 
 async function visit(b, mode) {
@@ -198,6 +201,8 @@ async function main() {
   assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
   await b.run('document.querySelector("#schedule-dialog").close()');
   console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
+
+  await reviews({b, until, origin, ca: readFileSync(at('cert.pem')), password, file: join(at('data'), 'patchplan-home.sqlite'), agent, token, log: () => log});
 
   await b.run('localStorage.setItem("patchplan-mode", "demo")');
   await visit(b, 'sample data');

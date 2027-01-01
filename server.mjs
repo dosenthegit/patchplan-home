@@ -78,7 +78,7 @@ if (agentOrigin && (!/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.tes
 }
 
 const schedule = scheduler(db,Date.now,{agentRelease:agentVersion,components,
-  centralTrivy:true,serverPolicy});
+  centralTrivy:true,serverPolicy,audit:access.record});
 const trivyPending = new Set();
 async function scanNextTrivy(platform) {
   if (trivyPending.has(platform)) return;
@@ -314,7 +314,7 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
         const s=ops.settings();
         return respond(res,{timeZone,version,mode:access.mode,autoUpdate:false,serverLock:{...boundary,policyLocked:true,secondFactor:home.secondFactor,policySHA256:serverPolicy.sha256,contactThreshold:serverPolicy.contactThreshold},
           integrations:admin?integrations.info():undefined,smtp:admin?reporting.configured:undefined,smtpInfo:admin?reporting.smtpInfo:undefined,health:ops.health(),restart:schedule.rebootRequiredHosts(),
-          policy:admin?s:{days:s.days,securityDays:s.securityDays},status:admin?tasks.status():null});
+          canReview:admin,policy:admin?s:{days:s.days,securityDays:s.securityDays},status:admin?tasks.status():null});
       }
       const result = isReport ? await reporting.api(url.pathname,req.method,payload,url.searchParams) :
         schedule.api(url.pathname,req.method,payload,req.headers.authorization,url.searchParams,fingerprint,origin.startsWith('https://'),principal,certificate);

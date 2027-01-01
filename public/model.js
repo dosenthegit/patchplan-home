@@ -194,6 +194,9 @@ export const refusalCodes = Object.freeze(['LOCAL_POLICY_DENIED','PATCH_NOT_ALLO
   'CANDIDATE_UNCLEAR','CANDIDATE_CHANGED','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','PLAN_NOT_ALLOWED','PLAN_NOT_USABLE']);
 /** The packages were changed, and something that should have stayed as it was has to be checked on the host. */
 export const deviationCodes = Object.freeze(['LOCAL_POLICY_CHANGED','SOURCE_NOT_CONFIRMED']);
+/** An administrator can state that a deviation with exactly one of these codes has been checked. A list of its own: a code
+ *  that is added to the deviations one day does not become reviewable by that. */
+export const reviewableCodes = Object.freeze(['LOCAL_POLICY_CHANGED','SOURCE_NOT_CONFIRMED']);
 const reviewCodes = ['PARTIAL_RESULT','VERSION_NOT_CONFIRMED',...deviationCodes];
 export const jobStates = {
   scanned:['Scan completed','green'], waiting:['Queued','neutral'], running:['Running','blue'], installed:['Completed','green'], verified:['Completed · restart verified','green'],
@@ -216,10 +219,21 @@ export const jobKind = job => job.action==='reboot'?'Restart':'Installation';
 // A host is judged by what it reports now and by what somebody has to verify there ("matters"). What became of a job is
 // history: the last failure of a week is named ("failedAt") and all of it is listed, and it neither makes a host healthy nor keeps it from being so.
 // A row is one channel of a host. Whether a host is healthy depends on all its channels, so that is decided before any filter.
-/** One matter to verify in words, and what it takes. The server takes none of them away by itself. */
+/** One matter to verify in words, and what it takes. The server takes none of them away by itself. Only the server says
+ *  whether a deviation can be reviewed here ("reviewable"); without its word nothing is offered. */
 export const matterLabel = m => jobKind(m)+' · '+(m.kind==='unknown'?'outcome unknown':'verification deviation');
 export const matterNote = m => m.kind==='unknown' ? 'The host takes no new job until it has been checked and released. See View host results in Schedules.' :
-  'The result of this job has to be checked on the host. Patchplan has no proof that it has been. Later jobs and inventories do not change that.';
+  'The result of this job has to be checked on the host. Later jobs and inventories do not change that.'+
+  (m.reviewFault ? ' The saved review of it cannot be read, so it stays open. See Jobs, updates and verification in MAINTENANCE.md.' :
+    m.reviewable ? ' Mark it as reviewed in Operations, To verify, when you have checked it.' :
+    m.reviewable===false ? ' It cannot be marked as reviewed'+(m.finished?'.':': its record does not say when the job ended.') : '');
+/** Where a matter stands in Operations, however old it is. */
+export const matterLink = (host, m) => '/operations?'+new URLSearchParams({scope:'To verify',host,run:m.run ?? ''});
+/** What to look at on the host before a deviation is marked as reviewed. */
+export const reviewChecks = Object.freeze({
+  LOCAL_POLICY_CHANGED:'The package manager has run, and a rule of the host did not hold: a package with an exception has changed, or on Alpine Linux the list of wanted packages (/etc/apk/world). Check on the host that the packages with an exception have the version that you want, and that its own locks, pins and lists are as they should be.',
+  SOURCE_NOT_CONFIRMED:'The ordered version is installed, but the package manager did not confirm that it came from the ordered repository. Check on the host which repository the installed package comes from, and that it is one that you trust.'
+});
 export const limitedInventory = r => r.channel==='winget' && r.scan==='Limited' && r.truncated===false &&
   r.coverage==='partial' && r.packages>0 && r.packages===r.total &&
   Number.isInteger(r.offers) && r.offers===r.reported;
@@ -246,7 +260,7 @@ export function healthRows({health, restart}, {scope='', term='', host='', team=
   const matches = !scope ? ()=>true : healthy ? r=>healthy.has(r.id) : scope==='Restart required' ? r=>boot.has(r.id) : healthScopes[scope] ?? (()=>false);
   return health.filter(r=>(!host || r.id===host) && (!team || r.team===team) && (!system || r.system===system) && matches(r) &&
     (!words || [r.name,r.team,r.system,r.group,r.channel,channelNames[r.channel],inventoryLabel(r),r.contact,r.job,r.installation,jobStatus(r.job)[0],jobStatus(r.installation)[0],
-      ...(r.matters ?? []).map(matterLabel)].join(' ').toLowerCase().includes(words)));
+      ...(r.matters ?? []).flatMap(m=>[matterLabel(m),m.name,m.code])].join(' ').toLowerCase().includes(words)));
 }
 export const hostCount = rows => new Set(rows.map(r=>r.id)).size;
 const channelNames = {linux:'Linux','windows-update':'Windows Update',winget:'WinGet'};

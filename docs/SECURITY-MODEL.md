@@ -147,6 +147,14 @@ A restart settles nothing by itself. The server closes an unknown job after a ne
 
 What remains: an agent with a compromised host can lie about its own host, as before. A package manager inside a container of the host is seen as activity of the host. An operation that starts between the last look and the start of the package manager makes the package manager itself fail or wait; that result is judged as every other one and never retried.
 
+## Reviews of verification deviations
+
+`POST /api/schedule/review-deviation` is the only way to take a result with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` off *To verify*. It needs the session of the administrator, the origin of the console and a JSON body with exactly `run`, `host`, `channel`, `code`, `finished`, `confirmed` (true) and, if wanted, `comment`. Person, role and time come from the server. Agents and the integration service have no such path.
+
+Under the write lock of the database the server compares all of that with the stored result. It refuses a result that has changed or has another state or code. The review and its `REVIEW` entry in the security audit become visible together or not at all. This entry does not depend on the ordinary record of requests, which is written after the answer. A second request for the same result changes nothing and is answered with the first review.
+
+A review is a statement of a person, not evidence. Nothing that decides about jobs, pilots, retries, holds or the release of an unknown outcome reads it. An agent or a server that has been taken over gains no right to install anything through it, but whoever has the administrator's session can hide a warning with it. The history and the audit still show the result.
+
 ## Exposure and deployment conditions
 
 - The administrator login is a password with limits per source and in total, and an optional second factor (below). It must not be reachable from the internet (README, *What the login protects*).

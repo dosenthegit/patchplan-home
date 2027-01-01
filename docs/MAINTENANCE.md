@@ -54,7 +54,7 @@ The server and both agents change. Database schema, agent protocol and Guard are
 What is different afterwards:
 
 - A failed or refused job no longer disappears from the pages when something else succeeds, and nothing is called *Resolved* any more. Look at *Operations*, *Job history*. Hosts are judged by what they report now, so a host whose last job failed but that offers no updates can be *Healthy*.
-- *To verify* lists what somebody has to look at on a host. Jobs from before the upgrade that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` are in it too. They stop nothing. See [Jobs, updates and verification](#jobs-updates-and-verification).
+- *To verify* lists what somebody has to look at on a host. Jobs from before the upgrade that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` are in it too. They stop nothing, and each can be [marked as reviewed](#mark-a-deviation-as-reviewed) when it has been checked.
 - Alerts: what was mailed is not mailed again. The exception is the hour before the first start of 3.5.0: a job that ended then can be mailed although the next one had succeeded, or a second time after a visit to 3.4.3. An alert that a recipient had not got yet still comes, if its job has changed since with only the host, the channel and that fact.
 - The first start adds an index to the database. With 100,000 results that takes well under a second.
 
@@ -165,9 +165,31 @@ Three questions, three places. None of them answers another one.
 | What has to be checked on a host? | *Operations*, *To verify*; the host card | Unknown outcomes, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` | See below |
 
 - **Unknown outcome.** The host takes no new job. Check it, request an inventory and release the job in *View host results*: that needs a complete inventory from after the job, your confirmation and a note on what you checked. The release is recorded with the earlier state and changes no hold on the host; that one is released locally.
-- **Verification deviation.** The package manager has run, and a rule of the host may not hold any more, or the source of a package is not confirmed. Look at the job and check what it names. Other jobs go on. Patchplan cannot see that you have checked it, so it keeps saying that this is not verified: there is no button to put it aside, and the host is not counted as *Healthy*.
+- **Verification deviation.** The package manager has run, and a rule of the host may not hold any more, or the source of a package is not confirmed. Look at the job and check what it names. Other jobs go on. It stays on the list, and the host is not counted as *Healthy*, until you have [marked it as reviewed](#mark-a-deviation-as-reviewed).
 - **A pending restart** ends with a boot of the host after the job that needed it. Neither an inventory nor a failed restart job is one.
 - A job that was refused before anything changed (*Blocked*) needs nothing on the host. The update is still offered, and the next job can start.
+
+### Mark a deviation as reviewed
+
+Open *Operations*, *To verify*. The list names each result with its host, channel, job, IDs, time and code. The card of a host links to it. *Mark as reviewed* is there for `LOCAL_POLICY_CHANGED` and `SOURCE_NOT_CONFIRMED`, and for nothing else.
+
+1. Check on the host what the entry names. For `LOCAL_POLICY_CHANGED`: the packages with an exception, and on Alpine Linux `/etc/apk/world`. For `SOURCE_NOT_CONFIRMED`: the repository that the installed package comes from.
+2. Leave the entry open if something is still wrong or unclear.
+3. Otherwise choose *Mark as reviewed*, confirm that you have checked it, and add a comment if it helps. Write no secrets in it.
+
+What a review is: the statement of the signed-in administrator, with the time of the server. If several people share the account, it does not tell who of them it was. It is no proof of the source or the rules. Only that one result leaves the list. The next job with the same problem is a new entry.
+
+What it does not do: it changes no result, hold, job, schedule, retry, pilot, pending restart or alert, and it releases no unknown outcome. A host is *Healthy* again only if nothing else is against it. A review cannot be edited, taken back or made for several results at once. If one was a mistake, write that down where you keep your incidents; it stays in the history.
+
+*Job history* shows the result as it was, *Reviewed* with the account and time beside it, and the comment in the details. *Security audit* has one `REVIEW` entry with the run, host, channel, code and time of the result, without the comment. The list of the audit shows the latest 200 entries; the review itself does not depend on it. Reports list what is open when they are made.
+
+- *The result has changed*, or *is not on the list any more*: somebody else was faster, or the agent has reported since. Look in *Job history*.
+- *It is not known whether the review was saved*: the connection was lost. Choose *Check again*. Saving the same review twice keeps the first one.
+- *The saved review cannot be read*: its record in the database is damaged or from another version. The result stays open, and the server replaces nothing. Restore a [backup](../README.md#restore-a-backup) from before the damage if you need the record.
+
+How it is stored: one row of the table `ops_state` for each review, next to the state of alerts and backups. The key is `review:v1:` and the JSON array of run ID and host ID. The value is JSON with `version` (1), `run`, `host`, `channel`, `code`, `finished`, `confirmed` (true), `reviewedAt` (milliseconds, UTC), `reviewedBy` and, if given, `comment`. It counts only while the result still has the same channel, code and end. The row and its audit entry are written in one transaction. The schema stays 3.
+
+A backup has the reviews of its moment. After a restore of an older one, results that were reviewed later are open again. 3.4.3 does not know reviews: it ignores and keeps them, and they count again after the return to 3.5.0. It has no list *To verify*, so look at that list before you go back.
 
 The queue: an order *now* may start within one hour. Jobs of one host run one after the other, at least 65 seconds apart in one channel, so about thirty of them fit into that hour; the rest ends as *start window missed*. Put many packages into one job.
 

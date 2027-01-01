@@ -161,7 +161,8 @@ export function componentStatus(installed,target,deployment){
   for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]<b[i]?'available':'newer';
   return 'current';
 }
-export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null, jitter = Math.random} = {}) {
+export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null, jitter = Math.random,
+  audit = () => { throw Error('no audit'); }} = {}) {
   // Creates the schema in an empty database; refuses a database that this release does not support.
   prepareDatabase(db);
   db.exec('PRAGMA foreign_keys=ON;');
@@ -1694,6 +1695,10 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return {ok:true};
       });
     }
+    if (path === '/api/schedule/review-deviation') {
+      if (method !== 'POST') throw new InputError('Method not allowed.',405);
+      return ops.review(body,principal,transaction,audit);
+    }
     if (path === '/api/schedule/targets' && method === 'GET') {
       const row = existingPlan(parameters.get('id'));
       return {name:row.name, targets:planTargets(row)};
@@ -1731,6 +1736,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           i.scan_error AS inventory_scan_error,i.scan_error_at AS inventory_scan_error_at,
           json_extract(i.payload,'$.truncated') AS inventory_truncated,
           EXISTS(SELECT 1 FROM schedule_runner a WHERE a.host=q.host AND a.channel=q.channel) AS can_rescan,
+          ${ops.reviewText('q',target!==null)} AS review,
           b.run_id AS blocking_id,
           blocked.name AS blocking_name,b.state AS blocking_state
         FROM schedule_result q
@@ -1742,7 +1748,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         )
         LEFT JOIN schedule_run blocked ON blocked.id=b.run_id
         WHERE ${where} ORDER BY q.hostname,q.host LIMIT 50 OFFSET ?`).all(key,target,target,search,page*50)
-        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,...row})=>({...row,report:row.report?shownReport(row.report):null,
+        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,review,...row})=>({...row,review:ops.reviewFrom(review),report:row.report?shownReport(row.report):null,
           wait:row.state==='waiting' && row.channel!=='trivy' ? wait(row) : undefined,
           attempts:retry_protocol!==1 ? undefined : {count:attempt_count,max:patchChannels.includes(row.action)?Math.max(allowedAttempts(),attempt_count):1,
             next:row.state==='waiting' && next_eligible_at!==null ? Math.max(next_eligible_at,guardFree(row.host,row.channel)) : undefined,

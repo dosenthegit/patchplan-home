@@ -12,9 +12,11 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 
 - **A job keeps its result.** Earlier releases called a failed or refused job *Resolved* when a later inventory offered no updates, or dropped it when a later job succeeded, also one for another package. Nothing does that any more. Whether a host is patched is said only by its latest complete inventory.
 - **Job history**, a new tab in *Operations*: every job that ended, page by page, by host, channel, result, date and text. The failures on the Dashboard come from there.
-- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. An unknown outcome ends when an administrator has checked the host and released the job. The other ones stay for good: the server cannot see that somebody has checked them, so no inventory, no later job and no button takes them away. They do not stop other jobs. A host with any of them is not *Healthy*.
+- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. An unknown outcome ends when an administrator has checked the host and released the job. The other ones stay until an administrator has checked that one result on the host and marked it as reviewed. No inventory, later job, restart or time does that. They do not stop other jobs. A host with any of them is not *Healthy*.
+- **Mark as reviewed**, for exactly these two codes, one result at a time, with an optional comment. It records who stated it and when. It proves nothing about the package: the result stays as it was in *Job history*, with the review beside it, and holds, jobs, alerts and an unknown outcome do not change. A review cannot be changed or taken back. See [MAINTENANCE.md](MAINTENANCE.md#mark-a-deviation-as-reviewed).
 - One vocabulary everywhere: *Queued*, *Running*, *Completed*, *Blocked* (refused before anything changed), *Failed*, *Result requires review*, *Unknown* and *Cancelled*. *Action required* stays only for reports that do not say whether the package manager had run. The plan of a refused job is called a simulation.
 - The report lists what has to be verified, apart from the history of jobs.
+- The last failure of a channel is the one that ended last. When an older job ended after a newer one, the Dashboard could name the wrong time or miss the failure.
 
 ### Alerts
 

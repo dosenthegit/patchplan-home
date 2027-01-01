@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { prepareDatabase } from '../database.mjs';
 import { scheduler, wallTime } from '../schedule.mjs';
 import { service } from '../backup.mjs';
+import { security } from '../home-access.mjs';
 
 export const sec = 1000, minute = 60 * sec;
 export const SAFE = { state: 'action', code: 'PACKAGE_MANAGER_BUSY', message: 'busy', installed: '', packageOutput: '', reboot: false,
@@ -31,7 +32,7 @@ export function setup(t, { hosts = ['one'], os = 'Linux', serverPolicy, jitter =
   prepareDatabase(db);
   const f = { db, now: Date.parse('2026-12-01T10:00:00Z'), hosts: hosts.map(id => ({ id, name: id, os: managed[id] ?? os, site: 'QA', group: 'QA', env: 'Test' })) };
   db.prepare('INSERT OR IGNORE INTO rollout_workspace (id,revision,payload) VALUES (1,1,?)').run(JSON.stringify({ hosts: f.hosts }));
-  const start = () => { f.schedule = scheduler(db, () => f.now, { components: { linux: '3.4.1', windows: '3.4.1', guard: '3.3.0', api: 1 }, agentRelease: '3.4.1', centralTrivy: true, serverPolicy, jitter }); };
+  const start = () => { f.schedule = scheduler(db, () => f.now, { components: { linux: '3.4.1', windows: '3.4.1', guard: '3.3.0', api: 1 }, agentRelease: '3.4.1', centralTrivy: true, serverPolicy, jitter, audit: security(db, { PATCHPLAN_SECURITY_MODE: 'home' }).record }); };
   start();
   f.restart = start;
   f.advance = ms => { f.now += ms; };

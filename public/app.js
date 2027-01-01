@@ -1,6 +1,6 @@
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, jobKind, matterLabel, matterNote, channelFailed, scanFailed, outputTitle, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.5.0';
+import { jobStatus, jobKind, matterLabel, matterLink, matterNote, channelFailed, scanFailed, outputTitle, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.5.0';
 
 import {icon,renderNavigation,views} from './navigation.js?v=3.5.0';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -551,7 +551,7 @@ function guideView() {
     '<td>'+tag(report.state)+'</td><td>'+esc(contactEvidence)+'</td><td>'+esc([...issues,...(report.inventoryEvidence ?? []).filter(item=>item.received).map(item=>
       (channelName[item.channel] ?? item.channel)+' · '+(item.current?'Current inventory':'Previous inventory')+' · '+fmt(item.received))].join(' / ') || '—')+'</td>'+
     '<td>'+esc(report.error || report.reason || host.evidence || '—')+
-    (report.matters ?? []).map(m=>'<small>'+esc((channelName[m.channel] ?? m.channel)+' · '+matterLabel(m))+' · '+fmt(m.finished)+'</small>').join('')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
+    (report.matters ?? []).map(m=>'<small><a href="'+esc(matterLink(host.id,m))+'">'+esc((channelName[m.channel] ?? m.channel)+' · '+matterLabel(m))+'</a> · '+fmt(m.finished)+'</small>').join('')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
   return title+operationsTabs('guide')+'<p class="scheduler-message" role="status">'+esc([notice, !demo && contactError].filter(Boolean).join(' '))+'</p>'+
     metrics([['Verified',verified,'Current agent and patch evidence','shield','green'],
       ['Needs attention',attention,'Failed, action or restart required','alert','amber'],
@@ -807,7 +807,7 @@ function mountHostActivityTabs(form, host) {
     return '<div class="actions">'+(demo&&!v.report?tag('Sample host'):tag(report.state))+(v.rebootRequired&&report.state!=='Restart required'?tag('Restart required','amber'):'')+'</div>'+
       (notice?'<p class="card-notice">'+esc(notice)+'</p>':'')+
       '<dl class="card-facts">'+details.filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
-      (v.matters?.length?'<h3>To verify on the host</h3><ul class="open-problems">'+v.matters.map(m=>'<li><b>'+esc((channelName[m.channel]||m.channel)+' · '+matterLabel(m))+'</b> · '+esc(m.name)+' · '+fmt(m.finished)+
+      (v.matters?.length?'<h3>To verify on the host</h3><ul class="open-problems">'+v.matters.map(m=>'<li><a href="'+esc(matterLink(host.id,m))+'"><b>'+esc((channelName[m.channel]||m.channel)+' · '+matterLabel(m))+'</b></a> · '+esc(m.name)+' · '+fmt(m.finished)+
         '<small>'+esc([m.message,matterNote(m)].filter(Boolean).join(' '))+'</small></li>').join('')+'</ul>':'')+
       (rows?'<h3>Agent &amp; patch status</h3><div class="table-wrap"><table><thead><tr><th>Channel</th><th>Contact</th><th>Inventory</th><th>Updates</th></tr></thead><tbody>'+rows+'</tbody></table></div>':v.loading?'<p>Loading agent status…</p>':'<p>Agent details unavailable.</p>')+
       '<h3>Quick actions</h3><div class="card-links">'+links+

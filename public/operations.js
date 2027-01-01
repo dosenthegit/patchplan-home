@@ -1,5 +1,5 @@
 import {refreshed} from './workspace.js?v=3.5.0';
-import {isDemoMode,jobKind,jobStatus,healthRows,hostCount,intentLabel,inventoryLabel,limitedInventory,matterLabel,matterNote,noOutput,outputTitle,packageLines} from './model.js?v=3.5.0';
+import {isDemoMode,jobKind,jobStatus,healthRows,hostCount,intentLabel,inventoryLabel,limitedInventory,matterLabel,matterLink,matterNote,reviewChecks,noOutput,outputTitle,packageLines} from './model.js?v=3.5.0';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 import {timeZone} from '/workspace-timezone.js';
@@ -11,7 +11,7 @@ const dt=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'
 const stamp=v=>v?dt.format(v):'—';
 const ratio=(a,b)=>a==null?'—':a+' / '+(b??'?');
 function statusCell(state){
-  if(state?.matters)return state.matters.map(m=>'<div><span class="tag amber" title="'+esc(matterNote(m))+'"><i></i>'+esc(matterLabel(m))+'</span><small>'+esc(m.name+' · '+stamp(m.finished))+'</small></div>').join('')||'—';
+  if(state?.matters)return state.matters.map(m=>'<div><a class="tag amber" href="'+esc(matterLink(state.host,m))+'" title="'+esc(matterNote(m))+'"><i></i>'+esc(matterLabel(m))+'</a><small>'+esc(m.name+' · '+stamp(m.finished))+'</small></div>').join('')||'—';
   const [label,tone]=jobStatus(state?.state||'None',state);
   return !state?.state||state.state==='None'?esc(label):'<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 }
@@ -52,9 +52,10 @@ function draw(){
     });
     return;
   }
+  if(scope==='To verify'&&data.health.every(r=>r.matters)){drawMatters(rows);return;}
   $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','To verify','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
     rows.map(r=>[r.name,r.channel,r.contact,stamp(r.seen),inventoryLabel(r),stamp(r.received),ratio(r.packages,r.total)+' · '+(r.coverage||'unknown'),
-    ratio(r.offers,r.reported),{matters:r.matters??[]},{state:r.job,code:r.jobCode,started:r.jobStarted},stamp(r.jobTime),{state:r.installation,code:r.installationCode},stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
+    ratio(r.offers,r.reported),{host:r.id,matters:r.matters??[]},{state:r.job,code:r.jobCode,started:r.jobStarted},stamp(r.jobTime),{state:r.installation,code:r.installationCode},stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
   $('rows').querySelectorAll('tbody tr').forEach((tr,i)=>{
     const a=document.createElement('a');a.textContent=rows[i].name;a.href='/?host='+encodeURIComponent(rows[i].id)+'#hosts';
     if(limitedInventory(rows[i])){
@@ -168,7 +169,9 @@ function deliveryWarning(){
     data.policy.backupHours===0?'Automatic backups are switched off.':''].filter(Boolean).join(' ');
 }
 async function load(body){
-  data=await api(body);
+  const mine=++seq,next=await api(body);
+  if(mine!==seq)return; // an answer from before a later request or a review
+  data=next;
   $('warnings').textContent=deliveryWarning();
     refreshed();
   $('notice').textContent=body?'Policies saved.':'';
@@ -221,6 +224,107 @@ const midnight=(day,after)=>{ // the start of a day in the time zone of the serv
   }
   return at;
 };
+// --- To verify: one entry for each matter, with all that identifies it ---
+const matterZone=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'medium',timeStyle:'long'});
+const channelText=c=>({linux:'Linux','windows-update':'Windows Update',winget:'WinGet'})[c]||c;
+let shownMatters=50,wanted=params.get('run');
+function drawMatters(rows){
+  const all=rows.flatMap(r=>r.matters.map(m=>({...m,host:r.id,hostname:r.name}))),box=$('rows');
+  const stopped=new Set(data.health.filter(r=>r.matters.some(m=>m.kind==='unknown')).map(r=>r.id));
+  $('count').textContent=all.length+(all.length===1?' result':' results')+' to verify · '+hostCount(rows)+(hostCount(rows)===1?' host':' hosts');
+  const at=all.findIndex(m=>m.run===wanted);
+  if(at>=shownMatters)shownMatters=at+1;
+  box.replaceChildren(...all.slice(0,shownMatters).map(m=>matterEntry(m,stopped.has(m.host))));
+  if(!all.length)box.innerHTML='<p class="empty">Nothing to verify'+(data.health.some(r=>r.matters.length)?' with these filters':'')+'. This says nothing about updates, restarts or contact: see the other views.</p>';
+  if(all.length>shownMatters){
+    const more=document.createElement('button');more.type='button';more.className='button';more.textContent='Show more';
+    more.onclick=()=>{shownMatters+=50;draw();};box.append(more);
+  }
+  if(wanted){ // opened from a link to one result: only once, and then the list is like any other
+    const entry=[...box.children].find(e=>e.dataset.run===wanted),run=wanted,host=new URL(location.href).searchParams.get('host');wanted=null;
+    const u=new URL(location.href);u.searchParams.delete('run');history.replaceState(history.state,'',u);
+    if(entry){entry.classList.add('wanted');entry.scrollIntoView({block:'center'});entry.focus();}
+    else{
+      const a=document.createElement('a');a.href='/operations?'+new URLSearchParams({tab:'jobs',state:'deviations',...host&&{host}});a.textContent='Job history';
+      $('notice').replaceChildren('That result is not on the list any more. Its review, if there is one, is shown in ',a,'.');$('notice').dataset.run=run;
+    }
+  }
+}
+function matterEntry(m,stopped){
+  const entry=document.createElement('article'),unknown=m.kind==='unknown',zone=m.finished?matterZone.format(m.finished)+' ('+timeZone+')':'not recorded';
+  entry.className='matter';entry.tabIndex=-1;entry.dataset.run=m.run;entry.dataset.host=m.host;
+  entry.innerHTML='<h3><span class="tag amber"><i></i>'+esc(matterLabel(m))+'</span> <a href="/?host='+encodeURIComponent(m.host)+'#hosts">'+esc(m.hostname)+'</a> · '+esc(channelText(m.channel))+' · '+esc(m.name)+'</h3>'+
+    '<dl><div><dt>Ended</dt><dd>'+esc(zone)+'</dd></div><div><dt>Code</dt><dd>'+esc(m.code||'None')+'</dd></div><div><dt>Host ID</dt><dd>'+esc(m.host)+'</dd></div><div><dt>Run ID</dt><dd>'+esc(m.run)+'</dd></div></dl>'+
+    '<p>'+esc(unknown||m.reviewable!==true?matterNote(m):reviewChecks[m.code])+'</p>'+
+    (stopped&&!unknown?'<p class="muted">Another job of this host has an unknown outcome. The host takes no new job until that one is released. A review of this result does not change that.</p>':'');
+  const details=document.createElement('details'),actions=document.createElement('div');actions.className='actions';
+  details.innerHTML='<summary>Result of the job</summary><div>Loading…</div>';resultDetails(details,{run:m.run,host:m.host,action:m.action,started:1});
+  if(unknown){const a=document.createElement('a');a.className='button';a.href='/schedules?'+new URLSearchParams({host:m.host});a.textContent='View host results in Schedules';actions.append(a);}
+  else if(data.canReview===true&&m.reviewable===true){
+    const b=document.createElement('button');b.type='button';b.className='button';b.textContent='Mark as reviewed';b.setAttribute('aria-label','Mark as reviewed: '+m.hostname+', '+channelText(m.channel)+', '+m.name);
+    b.onclick=()=>reviewDialog(m,stopped);actions.append(b);
+  }
+  entry.append(details,actions);
+  return entry;
+}
+// Nothing leaves the list before the server has said so and the list has been read again.
+function reviewDialog(m,stopped){
+  const dialog=$('review-dialog'),{run,host,channel,code,finished}=m;
+  let busy=false,unsure=false,closed=false;
+  dialog.innerHTML='<form novalidate><header class="dialog-head"><div><h2 id="review-title" tabindex="-1">Mark deviation as reviewed?</h2><p>'+esc(m.hostname+' · '+channelText(channel)+' · '+m.name+' · '+stamp(finished)+' · '+code)+'</p></div></header>'+
+    '<div class="dialog-body"><p>'+esc(reviewChecks[code])+'</p><p>I have checked this specific deviation on the host. This records my review only. The original result and any holds remain unchanged.</p>'+
+    (stopped?'<p>Another job of this host has an unknown outcome and still stops new jobs.</p>':'')+'<p><b>Leave this open if further investigation is needed.</b></p>'+
+    '<p class="muted">Host ID '+esc(host)+' · Run ID '+esc(run)+'</p>'+
+    '<label class="check-inline"><input type="checkbox" name="confirmed" required> I have checked this on the host</label>'+
+    '<label class="field">Comment (optional)<textarea name="comment" rows="3" aria-describedby="review-hint"></textarea></label><p class="muted" id="review-hint">Up to 500 characters. Do not include secrets.</p>'+
+    '<p class="form-error" id="review-error" role="alert"></p></div><footer><button type="button" class="button" data-cancel>Cancel</button><button class="button primary">Mark as reviewed</button></footer></form>';
+  const form=dialog.querySelector('form'),submit=form.querySelector('.primary'),cancel=form.querySelector('[data-cancel]'),{confirmed,comment}=form.elements,say=text=>{(closed?$('notice'):$('review-error')).textContent=text;};
+  const opener=()=>[...document.querySelectorAll('.matter')].find(e=>e.dataset.run===run&&e.dataset.host===host);
+  const open=()=>data?.health.flatMap(r=>r.id===host?r.matters??[]:[]).some(x=>x.run===run);
+  const lock=on=>{busy=on;if(on&&!closed)$('review-title').focus();submit.disabled=cancel.disabled=confirmed.disabled=comment.disabled=on;submit.textContent=on?'Saving…':unsure?'Check again':'Mark as reviewed';};
+  const finish=text=>{busy=false;if(!closed)dialog.close();$('notice').textContent=text;$('notice').removeAttribute('data-run');};
+  const stop=text=>{lock(false);submit.hidden=true;cancel.textContent='Close';say(text);cancel.focus();};
+  cancel.onclick=()=>dialog.close();
+  // A browser can close a dialog although "cancel" was refused, so the key is stopped too, and what comes later is said on the page.
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};dialog.onkeydown=e=>{if(busy&&e.key==='Escape')e.preventDefault();};
+  dialog.onclose=()=>{if(closed)return;closed=true;if(!busy)dialog.replaceChildren();(opener()?.querySelector('.actions button')??opener()??$('count')).focus();};
+  // After an answer that did not come nobody knows whether the review was saved. The server is asked before anything is sent again.
+  async function look(reason){
+    try{await load();}catch{unsure=true;lock(false);say(reason+' It is not known whether the review was saved. Nothing is sent again before that is clear.');return;}
+    unsure=false;
+    if(open()){lock(false);say(reason+' The result is still open. You can try again.');return;}
+    finish('The result is not open any more. See Job history for who reviewed it.');
+  }
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(busy)return;
+    if(!unsure){
+      if(!confirmed.checked){say('Confirm that you have checked the deviation on the host.');confirmed.focus();return;}
+      if([...comment.value.replace(/\r\n?/g,'\n').trim()].length>500){say('The comment can have up to 500 characters.');comment.focus();return;}
+    }
+    say('');lock(true);
+    if(unsure)return look('');
+    let r,v;
+    try{
+      r=await fetch('/api/schedule/review-deviation',{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),
+        body:JSON.stringify({run,host,channel,code,finished,confirmed:true,...comment.value.trim()&&{comment:comment.value}})});
+      v=await r.json();
+    }catch{return look('The connection was interrupted.');}
+    if(r.status>=500)return look(v.message||'The server reported an error.');
+    if(r.status===400){lock(false);say(v.message);return;}
+    if(r.status===401)return stop('Your session has ended. Nothing was saved. Sign in again and reload the page.');
+    if(!r.ok){await load().catch(()=>unknownList());return stop(v.message||'Nothing was saved.');}
+    const done=v.status==='already_reviewed'?'This result was already reviewed by '+v.reviewedBy+', '+stamp(v.reviewedAt)+'. That review stands.':'Reviewed. The result stays in Job history as it was.';
+    seq++; // whatever was asked before this is out of date
+    try{await load();finish(done);}catch{unknownList();finish(done+' The list could not be loaded again. Refresh before you go on.');}
+  };
+  dialog.showModal();$('review-title').focus();
+}
+/** What was on the page is not known to be true any more, so none of it is left: no count and no healthy host. */
+function unknownList(){
+  data=undefined;$('cards').replaceChildren();$('count').textContent='';
+  $('rows').innerHTML='<p class="empty" role="alert">The state of the hosts could not be loaded. It is unknown until Refresh succeeds.</p>';
+}
 let jobSeq=0;
 async function jobHistory(hosts){
   const box=$('jobs');
@@ -256,8 +360,13 @@ async function jobHistory(hosts){
 function jobRow(job){
   const row=document.createElement('details'),[label,tone]=jobStatus(job.state,job);
   row.className='job-row';
-  row.innerHTML='<summary><span class="tag '+tone+'"><i></i>'+esc(label)+'</span> <b>'+esc(job.hostname)+'</b> · '+esc(jobChannels[job.channel]||job.channel)+' · '+esc(jobKind(job))+' · '+esc(job.name)+
-    '<small>'+esc([stamp(job.finished),job.action==='reboot'?'':job.packages.length?(job.packages.length>6?job.packages.slice(0,5).join(', ')+' and '+(job.packages.length-5)+' more':job.packages.join(', '))+(intentLabel(job.intent)?' ('+intentLabel(job.intent)+')':''):'All updates'].filter(Boolean).join(' · '))+'</small></summary><div>Loading…</div>';
+  row.innerHTML='<summary><span class="tag '+tone+'"><i></i>'+esc(label)+'</span> '+(job.review?'<span class="tag neutral"><i></i>'+(job.review.unreadable?'Review not readable':'Reviewed')+'</span> ':'')+'<b>'+esc(job.hostname)+'</b> · '+esc(jobChannels[job.channel]||job.channel)+' · '+esc(jobKind(job))+' · '+esc(job.name)+
+    '<small>'+esc([stamp(job.finished),job.action==='reboot'?'':job.packages.length?(job.packages.length>6?job.packages.slice(0,5).join(', ')+' and '+(job.packages.length-5)+' more':job.packages.join(', '))+(intentLabel(job.intent)?' ('+intentLabel(job.intent)+')':''):'All updates',reviewLine(job.review)].filter(Boolean).join(' · '))+'</small></summary><div>Loading…</div>';
+  return resultDetails(row,job);
+}
+const reviewLine=r=>!r?'':r.unreadable?'The saved review cannot be read, so the result is still open in To verify':'Reviewed by '+r.by+', '+stamp(r.at);
+/** Loads the result of one host when it is opened. Everything that came from a host or a person is shown as text. */
+function resultDetails(row,job){
   row.ontoggle=async()=>{
     if(!row.open||row.dataset.loaded)return;
     row.dataset.loaded='1';
@@ -266,7 +375,8 @@ function jobRow(job){
       if(!r.ok||!found)throw Error('The result could not be loaded.');
       const report=found.report??{},part=(title,text)=>text?'<b>'+esc(title)+'</b><pre>'+esc(text)+'</pre>':'';
       row.lastElementChild.innerHTML='<p>'+esc('Started '+stamp(found.started)+' · Ended '+stamp(found.finished))+'</p>'+part(report.code||'Result',report.message||'No details were recorded.')+
-        part('Released by an administrator',report.operatorNote&&(report.operatorNote+' '+(report.operatorAttestation?.note??'')))+part('Selected packages',packageLines(report).join('\n'))+part('Package changes',report.installed)+
+        part('Released by an administrator',report.operatorNote&&(report.operatorNote+' '+(report.operatorAttestation?.note??'')))+
+        part('Review by an administrator. It says nothing about the packages and changes nothing above',found.review&&[reviewLine(found.review),found.review.comment].filter(Boolean).join('\n'))+part('Selected packages',packageLines(report).join('\n'))+part('Package changes',report.installed)+
         (job.action==='reboot'||!job.started?'':report.packageOutput?part(outputTitle(report),report.packageOutput):'<p>'+esc(noOutput(report))+'</p>');
     }catch(e){row.lastElementChild.textContent=e.message;delete row.dataset.loaded;}
   };

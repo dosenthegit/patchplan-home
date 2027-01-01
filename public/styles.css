@@ -458,3 +458,10 @@ body[data-page="signing"] #signing[hidden] { display:none }
 .job-row summary small{display:block;color:var(--muted);padding-left:1.1rem}
 .job-row>div{padding:.3rem 0 .3rem 1.1rem}
 .job-row pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.2rem 0 .8rem}
+.matter{border-top:1px solid var(--line);padding:.8rem 0;scroll-margin-top:90px}
+.matter.wanted{outline:2px solid var(--accent,currentColor);outline-offset:6px;border-radius:6px}
+.matter h3{margin:0;font-size:1rem;line-height:1.7;overflow-wrap:anywhere}
+.matter dl{display:flex;flex-wrap:wrap;gap:.2rem 1.4rem;margin:.3rem 0}
+.matter dl div{display:flex;gap:.4rem;min-width:0}.matter dt{color:var(--muted)}.matter dd{margin:0;overflow-wrap:anywhere}
+.matter p{margin:.35rem 0;max-width:80ch}.matter pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#review-dialog p{overflow-wrap:anywhere;margin:.5rem 0}#review-dialog textarea{width:100%}

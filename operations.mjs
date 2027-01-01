@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import {timeZone} from './timezone.mjs';
 import {completeInventory,inventoryMaxAge,inventoryChangingStates,updateIdentity} from './inventory.mjs';
 import {applicationKey} from './windows-central.mjs';
-import {deviationCodes,jobKind,jobStatus,refusalCodes} from './public/model.js';
+import {deviationCodes,jobKind,jobStatus,refusalCodes,reviewableCodes} from './public/model.js';
 
 const day=86400000;
 const civil=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -461,20 +461,74 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   const deviates=q=>`${q}.state='action' AND ${codeOf(q)} IN (${inList(deviationCodes)})`;
   if(!q("SELECT 1 FROM sqlite_master WHERE type='index' AND name='schedule_verify'").get())
     db.exec(`CREATE INDEX schedule_verify ON schedule_result(host) WHERE ${deviates('schedule_result')}`.replaceAll('schedule_result.',''));
+  // --- Reviews: an administrator states that one deviation has been checked on the host ---
+  // A review is one row of ops_state for the one result with this run and host, and only for that as it was: with another
+  // channel, state, code or end it is about something else. It is written once and never replaced. The result itself, holds
+  // and jobs know nothing of it. What cannot be read counts for nothing: the deviation stays open and says so.
+  const reviewKey=q=>`'review:v1:'||json_array(${q}.run_id,${q}.host)`;
+  const isReview=q=>`json_type(s.value)='object' AND json_type(s.value,'$.version')='integer' AND s.value->>'$.version'=1
+    AND json_type(s.value,'$.run')='text' AND s.value->>'$.run'=${q}.run_id AND json_type(s.value,'$.host')='text' AND s.value->>'$.host'=${q}.host
+    AND s.value->>'$.channel' IS ${q}.channel AND s.value->>'$.code' IS ${codeOf(q)} AND ${q}.state='action'
+    AND json_type(s.value,'$.finished')='integer' AND s.value->>'$.finished'=${q}.finished AND json_type(s.value,'$.confirmed')='true'
+    AND json_type(s.value,'$.reviewedAt')='integer' AND s.value->>'$.reviewedAt'>0 AND json_type(s.value,'$.reviewedBy')='text' AND s.value->>'$.reviewedBy'<>''
+    AND coalesce(json_type(s.value,'$.comment'),'text')='text'`;
+  const reviewOf=(q,found,fault)=>`(SELECT CASE WHEN typeof(s.value)<>'text' OR NOT json_valid(s.value) THEN ${fault} WHEN ${isReview(q)} THEN ${found} ELSE ${fault} END FROM ops_state s WHERE s.key=${reviewKey(q)})`;
+  /** SQL for 1: reviewed, 2: a review that cannot be used, null: none. */
+  const reviewed=q=>reviewOf(q,1,2);
+  /** SQL for who reviewed the deviation and when, as JSON, or null. Only the details of a single result have the comment. */
+  const reviewText=(q,comment=false)=>`CASE WHEN ${deviates(q)} THEN ${reviewOf(q,`json_object('at',s.value->'$.reviewedAt','by',s.value->>'$.reviewedBy'${comment?",'comment',s.value->>'$.comment'":''})`,`'{"unreadable":true}'`)} END`;
+  const reviewFrom=text=>{if(text===null||text===undefined)return undefined;const {comment,...r}=JSON.parse(text);return comment?{...r,comment}:r;};
+  const id=(v,max=200)=>typeof v==='string'&&v.trim()!==''&&[...v].length<=max&&v.isWellFormed()&&!/\p{Cc}/u.test(v);
+  function reviewComment(raw){
+    if(raw===undefined)return undefined;
+    const v=typeof raw==='string'?raw.replace(/\r\n?/g,'\n').trim():null;
+    // No control characters but line breaks and tabs, and none that turn the direction of the text around it.
+    if(v===null||[...v].length>500||!v.isWellFormed()||/[\u202a-\u202e\u2066-\u2069]|(?![\n\t])\p{Cc}/u.test(v))throw new ErrorType('The comment can have up to 500 characters of plain text.');
+    return v||undefined;
+  }
+  /** Saves one review and its entry in the audit together. "transaction" makes both visible at once or neither. */
+  function review(body,principal,transaction,audit){
+    if(principal?.role!=='admin'||typeof principal.id!=='string'||!principal.id)throw new ErrorType('Administrator session required',403);
+    const fields=['run','host','channel','code','finished','confirmed','comment'];
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||![body.run,body.host,body.channel,body.code].every(v=>id(v))||
+      !Number.isSafeInteger(body.finished)||body.finished<=0||body.confirmed!==true)throw new ErrorType('Select one result and confirm that you have checked it on the host.');
+    const {run,host,channel,code,finished}=body,comment=reviewComment(body.comment);
+    try{return transaction(()=>{
+      if(!workspace().hosts.some(h=>h.id===host))throw new ErrorType('Host not found.',404);
+      const row=fixed(`SELECT q.channel,q.state,q.finished,${codeOf('q')} AS code,${reviewed('q')} AS reviewed,${reviewText('q')} AS review FROM schedule_result q WHERE q.run_id=? AND q.host=?`).get(run,host);
+      if(!row)throw new ErrorType('Job result not found.',404);
+      if(row.state!=='action'||row.channel!==channel||row.code!==code||row.finished!==finished)throw new ErrorType('This result has changed since the page was loaded. Nothing was saved. Reload the list.',409);
+      if(!reviewableCodes.includes(code))throw new ErrorType('A result like this one cannot be marked as reviewed.',409);
+      const done=(status,{at,by})=>({status,reviewedAt:at,reviewedBy:by});
+      if(row.reviewed===1)return done('already_reviewed',reviewFrom(row.review));
+      if(row.reviewed!==null)throw new ErrorType('The saved review of this result cannot be read. It is kept as it is, and the result stays open.',409);
+      const now=clock(),value=JSON.stringify({version:1,run,host,channel,code,finished,confirmed:true,reviewedAt:now,reviewedBy:principal.id,comment});
+      q(`INSERT INTO ops_state(key,value) SELECT ${reviewKey('q')},? FROM schedule_result q WHERE q.run_id=? AND q.host=?`).run(value,run,host);
+      if(q(`SELECT ${reviewed('q')} AS r FROM schedule_result q WHERE q.run_id=? AND q.host=?`).get(run,host).r!==1)throw Error('the review was not stored');
+      audit(principal,'REVIEW','/api/schedule/review-deviation',200,JSON.stringify({run,host,channel,code,finished}),now);
+      return done('reviewed',{at:now,by:principal.id});
+    });}catch(error){
+      if(error instanceof ErrorType)throw error;
+      console.error('PPH_REVIEW: a review could not be saved ('+(error.code||'error')+').');
+      throw new ErrorType('The review could not be saved. Reload the list before you try again.',503);
+    }
+  }
   /** Map of host to what somebody has to verify there, each with the job that it is about: an unknown outcome, which
-   *  stops the host until it is released, and a job that ended with a verification deviation. Nothing takes one away
-   *  here: neither a later job nor an inventory says anything about it. "host": only that one. */
+   *  stops the host until it is released, and a job that ended with a verification deviation, until an administrator has
+   *  reviewed that one. Nothing else takes one away: neither a later job nor an inventory says anything about it. "host": only that one. */
   function matters(host=null){
     const steps=host===null?hostSteps:'step(id) AS (VALUES (?1))', found=new Map();
     for(const row of fixed(`WITH RECURSIVE ${steps}, open(id) AS MATERIALIZED (
         SELECT q.rowid FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state='unknown' AND q.channel<>'trivy'
-        UNION ALL SELECT q.rowid FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'})
-      SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message
+        UNION ALL SELECT q.rowid FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'} AND ${reviewed('q')} IS NOT 1)
+      SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,
+        CASE WHEN q.state='action' THEN coalesce(${reviewed('q')},0) END AS review
       FROM open CROSS JOIN schedule_result q ON q.rowid=open.id CROSS JOIN schedule_run r ON r.id=q.run_id
       ORDER BY q.state='unknown' DESC,q.finished DESC,q.rowid DESC`).all(...host===null?[]:[host])){
-      const {host:id,message,...rest}=row;
+      const {host:id,message,review,...rest}=row, deviation=row.state!=='unknown';
       if(!found.has(id))found.set(id,[]);
-      found.get(id).push({...rest,kind:row.state==='unknown'?'unknown':'deviation',message:message??''});
+      found.get(id).push({...rest,kind:deviation?'deviation':'unknown',message:message??'',
+        ...deviation&&{reviewable:review===0&&reviewableCodes.includes(row.code)&&Number.isSafeInteger(row.finished)&&row.finished>0,...review>0&&{reviewFault:true}}});
     }
     return found;
   }
@@ -520,11 +574,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
             AND (?6='' OR instr(lower(q.hostname||' '||r.name||' '||r.packages||' '||coalesce(q.report,'')),lower(?6)))
           ORDER BY q.finished DESC,q.rowid DESC LIMIT ${jobPage+1}))) j)
       SELECT q.rowid AS position,q.run_id AS run,q.host,q.hostname,q.channel,q.state,q.started,q.finished,r.name,r.action,r.packages,r.intent,${codeOf('q')} AS code,
-        CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message
+        CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,${reviewText('q')} AS review
       FROM page JOIN schedule_result q ON q.rowid=page.id JOIN schedule_run r ON r.id=q.run_id ORDER BY q.finished DESC,q.rowid DESC LIMIT ${jobPage+1}`)
       .all(host,JSON.stringify(channel?[channel]:channels),from,at,row,search);
     const more=rows[jobPage];
-    return {rows:rows.slice(0,jobPage).map(({position,packages,...r})=>({...r,packages:JSON.parse(packages)})),next:more?more.finished+':'+more.position:null};
+    return {rows:rows.slice(0,jobPage).map(({position,packages,review,...r})=>({...r,packages:JSON.parse(packages),review:reviewFrom(review)})),next:more?more.finished+':'+more.position:null};
   }
   function health(now=clock()){
     const data=workspace(), config=settings(), byId=new Map(data.hosts.map(h=>[h.id,h]));
@@ -575,7 +629,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,matters,openIssues,jobs,events,latestInstallations,history,save(s){
+  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,matters,review,reviewText,reviewFrom,openIssues,jobs,events,latestInstallations,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();
