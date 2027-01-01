@@ -1,5 +1,10 @@
 # Source and release notes
 
+## Unreleased
+
+- The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
+- The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
+
 ## 3.4.3 — 2026-12-31
 
 <!-- auto-summary -->
