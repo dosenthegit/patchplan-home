@@ -448,11 +448,12 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
         WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished IS NOT NULL AND q.started IS NOT NULL
           AND r.action IN ('linux','winget','windows-update') ${newest} LIMIT 1)`).all(laneList(rows)).map(r=>[key(r),r]));
   }
-  /** When a job of each lane failed last, if that was in the last seven days, whatever came after it. */
+  /** When a job of each lane failed last, if that was in the last seven days, whatever came after it. The index of the
+   *  times is read from the newest one back to the first that failed, and never further than those seven days. */
   function lastFailures(rows,now){
     if(!rows.length)return new Map();
-    return new Map(fixed(`${lanes} SELECT lane.host,lane.channel,(SELECT q.finished FROM schedule_result q
-      WHERE q.host=lane.host AND q.state='failed' AND q.channel=lane.channel ORDER BY q.rowid DESC LIMIT 1) AS at FROM lane`).all(laneList(rows)).filter(r=>r.at>=now-7*day).map(r=>[key(r),r.at]));
+    return new Map(fixed(`${lanes} SELECT lane.host,lane.channel,(SELECT q.finished FROM schedule_result q INDEXED BY ops_jobs
+      WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished>=? AND q.state='failed' ORDER BY q.finished DESC,q.rowid DESC LIMIT 1) AS at FROM lane`).all(laneList(rows),now-7*day).filter(r=>r.at!==null).map(r=>[key(r),r.at]));
   }
   const inList=list=>list.map(s=>"'"+s+"'").join(',');
   // Deviations are few and stay for ever, among any number of other jobs. This index holds only them, so that no page

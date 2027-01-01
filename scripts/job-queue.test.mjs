@@ -1894,6 +1894,17 @@ test('H11 H19 hundreds of random histories: every filter gives what a plain read
   const found = f.schedule.ops.matters(); for (const host of 'abc') assert.deepEqual((found.get(host) ?? []).length, all.filter(r => r.host === host && (r.state === 'unknown' || plain.deviations(r))).length);
   f.db.close();
 });
+// What the last seven days say about a channel follows the time at which a job ended, not the order in which the rows were made.
+test('VD08 the last failure of a channel is the one that ended last, for seven days, and no review or later job changes it', t => {
+  const f = setup(t, { hosts: ['one', 'two'] }), day = 1440 * minute; for (const h of ['one', 'two']) f.agent(h).poll();
+  const copy = (run, host, state, finished) => f.past({ run, host, state, finished }), now = f.now, failed = host => f.schedule.ops.health().find(r => r.id === host).failedAt;
+  copy('made-first', 'one', 'failed', now - minute); copy('made-second', 'one', 'failed', now - 3 * day); copy('later', 'one', 'installed', now);
+  assert.equal(failed('one'), now - minute, 'the one that ended last');
+  assert.equal(failed('two'), undefined, 'each host by itself');
+  copy('old', 'two', 'failed', now - 8 * day); assert.equal(failed('two'), undefined, 'older than a week');
+  copy('edge', 'two', 'failed', now - 7 * day); assert.equal(failed('two'), now - 7 * day, 'exactly a week counts'); f.advance(1); assert.equal(failed('two'), undefined);
+});
+
 test('P01 P02 no page and no timer reads the whole history, and more hosts need no more statements', () => {
   const statements = hosts => {
     const f = setup(null, { hosts: Array.from({ length: hosts }, (_, i) => 'h' + i) }), prepare = f.db.prepare.bind(f.db), seen = [];
