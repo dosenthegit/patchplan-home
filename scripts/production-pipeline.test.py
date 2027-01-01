@@ -685,6 +685,10 @@ def static():
             assert forbidden not in text,forbidden
         # The scanner of a release comes from the approved revision, and no other scanner is used.
         assert text.count('--target scanner-export')==1 and '"${SCANNER_SOURCE:-.}"\n' in text.split('--target scanner-export',1)[1].split('\n',1)[0]+'\n' and text.count('"$work/scanner/trivy" "$@"')==1
+        # Its database is accepted before the first scan, and every scan reads that one (behaviour: integration-scan.test.py).
+        load='python3 -I scripts/vulnerability-database.py load "$work/scanner/trivy" "$work" "$started"\n'
+        assert text.count(load)==1 and '--db-repository' not in text and '--download-db-only' not in text and text.count(' --skip-db-update ')==text.count('trivy image ')==(4 if text is integration else 2)
+        assert text.count('python3 -I scripts/vulnerability-database.py unchanged "$work"\n')==(2 if text is integration else 1) and (text is integration or text.index(load)<text.index('trivy image '))
     # Everything is verified once, behind the approval and before the first write; no switch makes it weaker.
     assert wf.count('production-publish.sh verify')==1 and 'production-publish.sh' not in jobs['accept'] and 'REHEARSAL' not in wf+publish
     assert [jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation')]==sorted(jobs['publish'].index('production-publish.sh '+x) for x in ('verify','copy','release','documentation'))

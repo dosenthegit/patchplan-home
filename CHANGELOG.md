@@ -44,6 +44,7 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 
 - The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
 - The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
+- The image scans of CI and of a release accept their vulnerability database before they scan anything. When the mirror has an old copy, the source is asked once, alone. The limits are as before, and without a current database nothing is scanned. See [PRODUCTION-RELEASE.md](docs/PRODUCTION-RELEASE.md#the-vulnerability-database).
 
 ## 3.4.3 — 2026-12-31
 

@@ -4,7 +4,8 @@
 #   scan-image.sh local IMAGE OUTPUT                              an image that CI has built
 # CI, the candidate and the publication use this one script and one rule: no finding of any severity.
 # The scanner is built from the Dockerfile. In a release SCANNER_SOURCE is the checkout of the approved
-# policy revision, so that no commit judges itself with a scanner of its own. No program of the scanned image runs on this machine.
+# policy revision, so that no commit judges itself with a scanner of its own. vulnerability-database.py loads
+# the database before the first scan, or nothing is scanned. No program of the scanned image runs on this machine.
 set -euo pipefail
 umask 077
 mode=${1:?} image=${2:?} out=$(realpath -m "${3:?Output directory required}")
@@ -28,9 +29,11 @@ trivy() {
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 trivy --version > "$out/version.txt"
 printf 'Patchplan build: Trivy v0.77.0, Go 1.27.5, x/net v0.64.0, OpenTelemetry v1.48.0, SHA256 %s\n' "$(sha256sum "$work/scanner/trivy" | cut -d' ' -f1)" >> "$out/version.txt"
-trivy image --cache-dir "$work/cache" --platform linux/amd64 --scanners vuln --list-all-pkgs --ignorefile /dev/null \
+python3 -I scripts/vulnerability-database.py load "$work/scanner/trivy" "$work" "$started"
+trivy image --cache-dir "$work/cache" --skip-db-update --platform linux/amd64 --scanners vuln --list-all-pkgs --ignorefile /dev/null \
   --format json --exit-code 0 --output "$work/raw.json" "${source[@]}"
 # Software bill of materials of the same image, from the same scanner and database.
 trivy image --cache-dir "$work/cache" --platform linux/amd64 --skip-db-update --format cyclonedx --output "$out/server-image.cdx.json" "${source[@]}"
+python3 -I scripts/vulnerability-database.py unchanged "$work"
 python3 -I scripts/production-pipeline.py export-scan "$work/raw.json" "$out/server-image.trivy.json"
 python3 -I scripts/production-pipeline.py scan-check "$out" "$started" "$work/cache/db/metadata.json"

@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as work:
     ordinary = plan(lambda: (put('README.md', 'x'), put('guard/main.go', 'x'), put('release/published-packages.json', LEDGER(('3.3.0', base)))))[0]
     assert approve(base, ordinary) == digest
     for name in ('.github/workflows/production-release.yml', '.github/workflows/ci.yml', 'release/risk-policy.json', 'release/ci-contract.json', 'release/trust-roots.json', 'release/acceptance-requirements.json',
-                 'scripts/release-gate.py', 'scripts/production-pipeline.py', 'scripts/production-publish.sh', 'scripts/scan-image.sh', 'scripts/ci-evidence.py', 'scripts/risk-release.py', 'scripts/check-integration-scan.py',
+                 'scripts/release-gate.py', 'scripts/production-pipeline.py', 'scripts/production-publish.sh', 'scripts/scan-image.sh', 'scripts/vulnerability-database.py', 'scripts/ci-evidence.py', 'scripts/risk-release.py', 'scripts/check-integration-scan.py',
                  'scripts/agent-container.test.py', 'scripts/browser-check.mjs', 'lab/common.py', 'packaging/release_verify.py'):
         weaker, p = plan(lambda: put(name, 'weaker'))
         assert name in p['protectedChanges'], name

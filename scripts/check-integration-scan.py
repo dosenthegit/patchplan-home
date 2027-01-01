@@ -108,6 +108,10 @@ class Refused(Exception):
     pass
 
 
+class Outdated(Refused):
+    """Everything about the vulnerability database is in order but its age."""
+
+
 ERRORS = (Refused, KeyError, IndexError, TypeError, AttributeError, ValueError, OSError, EOFError, tarfile.TarError)
 
 
@@ -371,7 +375,9 @@ def current_database(database, started, now):
     need(updated <= downloaded, 'vulnerability database was loaded before it was built')
     need(updated < following <= updated + datetime.timedelta(days=7), 'vulnerability database has an inconsistent next update')
     need(downloaded >= started, 'vulnerability database is not from this run')
-    need(now - updated <= DATABASE_AGE and now <= following, 'vulnerability database is not current')
+    late = [*(['older than 48 hours'] if now - updated > DATABASE_AGE else []), *(['past its next update'] if now > following else [])]
+    if late:
+        raise Outdated('vulnerability database is not current: ' + ' and '.join(late))
     return downloaded
 
 

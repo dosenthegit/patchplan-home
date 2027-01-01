@@ -144,9 +144,25 @@ What remains: the entry point is the workflow file of the release commit, becaus
 | run all jobs again, not only the failed ones | In that CI run: *Re-run all jobs*. |
 | main has a newer commit | Start the release again. |
 | CVE rule refused the scan | Take the corrected version (base image, package, module) in a commit. There is no exception. |
+| vulnerability database is not current | Neither source has a current copy. Nothing was scanned. Wait until Trivy has published one, then *Re-run all jobs* of that CI run, or start the release or the security scan again. See [The vulnerability database](#the-vulnerability-database). |
 | older than seven days; artifact integration-image … is expired | Run `ci` again on `main`, then start the release again. |
 | The release chain differs from the approved policy revision; this environment has no variable PATCHPLAN_POLICY_REVISION | Review the listed files, set the variable in both environments, *Re-run failed jobs*. The same in *registry access check*. |
 | signed under another release policy | Both environments must name the same revision. Correct them and start a new release. |
+
+### The vulnerability database
+
+`ci`, `security scan` and both stages of a release scan images with the Trivy of this source. `scripts/vulnerability-database.py` loads its database once for each group of scans, before the first one: for the server image, for both integration images together, and for the kept integration image. All reports and bills of materials of a group come from that copy.
+
+A copy is accepted if it was built at most 48 hours ago, its own next update is not past, all its times fit together and it was loaded by this very attempt. The first download names two sources, `mirror.gcr.io/aquasec/trivy-db:2` and `ghcr.io/aquasecurity/trivy-db:2`. Trivy goes on to the second one by itself when the first answers with 429 or 5xx. If the copy is in order but too old, `ghcr.io` is asked once more, alone, because a mirror can lag behind. There is no third download and no waiting. Every other fault ends the step at once. Each download may take 120 seconds.
+
+The log has a line for each attempt, with the times of the copy and the reason:
+
+| Reason | Means |
+|---|---|
+| not current: older than 48 hours, past its next update | The copy is genuine and too old. After the second attempt: both sources are behind. Only a new run later helps. |
+| the download failed, did not end within 120 seconds | No copy. Look at the state of the registries and run again. |
+| incomplete, no readable times or format, inconsistent next update, not from this run | The copy cannot be trusted. Do not run again before you know why. |
+| has changed during the scans | Something wrote to the copy while it was in use. Nothing of this group counts. |
 
 **During `publish`:** before the first public byte the job writes the ledger entry of this release (version, package version, hash of the release index, commit) to the branch `ledger/vX.Y.Z`. That is the reservation; its pull request later puts the same entry on `main`. The job may stop after that, after the image was copied or while files are uploaded. Nothing is overwritten or removed. Correct the cause and use ***Re-run failed jobs*** in the same run. It finds out what is there, compares every byte with the approved ones and completes it: reservation only, image tag only, draft without or with some files, or everything published but no receipt. A new commit on `main` does not matter now. Do not start a new run: it would build another image, and it is refused.
 
