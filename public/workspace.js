@@ -7,7 +7,7 @@ const fmt=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:
 const get=async url=>{const r=await fetch(url);if(!r.ok)throw Error('Unavailable');return r.json();};
 const hostUrl=id=>'/?host='+encodeURIComponent(id)+'#hosts';
 export function operationsTabs(active){
-  return '<div class="actions subnav">'+[['health','Health'],['guide','Rollout status'],['attention','Needs attention'],['restart','Pending restarts'],['overdue','Patch compliance']].map(([key,label])=>
+  return '<div class="actions subnav">'+[['health','Health'],['guide','Rollout status'],['attention','Needs attention'],['restart','Pending restarts'],['overdue','Patch compliance'],['jobs','Job history']].map(([key,label])=>
     '<a class="button '+(key===active?'primary':'')+'" href="'+(key==='guide'?'/#guide':'/operations?tab='+key)+'">'+label+'</a>').join('')+'</div>';
 }
 async function search(initial='',critical=false){

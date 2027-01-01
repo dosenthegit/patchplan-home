@@ -108,7 +108,7 @@ async function alerting(t,to){
   const mail=await mailServer(t),db=database(t),hosts=new Set(['one']);
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-01T10:00:00Z')});
   const reporting=fixture(t,{PATCHPLAN_SMTP_PORT:mail.port,PATCHPLAN_SMTP_MODE:'plain'},false,db);
-  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>({...defaults,backupHours:0,alerts:a.to}),
+  const schedule={rebootRequiredHosts:()=>[],ops:{events:{since:()=>[],of:()=>[],unknown:()=>[],now:()=>Date.now()},settings:()=>({...defaults,backupHours:0,alerts:a.to}),
     health:()=>[...hosts].map(id=>({id,name:id,channel:'linux',contact:'Offline'}))}};
   const a={...mail,db,hosts,to,reporting,mono:0,restart(){a.service=service(db,'/nonexistent',schedule,a.reporting,{monotonic:()=>a.mono});},
     state:()=>JSON.parse(db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value),

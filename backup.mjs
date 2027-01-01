@@ -142,11 +142,6 @@ if(import.meta.main){
   }
   else console.warn('All agent tokens were revoked. Enroll each host again with a fresh code.');
 }
-/** What an alert says about a job: what happened, and what is known now, at the attempt to send it. An unknown
- *  outcome is never called resolved. Nothing here says that a failed job has succeeded. */
-export const jobAlert=(what,state,resolved)=>what+' '+({action:'needs action'}[state]??state)+(state==='unknown'?' · Verify the host before it is released.':
-  !resolved?'':what==='Restart'?' · Resolved: the host reported a later boot.':' · Resolved: a later complete inventory offered no updates.');
-
 export function service(db,root,schedule,reporting,{monotonic=()=>performance.now()}={}){
   const read=k=>JSON.parse(db.prepare('SELECT value FROM ops_state WHERE key=?').get(k)?.value||'null');
   const save=(k,v)=>db.prepare('INSERT OR REPLACE INTO ops_state VALUES(?,?)').run(k,JSON.stringify(v));
@@ -218,7 +213,9 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
         if(ids.length)missing[r]=ids;
       }
       const lacking=Object.keys(missing).length>0;
-      const joined={to:own.to,keys,at:own.at??earlier?.at,...lacking&&{missing},...(lacking||keys.length>0&&invalid.length>0)&&{error:true}};
+      // While the earlier record could not be read, no job was read either: its position in them is still true.
+      const jobs=earlier?.jobs??own.jobs;
+      const joined={to:own.to,keys,at:own.at??earlier?.at,...lacking&&{missing},...(lacking||keys.length>0&&invalid.length>0)&&{error:true},...jobs&&{jobs}};
       last.set('alerts',joined);unsaved.set('alerts',joined);
     }
     blind.clear();succeeded=false;
@@ -252,31 +249,57 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
       }).finally(()=>{copying=null;earliest=monotonic()+300000;});
     return copying;
   }
+  // --- Jobs that ended badly (3.5.0) ---
+  // Each one is an event with a name of its own, read in the order in which the jobs ended. "jobs" in the record of
+  // the alerts says how far that has come ("from"), which events near that time are known ("seen"), and what has to
+  // be said about those that somebody still lacks ("open"). It is saved together with the receipts, so what was read
+  // is either delivered or kept, whatever else the host does later.
+  const overlap=5*60000,most=200; // events that are open at once; the others stay in the history until there is room
+  const jobEnd=key=>{const [host,channel,code,run]=JSON.parse(key),m=/^(failed|action|unknown)-(\d+)$/.exec(code);
+    return m&&!isBackup(key)?{host,channel,state:m[1],finished:Number(m[2]),run}:null;};
+  /** The record of 3.4.3 in the names of 3.5.0. It knew only the newest job of a channel, by host and time. */
+  function adopt(record){
+    const open={},names=new Map(),{events}=schedule.ops;
+    for(const key of record?.keys??[]){
+      const end=jobEnd(key);
+      if(!end||end.run!==undefined)continue;
+      const found=events.of(end.host,end.channel,end.state,end.finished),lacking=Object.values(record.missing??{}).some(ids=>ids.includes(key));
+      names.set(key,found.length||!lacking?found.map(e=>e.id):[key]);
+      if(lacking)for(const e of found.length?found:[{id:key,line:[end.host,end.channel,'A job ended as '+end.state+' before the upgrade. Its result has changed since.'].join(' · ')}])open[e.id]=e.line;
+    }
+    const now=keys=>keys.flatMap(k=>names.get(k)??[k]),keys=now(record?.keys??[]);
+    return {...record??{to:'',keys:[]},keys,...record?.missing&&{missing:Object.fromEntries(Object.entries(record.missing).map(([r,ids])=>[r,now(ids)]))},
+      // Its last look may have been before the upgrade began, so the last hour is read again.
+      jobs:{from:record?events.now()-3600000:null,seen:keys.filter(jobEnd),open}};
+  }
+  /** Reads on. What ended earlier than five minutes before the alerts were switched on becomes no message. */
+  function readJobs({from,seen,open}){
+    const now=schedule.ops.events.now(),start=from===null?now:Math.min(from,now); // the clock may have been set back
+    const room=most-Object.keys(open).length,found=room>0?schedule.ops.events.since(start-overlap,seen,room):[];
+    open={...open};for(const e of found)open[e.id]=e.line;
+    // The position moves with the events, and otherwise once an hour: no write a minute for nothing.
+    const to=room<=0?start:found.length===room?Math.max(start,found.at(-1).finished):found.length||from===null||now-start>=3600000?now:start;
+    return {from:to,seen:[...new Set([...seen,...found.map(e=>e.id)])].filter(id=>jobEnd(id).finished>=to-overlap),open};
+  }
   async function alert(to){
     const {valid,invalid}=alertRecipients(to),active=new Map(),failure=failureState();
     // A failed backup is known here and goes out whatever else cannot be read. Alerts about hosts need their state
-    // and the earlier alerts; without one of them nothing about hosts is sent, resolved or forgotten.
+    // and the earlier alerts; without one of them nothing about hosts is sent or forgotten.
     let previous=null,fault;
     try{previous=get('alerts');}catch(e){fault=e;}
     if(blind.has('alerts'))fault=Object.assign(Error('The earlier alerts are not known'),{code:'PPH_EARLIER_ALERTS'});
     const unknown=Boolean(fault);
+    let saved=previous,jobs=previous?.jobs;
     if(!fault)try{
-      const hosts=new Map(),restart=new Set(schedule.rebootRequiredHosts());
+      const known=previous?.jobs?previous:adopt(previous),read=readJobs(known.jobs),hosts=new Map(),restart=new Set(schedule.rebootRequiredHosts());
       for(const h of schedule.ops.health()){
-        // The key is the event: host, channel, state and time. It never holds what became known later, so nobody
-        // gets a second message because a problem was solved. Two jobs that ended alike at the same time share one.
-        function add(kind,code){
-          const id=JSON.stringify([h.id,h.channel,code]),line=[h.name,h.channel,kind].join(' · ');
-          hosts.set(id,hosts.has(id)?hosts.get(id)+'\n'+line:line);
-        }
+        const add=(kind,code)=>hosts.set(JSON.stringify([h.id,h.channel,code]),[h.name,h.channel,kind].join(' · '));
         if(h.contact==='Offline')add('Offline','offline');
-        if(['unknown','failed','action'].includes(h.installation))
-          add(jobAlert('Installation',h.installation,h.installationResolved),h.installation+'-'+h.installedAt);
-        if(['unknown','failed','action'].includes(h.job)&&!(h.jobIsInstallation??h.jobTime===h.installedAt))
-          add(jobAlert(h.jobAction==='reboot'?'Restart':h.jobAction?'Installation':'Job',h.job,h.jobResolved),h.job+'-'+h.jobTime);
         if(restart.delete(h.id))add('Restart required','restart');
       }
-      for(const [k,v] of hosts)active.set(k,v);
+      for(const e of schedule.ops.events.unknown())hosts.set(e.id,e.line);
+      for(const [k,v] of [...Object.entries(read.open),...hosts])active.set(k,v);
+      previous=known;jobs=read;
     }catch(e){fault=e;}
     // One alert for each unbroken series of failures: the key stays the same until a backup has succeeded.
     const {failed}=failure;
@@ -285,18 +308,22 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
     // Keys that cannot be judged now stay as they are, with who has got them. "missing" is what a recipient lacks.
     // Who is new on the list has got nothing yet.
     const held=(previous?.keys??[]).filter(k=>!active.has(k)&&(isBackup(k)?!failure.known:fault));
-    const keys=[...active.keys(),...held],missing=new Map(),groups=new Map();
+    const all=[...active.keys(),...held],missing=new Map(),groups=new Map();
     for(const r of valid.keys()){
-      const got=new Set(receipts(previous,r)),ids=keys.filter(id=>!got.has(id)),send=JSON.stringify(ids.filter(id=>active.has(id)));
+      const got=new Set(receipts(previous,r)),ids=all.filter(id=>!got.has(id)),send=JSON.stringify(ids.filter(id=>active.has(id)));
       if(ids.length)missing.set(r,ids);
       if(send!=='[]')groups.set(send,[...groups.get(send)??[],r]);
     }
     let at=previous?.at;
     function store(delivered){
+      // An event is over when everybody has got it. What is still so (offline, restart, unknown, backup) stays a key.
+      const lacking=id=>!valid.size||[...missing.values()].some(ids=>ids.includes(id));
+      const open=jobs&&Object.fromEntries(Object.entries(jobs.open).filter(([id])=>fault||lacking(id)));
+      const keys=all.filter(id=>!jobs||fault||!Object.hasOwn(jobs.open,id)||Object.hasOwn(open,id)||jobEnd(id).state==='unknown');
       const failed=missing.size>0||keys.length>0&&invalid.length>0;
       if(delivered&&!failed)at=Date.now();
-      const next={to,keys,at,...missing.size&&{missing:Object.fromEntries(missing)},...failed&&{error:true}};
-      if(unknown&&!previous&&!keys.length||JSON.stringify(next)===JSON.stringify(previous))return;
+      const next={to,keys,at,...missing.size&&{missing:Object.fromEntries(missing)},...failed&&{error:true},...jobs&&{jobs:{...jobs,open}}};
+      if(unknown&&!saved&&!keys.length||JSON.stringify(next)===JSON.stringify(saved))return;
       if(unknown)blind.add('alerts');
       put('alerts',next);
     }
@@ -312,6 +339,10 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
     if(!groups.size)store(false);
     if(fault)throw fault; // what is known has been sent; the rest is reported as incomplete
   }
+  // Without recipients no job is read. The position goes, so that switching the alerts on again mails no history.
+  function pauseJobs(){
+    try{const a=get('alerts');if(a?.jobs&&a.jobs.from!==null&&!blind.has('alerts'))put('alerts',{...a,jobs:{...a.jobs,from:null,seen:[]}});}catch{} // the next tick tries again
+  }
   return {run,status(){
     let a,unreadable=false;
     try{a=get('alerts');}catch{unreadable=true;}
@@ -326,6 +357,7 @@ export function service(db,root,schedule,reporting,{monotonic=()=>performance.no
     if(due!==null&&due<=now&&!copying)
       run().catch(e=>console.error('PPH_BACKUP: the database backup failed ('+(e.code||'error')+'). Earlier backups are kept. Next attempt in five minutes.'));
     // This path ends here: nothing in it may fail again, and the next tick starts anew.
+    if(!sending&&!s.alerts)pauseJobs();
     if(!sending&&s.alerts)sending=alert(s.alerts).then(()=>{alertFault=false;},e=>{
       if(!alertFault)console.error('PPH_ALERTS: the alerts could not be processed completely ('+(e.code||'error')+'). A known failed backup is reported all the same. The rest is tried again every minute.');
       alertFault=true;

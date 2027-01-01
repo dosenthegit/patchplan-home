@@ -1,5 +1,5 @@
 import {refreshed} from './workspace.js?v=3.4.3';
-import {isDemoMode,jobStatus,healthRows,hostCount,inventoryLabel,issueEnds,issueLabel,limitedInventory} from './model.js?v=3.4.3';
+import {isDemoMode,jobKind,jobStatus,healthRows,hostCount,intentLabel,inventoryLabel,limitedInventory,matterLabel,matterNote,noOutput,outputTitle,packageLines} from './model.js?v=3.4.3';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 import {timeZone} from '/workspace-timezone.js';
@@ -11,11 +11,9 @@ const dt=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'
 const stamp=v=>v?dt.format(v):'—';
 const ratio=(a,b)=>a==null?'—':a+' / '+(b??'?');
 function statusCell(state){
-  if(state?.issues)return state.issues.map(issue=>'<div><span class="tag '+jobStatus(issue.state)[1]+'" title="'+esc(issueEnds(issue))+'"><i></i>'+esc(issueLabel(issue))+'</span><small>'+esc(stamp(issue.finished))+'</small></div>').join('')||'—';
-  if(state?.resolved)return '<span class="tag neutral" title="A later complete inventory offers no updates, or the host has restarted since. The result stays in the history."><i></i>Resolved</span><small>was '+esc(jobStatus(state.resolved)[0])+'</small>';
-  if(!state||state==='None')return esc(jobStatus(state)[0]);
-  const [label,tone]=jobStatus(state);
-  return '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
+  if(state?.matters)return state.matters.map(m=>'<div><span class="tag amber" title="'+esc(matterNote(m))+'"><i></i>'+esc(matterLabel(m))+'</span><small>'+esc(m.name+' · '+stamp(m.finished))+'</small></div>').join('')||'—';
+  const [label,tone]=jobStatus(state?.state||'None',state);
+  return !state?.state||state.state==='None'?esc(label):'<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 }
 const table=(cols,rows,statusColumns=[])=>'<div class="table-wrap"><table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+
   '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>'<td>'+(statusColumns.includes(i)?statusCell(v):esc(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+
@@ -54,9 +52,9 @@ function draw(){
     });
     return;
   }
-  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','Open problems','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
+  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','To verify','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
     rows.map(r=>[r.name,r.channel,r.contact,stamp(r.seen),inventoryLabel(r),stamp(r.received),ratio(r.packages,r.total)+' · '+(r.coverage||'unknown'),
-    ratio(r.offers,r.reported),{issues:[...r.job==='unknown'?[{state:r.job,action:r.jobAction,finished:r.jobTime}]:[],...r.openIssues]},r.jobResolved?{resolved:r.job}:r.job,stamp(r.jobTime),r.installationResolved?{resolved:r.installation}:r.installation,stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
+    ratio(r.offers,r.reported),{matters:r.matters??[]},{state:r.job,code:r.jobCode,started:r.jobStarted},stamp(r.jobTime),{state:r.installation,code:r.installationCode},stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
   $('rows').querySelectorAll('tbody tr').forEach((tr,i)=>{
     const a=document.createElement('a');a.textContent=rows[i].name;a.href='/?host='+encodeURIComponent(rows[i].id)+'#hosts';
     if(limitedInventory(rows[i])){
@@ -177,6 +175,7 @@ async function load(body){
   $('subtitle').textContent='Overdue from first offer · Security '+data.policy.securityDays+' days · Other '+data.policy.days+' days. Check inventory freshness before acting.';
   if(settings){dirty=false;setupSettings();return;}
   $('tabs').innerHTML=operationsTabs(tab);
+  if(tab==='jobs'){await jobHistory([...new Map(data.health.map(h=>[h.id,h.name]))]);return;}
   $('scope').value=params.get('scope')||({attention:'Needs attention',restart:'Restart required',overdue:'Overdue'})[tab]||$('scope').value;
   for(const k of ['team','system']){
     const select=$(k),previous=select.value;
@@ -204,12 +203,74 @@ async function load(body){
   if(history.state?.op)document.querySelectorAll('#health input,#health select').forEach((el,i)=>el.value=history.state.op[i]||'');
   if(tab==='overdue')data.due=(await api(null,'?overdue=1')).rows;
   $('cards').replaceChildren();
-  for(const name of ['Healthy','Needs attention','Failed','Restart required','Overdue','Not reporting']){
+  for(const name of ['Healthy','Needs attention','To verify','Failed','Restart required','Overdue','Not reporting']){
     const button=document.createElement('button');button.className='button';
     button.dataset.scope=name;button.onclick=()=>{$('scope').value=name;draw();};
     $('cards').append(button);
   }
   draw();
+}
+// --- Every job that ended, the newest first. A later job or inventory changes none of these rows. ---
+const jobFilters=[['','All results'],['completed','Completed'],['blocked','Blocked before the start'],['failed','Failed'],['review','Action required or to review'],['unknown','Unknown'],['deviations','Verification deviations'],['cancelled','Cancelled']];
+const jobChannels={linux:'Linux','windows-update':'Windows Update',winget:'WinGet'};
+const midnight=(day,after)=>{ // the start of a day in the time zone of the server
+  let at=Date.parse(day+'T00:00Z')+after*86400000;
+  for(let i=0;i<2;i++){
+    const p=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'medium'}).formatToParts(at).map(x=>[x.type,x.value]));
+    at-=Date.parse(p.year+'-'+p.month+'-'+p.day+'T'+p.hour+':'+p.minute+':'+p.second+'Z')-Date.parse(day+'T00:00Z')-after*86400000;
+  }
+  return at;
+};
+let jobSeq=0;
+async function jobHistory(hosts){
+  const box=$('jobs');
+  $('health').hidden=true;$('cards').hidden=true;box.hidden=false;
+  $('subtitle').textContent='What became of every job. Which updates a host offers now is on Health and in Patches.';
+  const choice=(name,label,list,value)=>'<select name="'+name+'" aria-label="'+label+'">'+list.map(([v,t])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select>';
+  const query=new URLSearchParams(location.search);
+  if(!box.querySelector('form')){
+    const wanted=k=>query.get(k)||'';
+    box.innerHTML='<form class="filter-bar"><input type="search" name="q" maxlength="200" placeholder="Job, package, host or message" aria-label="Search jobs" value="'+esc(wanted('q'))+'">'+
+      choice('host','Host',[['','All hosts'],...hosts],wanted('host'))+choice('channel','Channel',[['','All channels'],...Object.entries(jobChannels)],wanted('channel'))+
+      choice('state','Result',jobFilters,wanted('state'))+'<label class="field">From<input type="date" name="from" value="'+esc(wanted('from'))+'"></label><label class="field">Until<input type="date" name="to" value="'+esc(wanted('to'))+'"></label>'+
+      '<button class="button primary">Apply filters</button></form><p id="job-note" role="status"></p><div id="job-rows"></div><div class="actions"><button type="button" class="button" id="job-more" hidden>Show older jobs</button></div>';
+    box.querySelector('form').onsubmit=e=>{e.preventDefault();page('').catch(error);};
+  }
+  const form=box.querySelector('form'),list=$('job-rows'),more=$('job-more');
+  async function page(before){
+    const mine=++jobSeq,values=Object.fromEntries([...new FormData(form)].filter(([,v])=>v)),ask=new URLSearchParams(values);
+    history.replaceState(history.state,'','?'+new URLSearchParams({tab:'jobs',...values}));
+    if(values.from)ask.set('from',midnight(values.from,0));
+    if(values.to)ask.set('to',midnight(values.to,1)-1);
+    if(before)ask.set('before',before);
+    const r=await fetch('/api/schedule/jobs?'+ask),v=await r.json();
+    if(mine!==jobSeq)return;
+    if(!r.ok)throw Error(v.message||'Could not load the job history');
+    if(!before)list.replaceChildren();
+    for(const job of v.rows)list.append(jobRow(job));
+    $('job-note').textContent=list.children.length?list.children.length+' jobs'+(v.next?' · older ones follow':''):'No jobs match.';
+    more.hidden=!v.next;more.onclick=()=>page(v.next).catch(error);
+  }
+  await page('');
+}
+function jobRow(job){
+  const row=document.createElement('details'),[label,tone]=jobStatus(job.state,job);
+  row.className='job-row';
+  row.innerHTML='<summary><span class="tag '+tone+'"><i></i>'+esc(label)+'</span> <b>'+esc(job.hostname)+'</b> · '+esc(jobChannels[job.channel]||job.channel)+' · '+esc(jobKind(job))+' · '+esc(job.name)+
+    '<small>'+esc([stamp(job.finished),job.action==='reboot'?'':job.packages.length?job.packages.join(', ')+(intentLabel(job.intent)?' ('+intentLabel(job.intent)+')':''):'All updates'].filter(Boolean).join(' · '))+'</small></summary><div>Loading…</div>';
+  row.ontoggle=async()=>{
+    if(!row.open||row.dataset.loaded)return;
+    row.dataset.loaded='1';
+    try{
+      const r=await fetch('/api/schedule/result?'+new URLSearchParams({id:job.run,host:job.host})),v=await r.json(),found=v.rows?.[0];
+      if(!r.ok||!found)throw Error('The result could not be loaded.');
+      const report=found.report??{},part=(title,text)=>text?'<b>'+esc(title)+'</b><pre>'+esc(text)+'</pre>':'';
+      row.lastElementChild.innerHTML='<p>'+esc('Started '+stamp(found.started)+' · Ended '+stamp(found.finished))+'</p>'+part(report.code||'Result',report.message||'No details were recorded.')+
+        part('Released by an administrator',report.operatorNote&&(report.operatorNote+' '+(report.operatorAttestation?.note??'')))+part('Selected packages',packageLines(report).join('\n'))+part('Package changes',report.installed)+
+        (job.action==='reboot'||!job.started?'':report.packageOutput?part(outputTitle(report),report.packageOutput):'<p>'+esc(noOutput(report))+'</p>');
+    }catch(e){row.lastElementChild.textContent=e.message;delete row.dataset.loaded;}
+  };
+  return row;
 }
 async function exceptions(){
   const url='/api/schedule/exceptions';

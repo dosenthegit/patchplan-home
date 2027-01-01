@@ -183,31 +183,53 @@ export function runStatus(r) {
   return 'finished';
 }
 
+// --- What a result of a job means -----------------------------------------------------------------------
+//
+// One table for every page, report and mail (3.5.0). The states that the agents and the database use stay as they are.
+/** With these codes the agent or the server refused before the package manager changed anything. */
+export const refusalCodes = Object.freeze(['LOCAL_POLICY_DENIED','PATCH_NOT_ALLOWED','BULK_PATCH_NOT_ALLOWED','REBOOT_NOT_ALLOWED','GUARD_NOT_INSTALLED','GUARD_POLICY_INVALID',
+  'GUARD_PROFILE_MISMATCH','INTEGRITY_CHECK_FAILED','OUTSIDE_MAINTENANCE_WINDOW','START_WINDOW_EXPIRED','APPROVAL_REQUIRED','GUARD_REPLAY_OR_RATE_LIMIT','GUARD_JSON_INVALID',
+  'GUARD_JOB_INVALID','GUARD_PACKAGE_INVALID','GUARD_TRANSPORT_FAILED','GUARD_DENIED','GUARD_VERSION_UNKNOWN','CLAIM_ABANDONED','INTERRUPTED_BEFORE_MUTATION','EXECUTOR_START_FAILED',
+  'PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','PACKAGE_STATE_UNREADABLE','RESTART_PENDING','HOST_HELD','QUEUE_LIMIT','INTENT_UNSUPPORTED',
+  'CANDIDATE_UNCLEAR','CANDIDATE_CHANGED','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','PLAN_NOT_ALLOWED']);
+/** The packages were changed, and something that should have stayed as it was has to be checked on the host. */
+export const deviationCodes = Object.freeze(['LOCAL_POLICY_CHANGED','SOURCE_NOT_CONFIRMED']);
+const reviewCodes = ['PARTIAL_RESULT','VERSION_NOT_CONFIRMED',...deviationCodes];
 export const jobStates = {
-  scanned:['Scan completed','green'], waiting:['Waiting','neutral'], running:['Running','blue'], installed:['Installed','green'], verified:['Verified','green'],
-  failed:['Failed','red'], action:['Action required','amber'], unknown:['Verification required','amber'],
-  missed:['Start window missed','amber'], cancelled:['Cancelled','neutral'], noop:['No changes needed','neutral']
+  scanned:['Scan completed','green'], waiting:['Queued','neutral'], running:['Running','blue'], installed:['Completed','green'], verified:['Completed · restart verified','green'],
+  noop:['Completed · no changes needed','neutral'], failed:['Failed','red'], action:['Action required','amber'], unknown:['Unknown · verification required','amber'],
+  missed:['Blocked · start window missed','amber'], cancelled:['Cancelled','neutral']
 };
-export function jobStatus(state) {
+export const refused = job => job?.state==='missed' || job?.state==='action' && (job.started===null || refusalCodes.includes(job.code ?? job.report?.code));
+/** The words and the colour for a state. With the job itself ("started", "code" or "report"), "action" says whether the
+ *  job was refused before it changed anything or its result has to be reviewed. Without proof of either it stays neutral. */
+export function jobStatus(state, job) {
+  if (state==='action' && job) {
+    if (refused({...job,state})) return ['Blocked','amber'];
+    if (reviewCodes.includes(job.code ?? job.report?.code)) return ['Result requires review','amber'];
+  }
   return Object.hasOwn(jobStates,state) ? jobStates[state] : [state==='None'?'No job':state||'—','neutral'];
 }
+export const jobKind = job => job.action==='reboot'?'Restart':'Installation';
 // --- Health of hosts, for the Dashboard and Operations -------------------------------------------------
 //
-// The server decides what is an open problem ("openIssues"). These functions only count and select. A row is one
-// channel of a host. Whether a host is healthy depends on all its channels, so that is decided before any filter.
-/** One open problem in words, for example "Restart · Failed". */
-export const issueLabel = issue => (issue.action==='reboot'?'Restart':'Installation')+' · '+jobStatus(issue.state)[0];
-/** What ends it. The server has no other rule. */
-export const issueEnds = issue => issue.state==='unknown' ? 'Open until the host has been verified. See View host results in Schedules.' : issue.action==='reboot' ? 'Open until the host reports a later boot or a new restart is verified.' :
-  'Open until a later complete inventory offers no updates or a new installation succeeds.';
+// A host is judged by what it reports now and by what somebody has to verify there ("matters"). What became of a job is
+// history: the last failure of a week is named ("failedAt") and all of it is listed, and it neither makes a host healthy nor keeps it from being so.
+// A row is one channel of a host. Whether a host is healthy depends on all its channels, so that is decided before any filter.
+/** One matter to verify in words, and what it takes. The server takes none of them away by itself. */
+export const matterLabel = m => jobKind(m)+' · '+(m.kind==='unknown'?'outcome unknown':'verification deviation');
+export const matterNote = m => m.kind==='unknown' ? 'The host takes no new job until it has been checked and released. See View host results in Schedules.' :
+  'The result of this job has to be checked on the host. Patchplan has no proof that it has been. Later jobs and inventories do not change that.';
 export const limitedInventory = r => r.channel==='winget' && r.scan==='Limited' && r.truncated===false &&
   r.coverage==='partial' && r.packages>0 && r.packages===r.total &&
   Number.isInteger(r.offers) && r.offers===r.reported;
 export const inventoryLabel = r => limitedInventory(r)?'Limited inventory':r.scan;
 export const scanFailed = r => ['Failed','failed'].includes(r.scan);
-export const channelFailed = r => (r.openIssues ?? []).some(issue=>issue.state==='failed') || scanFailed(r);
-const needsAttention = r => (r.openIssues ?? []).length>0 || channelFailed(r) || r.contact!=='Reporting' ||
-  !limitedInventory(r) && (r.scan!=='Current' || r.coverage!=='ok') || r.job==='unknown';
+/** A job that failed in the last seven days, whatever came after it, or the latest inventory scan. */
+export const channelFailed = r => r.failedAt>0 || scanFailed(r);
+// Without "matters" the answer comes from another version of the server: unknown, so not healthy.
+const needsAttention = r => r.matters?.length!==0 || scanFailed(r) || r.contact!=='Reporting' ||
+  !limitedInventory(r) && (r.scan!=='Current' || r.coverage!=='ok');
 /** The IDs of the hosts of which no channel has anything against it. "restart" holds the IDs that need a restart. */
 export function healthyHosts(health, restart) {
   const healthy = new Set(health.map(r=>r.id));
@@ -215,7 +237,7 @@ export function healthyHosts(health, restart) {
   return healthy;
 }
 const healthScopes = {
-  'Needs attention':needsAttention, Failed:channelFailed, 'Not reporting':r=>r.contact!=='Reporting', Overdue:r=>r.overdue,
+  'Needs attention':needsAttention, 'To verify':r=>r.matters?.length!==0, Failed:channelFailed, 'Not reporting':r=>r.contact!=='Reporting', Overdue:r=>r.overdue,
   Offline:r=>r.contact==='Offline', 'Limited inventory':limitedInventory, Incomplete:r=>r.scan!=='Current'||r.coverage!=='ok'
 };
 /** The rows to show. A search narrows what is shown and never changes what a host is. */
@@ -224,15 +246,10 @@ export function healthRows({health, restart}, {scope='', term='', host='', team=
   const matches = !scope ? ()=>true : healthy ? r=>healthy.has(r.id) : scope==='Restart required' ? r=>boot.has(r.id) : healthScopes[scope] ?? (()=>false);
   return health.filter(r=>(!host || r.id===host) && (!team || r.team===team) && (!system || r.system===system) && matches(r) &&
     (!words || [r.name,r.team,r.system,r.group,r.channel,channelNames[r.channel],inventoryLabel(r),r.contact,r.job,r.installation,jobStatus(r.job)[0],jobStatus(r.installation)[0],
-      ...(r.openIssues ?? []).map(issueLabel),r.jobResolved||r.installationResolved?'Resolved':''].join(' ').toLowerCase().includes(words)));
+      ...(r.matters ?? []).map(matterLabel)].join(' ').toLowerCase().includes(words)));
 }
 export const hostCount = rows => new Set(rows.map(r=>r.id)).size;
 const channelNames = {linux:'Linux','windows-update':'Windows Update',winget:'WinGet'};
-/** What failed most recently and is still open, over all channels. One entry for each problem. */
-export function recentFailures(health, limit = 5) {
-  return health.flatMap(r=>[...(r.openIssues ?? []).filter(issue=>issue.state==='failed').map(issue=>({row:r,label:issueLabel(issue),at:issue.finished})),
-    ...(scanFailed(r) ? [{row:r,label:'Inventory scan · Failed',at:r.scanFailedAt ?? 0}] : [])]).sort((a,b)=>b.at-a.at).slice(0,limit);
-}
 // Why a job waits, in the words of the server's own dispatch rules. A reason that this page does not know is
 // shown as such, never as an installation that runs.
 const waitTexts = {
@@ -277,10 +294,12 @@ export const intentTexts = {
   all:['All available updates','Installs whatever the host offers when it starts, within its local rights and exceptions.']
 };
 export const intentLabel = intent => Object.hasOwn(intentTexts,intent) ? intentTexts[intent][0] : '';
+/** What the output of a result is: that of a real run, or only of the plan that a refused job was judged by. */
+export const outputTitle = report => refusalCodes.includes(report?.code) ? 'Plan of the package manager (a simulation, nothing was changed)' : 'Package manager output';
 /** Why a result shows no output of the package manager. */
 export function noOutput(report) {
   return report.outputWithheld ? 'The agent sent output that is not shown here. Read the protected agent log on the host.' :
-    ['PACKAGE_MANAGER_BUSY','PACKAGE_MANAGER_BUSY_TIMEOUT','RETRY_NOT_POSSIBLE','CANDIDATE_CHANGED','CANDIDATE_UNCLEAR','QUEUE_LIMIT','SOURCE_CHANGED','PACKAGE_NOT_INSTALLED','PACKAGE_HELD','PACKAGE_STATUS_UNKNOWN','INTENT_UNSUPPORTED','HOST_HELD','PACKAGE_STATE_UNREADABLE','START_WINDOW_EXPIRED'].includes(report.code) ?
+    refusalCodes.includes(report.code) ?
       'The package manager was not started for this job, so there is no output.' : 'No package manager output was reported for this run.';
 }
 const attemptOutcomes = {busy:'Package manager busy · nothing was started', cancelled:'Cancelled', missed:'Start window missed'};
