@@ -12,7 +12,7 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 
 - **A job keeps its result.** Earlier releases called a failed or refused job *Resolved* when a later inventory offered no updates, or dropped it when a later job succeeded, also one for another package. Nothing does that any more. Whether a host is patched is said only by its latest complete inventory.
 - **Job history**, a new tab in *Operations*: every job that ended, page by page, by host, channel, result, date and text. The failures on the Dashboard come from there.
-- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. These stay until the host has been checked, and no inventory and no later job removes them. They do not stop other jobs. Such a host is not *Healthy*.
+- **To verify**, a new filter and column: outcomes that are unknown, which stop the host as before, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED`. An unknown outcome ends when an administrator has checked the host and released the job. The other ones stay for good: the server cannot see that somebody has checked them, so no inventory, no later job and no button takes them away. They do not stop other jobs. A host with any of them is not *Healthy*.
 - One vocabulary everywhere: *Queued*, *Running*, *Completed*, *Blocked* (refused before anything changed), *Failed*, *Result requires review*, *Unknown* and *Cancelled*. *Action required* stays only for reports that do not say whether the package manager had run. The plan of a refused job is called a simulation.
 - The report lists what has to be verified, apart from the history of jobs.
 
