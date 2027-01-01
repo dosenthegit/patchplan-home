@@ -1966,10 +1966,11 @@ test('P01 P02 no page and no timer reads the whole history, and more hosts need 
     f.restart();
     const parts = {};
     for (const [name, fn] of Object.entries({ health: () => f.schedule.ops.health(), rollout: () => f.get('/rollout'), restarts: () => f.schedule.rebootRequiredHosts(), timer: () => f.schedule.tick(),
-      jobs: () => f.get('/jobs'), 'one host': () => f.get('/jobs', { host: 'h1', state: 'blocked' }), events: () => { f.schedule.ops.events.since(f.now - minute, [], 200); f.schedule.ops.events.unknown(); } })) {
+      jobs: () => f.get('/jobs'), 'one host': () => f.get('/jobs', { host: 'h1', state: 'blocked' }), filters: () => { for (const state of ['completed', 'failed', 'unknown', 'cancelled', 'blocked', 'review', 'deviations']) f.get('/jobs', { state, q: 'x' }); f.schedule.ops.matters('h1'); f.schedule.ops.events.of('h1', 'linux', 'failed', 1); }, events: () => { f.schedule.ops.events.since(f.now - minute, [], 200); f.schedule.ops.events.unknown(); } })) {
       seen.length = 0; fn(); parts[name] = seen.length;
       for (const sql of new Set(seen)) for (const { detail } of prepare('EXPLAIN QUERY PLAN ' + sql).all()) {
-        assert.doesNotMatch(detail, /^SCAN (q|schedule_result)$/, name + ': ' + sql);
+        // An index that is read from end to end is the whole history too. Only the one of the deviations is small.
+        if (/^SCAN (q|schedule_result)\b/.test(detail)) assert.match(detail, /USING (COVERING )?INDEX schedule_verify$/, name + ': ' + sql);
         // An update that starts from the runs would read every result of every run that has ended.
         if (/^\s*UPDATE schedule_result/.test(sql)) assert.doesNotMatch(detail, /^SEARCH schedule_result .*\(run_id=/, name + ': ' + sql);
       }

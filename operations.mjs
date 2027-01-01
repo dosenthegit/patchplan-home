@@ -469,7 +469,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
         SELECT q.rowid FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state='unknown' AND q.channel<>'trivy'
         UNION ALL SELECT q.rowid FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'})
       SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message
-      FROM open JOIN schedule_result q ON q.rowid=open.id JOIN schedule_run r ON r.id=q.run_id
+      FROM open CROSS JOIN schedule_result q ON q.rowid=open.id CROSS JOIN schedule_run r ON r.id=q.run_id
       ORDER BY q.state='unknown' DESC,q.finished DESC,q.rowid DESC`).all(...host===null?[]:[host])){
       const {host:id,message,...rest}=row;
       if(!found.has(id))found.set(id,[]);
