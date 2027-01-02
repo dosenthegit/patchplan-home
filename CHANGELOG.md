@@ -1,9 +1,11 @@
 # Changelog
 
-## 3.5.0 — not published yet
+## 3.5.0 — 2027-01-02
 
 <!-- auto-summary -->
 Server 3.5.0, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
+
+Changed source components since the previous publication: agent-linux, agent-windows, interface, release-identity, server-boundary, server-deployment, server-process, verification.
 <!-- /auto-summary -->
 
 Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchanged. Agent protocol 1; database schema 3. Patchplan orders the patching; the package manager of the host decides about its packages. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-343-to-350).

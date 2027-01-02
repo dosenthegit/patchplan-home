@@ -2,7 +2,7 @@
 
 Home is a standalone, self-hosted project for Linux and Windows patch management. The approved Docker image contains the server and its signed agent packages. Never install Home in an Enterprise stack or use the Enterprise database or agent files.
 
-**The latest official production release is 3.4.3, published on 2026-12-31.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md) · [Source versions and changes](docs/RELEASE-NOTES.md). From 3.4.0 or earlier, read the [database migration instructions](docs/MAINTENANCE.md#from-340-to-341) before upgrading. Source on main can be ahead of production. Use GitHub Container Registry (GHCR).
+**The latest official production release is 3.5.0, published on 2027-01-02.** [GitHub release and assets](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.5.0) · [Changelog](CHANGELOG.md) · [Upgrade](docs/MAINTENANCE.md) · [Source versions and changes](docs/RELEASE-NOTES.md). From 3.4.0 or earlier, read the [database migration instructions](docs/MAINTENANCE.md#from-340-to-341) before upgrading. Source on main can be ahead of production. Use GitHub Container Registry (GHCR).
 
 3.3.0 started a new generation ([versions and compatibility](docs/COMPATIBILITY.md)). Earlier installations and databases are refused unchanged, never migrated or deleted (see *Older installations*).
 
@@ -21,11 +21,11 @@ Home is a standalone, self-hosted project for Linux and Windows patch management
 
 The published server image is Linux AMD64 (x86-64). The Linux agents support AMD64 and ARM64, and the Windows agents support x64. No local build, compiler, signing key or Docker socket is required for the server.
 
-1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
-2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image of the latest published release, 3.4.3, is:
+1. Obtain the source archive or check out the matching release tag from the [official release](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.5.0). Copy the Compose files and `.env.example` to a private deployment directory. For example, on a Linux host use `/opt/patchplan-home`; on a Synology NAS use a dedicated project directory under a Docker shared folder. Do not copy old databases into a new installation.
+2. Obtain `APPROVED-IMAGE.txt` from that release and verify the release identity against a trusted publication record. Use its **Approved image** (manifest digest), not the candidate registry, the mutable tag alone or a locally built image. The approved image of the latest published release, 3.5.0, is:
 
    ```text
-   ghcr.io/dosenthegit/patchplan-home@sha256:6c28970ce74a58491abc13cc8a3abacf3b6c5ed56433ce9ea75f503d2e40a9ed
+   ghcr.io/dosenthegit/patchplan-home@sha256:feeeb04997312df39a0aa1145b6c558f7ffaa08a9f5e24273b598479e4fb1a8b
    ```
 
 3. In your deployment copy of [compose.yaml](compose.yaml), remove `build: .` and replace the `image:` value of `workspace` with that exact reference. Keep all other service settings, including UID 1000, read-only root filesystem, dropped capabilities, resource limits and the persistent `home-data` volume. Do not modify the repository copy. Keep the same project name and volume for subsequent upgrades.
