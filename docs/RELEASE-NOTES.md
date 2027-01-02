@@ -1,9 +1,11 @@
 # Source and release notes
 
-## 3.5.1 — not published yet
+## 3.5.1 — 2027-01-02
 
 <!-- auto-summary -->
 Server 3.5.1, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
+
+Changed source components since the previous publication: integration, interface, release-identity, server-boundary, server-deployment, verification.
 <!-- /auto-summary -->
 
 Server 3.5.1 only. The agents, their packages and Guard are those published with 3.5.0. Agent protocol 1; database schema 3. The pages now say the same about the same host, and say when they do not know. Upgrade and return: [MAINTENANCE.md](MAINTENANCE.md#from-350-to-351).
@@ -34,10 +36,10 @@ Server 3.5.1 only. The agents, their packages and Guard are those published with
 - A link to one result opens exactly that run and host in *Scheduling*, however old it is and whatever the filters are. The latest job of a host is the one that ended last, also when it was refused before it started.
 - Without the right to order, *Patches* shows the reasons and no order form.
 
-Latest publication [3.5.0](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.5.0) on 2027-01-02. Packages 3.5.0.
+Latest publication [3.5.1](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.5.1) on 2027-01-02. Packages 3.5.0.
 
-Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:feeeb04997312df39a0aa1145b6c558f7ffaa08a9f5e24273b598479e4fb1a8b`
+Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:45f59f5d8714b16f1c1affda813d83ca74e0d25b481e14021cc72b893b35bfce`
 
-Source `3b34b047d4a2c0a1212ddd5fe6028266c76a68b1` · Release index SHA-256 `bdbfba59d46e46b445409c1489239cbbd291111693a44a5bf509d1b71824da90`
+Source `41600d6b764dce93dd93e96b17eb70125a988727` · Release index SHA-256 `bdbfba59d46e46b445409c1489239cbbd291111693a44a5bf509d1b71824da90`
 
 [Upgrade and migration](MAINTENANCE.md) · [Compatibility](COMPATIBILITY.md) · [Protocol](AGENT-PROTOCOL.md) · [Security](../SECURITY.md) · [Release evidence and scans](PRODUCTION-RELEASE.md)

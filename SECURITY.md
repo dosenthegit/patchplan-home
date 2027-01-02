@@ -1,6 +1,6 @@
 # Security policy
 
-Patchplan Home 3.5.0 is the latest published release (2027-01-02). [Release history](CHANGELOG.md). The supported generation starts with 3.3.0; use the latest published release. Earlier generations and release candidates receive no fixes. See the [official releases](https://github.com/dosenthegit/patchplan-home/releases) and [version compatibility](docs/COMPATIBILITY.md).
+Patchplan Home 3.5.1 is the latest published release (2027-01-02). [Release history](CHANGELOG.md). The supported generation starts with 3.3.0; use the latest published release. Earlier generations and release candidates receive no fixes. See the [official releases](https://github.com/dosenthegit/patchplan-home/releases) and [version compatibility](docs/COMPATIBILITY.md).
 
 ## Report a vulnerability
 
