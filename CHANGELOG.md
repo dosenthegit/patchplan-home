@@ -1,9 +1,11 @@
 # Changelog
 
-## 3.5.1 — not published yet
+## 3.5.1 — 2027-01-02
 
 <!-- auto-summary -->
 Server 3.5.1, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
+
+Changed source components since the previous publication: integration, interface, release-identity, server-boundary, server-deployment, verification.
 <!-- /auto-summary -->
 
 Server 3.5.1 only. The agents, their packages and Guard are those published with 3.5.0. Agent protocol 1; database schema 3. The pages now say the same about the same host, and say when they do not know. Upgrade and return: [MAINTENANCE.md](docs/MAINTENANCE.md#from-350-to-351).
