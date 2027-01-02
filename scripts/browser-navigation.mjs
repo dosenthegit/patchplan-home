@@ -193,6 +193,15 @@ export async function navigation({b, until, origin, file, agent, login}) {
     await b.open('/patches?host=' + id.echo); await view(DETAIL, `${title} === 'nav-echo'`); await set('#inventory-channel', 'winget'); await b.run('document.activeElement.blur()'); b.requests.length = 0; await until('a refresh', () => b.requests.some(u => u.startsWith('/api/schedule/inventory')), 25); await sleep(300); assert.ok(await see(`document.querySelector('#inventory-channel').value === 'winget' && text('#installed-rows').includes('Nav App')`));
   });
 
+  await check('scan', 'Queue inventory scan says that it is queued, that it was asked for again, and why it failed', async () => {
+    await b.open('/patches?host=' + id.echo); await view(DETAIL, `${title} === 'nav-echo'`); await set('#inventory-channel', 'winget');
+    await point(['#inventory-content button', 'Queue inventory scan']); await when('it is queued', `text('#inventory-alert') === 'Inventory scan queued for WinGet. The agent will run it on its next contact.' && document.querySelector('#inventory-channel').value === 'winget'`);
+    await point(['#inventory-content button', 'Queue inventory scan again']); await when('it is asked for again', `text('#inventory-alert') === 'Inventory scan request refreshed for WinGet. The agent will run it on its next contact.'`);
+    assert.deepEqual(b.changes, Array(2).fill('POST /api/schedule/inventory/rescan')); assert.deepEqual(db.prepare('SELECT channel FROM runner_inventory WHERE host=? AND scan_requested IS NOT NULL').all(id.echo).map(r => r.channel), ['winget']);
+    await catching('*/api/schedule/inventory/rescan*'); await point(['#inventory-content button', 'Queue inventory scan again']); await refuse(await take('the request', '/rescan'), 409, 'Not now.'); await when('the reason, and another try', `text('#inventory-alert') === 'Not now.' && all('#inventory-content [data-action=request-scan]').every(x => !x.disabled)`);
+    b.problems.length = b.changes.length = 0;
+  });
+
   // --- Operations and Settings ---
   const current = `all('.subnav a').filter(a => a.getAttribute('aria-current') === 'page' && a.classList.contains('primary')).map(a => a.textContent).join()`, active = `all('#sidebar nav [aria-current=page]').map(a => a.textContent).join()`;
   await check('N24 N25', 'every tab of Operations and Settings says which one it is; an unknown one is the first', async () => {

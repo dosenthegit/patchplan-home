@@ -47,6 +47,7 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 - The link of an installed package leads to the list that has it, also when only its source has another version. A package on a later page of a long search is no longer called unavailable.
 - A link to a deleted host or an unknown channel no longer shows all hosts or channels. It says *Unavailable host*, and *Job history* shows what that host did.
 - *Agent management* and the other entries of the menu lead to the whole page, also from the same page for one host. A closed host card does not open again after a reload, and Back closes it.
+- *Queue inventory scan* on the page of a host says again that the scan is queued, and for which channel. The request was always saved; only the message was missing.
 - The chosen tab in *Operations*, *Patches* and *Settings* is marked for screen readers too. An unknown tab of *Operations* shows *Health*.
 
 ### Other

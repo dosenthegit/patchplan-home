@@ -348,17 +348,15 @@ document.addEventListener('click',event=>{
     modal.showModal();
   }
   if (control.dataset.action==='request-scan') {
-    const host=activeHost, selectedChannel=control.value;
+    const requested=control.value, again=info.snapshots.find(snap=>snap.channel===requested)?.scanRequested;
     control.disabled=true;
     fetch('/api/schedule/inventory/rescan',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({host,channel:selectedChannel})}).then(async response=>{
+      body:JSON.stringify({host:activeHost,channel:requested})}).then(async response=>{
       if (!response.ok) throw new Error((await response.json()).message || 'Could not queue an inventory scan.');
-      if (host===activeHost && selectedChannel===channel) {
-        await load();
-        $('#inventory-alert').textContent=(shown.scanRequested?'Inventory scan request refreshed.':'Inventory scan queued.')+
-          ' The agent will run it on its next contact.';
-      }
-    }).catch(error=>{ if (control.isConnected) { control.disabled=false; $('#inventory-alert').textContent=error.message; } });
+      await load();
+      // What load() says stands behind it: the request is saved, also when the page could not be read again.
+      $('#inventory-alert').prepend((again?'Inventory scan request refreshed for ':'Inventory scan queued for ')+channelName[requested]+'. The agent will run it on its next contact. ');
+    }).catch(error=>{ control.disabled=false; $('#inventory-alert').textContent=error.message; });
   }
   if (control.id==='refresh-inventory') load();
   if (control.id==='open-live-inventory') {
