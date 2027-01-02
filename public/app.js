@@ -1,8 +1,8 @@
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, issueLabel, issueEnds, channelFailed, recentFailures, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.4.3';
+import { jobStatus, jobKind, matterLabel, matterLink, matterNote, channelFailed, scanFailed, outputTitle, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.5.0';
 
-import {icon,renderNavigation,views} from './navigation.js?v=3.4.3';
+import {icon,renderNavigation,views} from './navigation.js?v=3.5.0';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const $ = selector => document.querySelector(selector);
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle:'short', timeStyle:'short', timeZone });
@@ -21,7 +21,7 @@ const tones = {
 };
 const tag = (label, tone = tones[label] ?? 'neutral') => '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 const btn = (label, action, glyph, kind = '') => '<button type="button" class="button '+kind+'" data-action="'+action+'">'+(glyph ? icon(glyph,17) : '')+esc(label)+'</button>';
-import {operationsTabs,refreshed} from './workspace.js?v=3.4.3';
+import {operationsTabs,refreshed} from './workspace.js?v=3.5.0';
 const currentRoute = () => {
   const route = location.hash.slice(1);
   return route === 'issues' ? 'agents' : views.has(route) ? route : 'overview';
@@ -175,7 +175,9 @@ const values = (items, key) => [...new Set(items.map(item => item[key]).filter(B
 const emptyState = (glyph, title, note, action = '') => '<div class="empty">'+icon(glyph,26)+'<strong>'+esc(title)+'</strong><p>'+esc(note)+'</p>'+action+'</div>';
 const panelTitle = (title, text = '', action = '') => '<div class="panel-head"><div><h2>'+esc(title)+'</h2>'+(text?'<p>'+esc(text)+'</p>':'')+'</div>'+action+'</div>';
 function go(route, preset = {}) {
-  if(route!==view)history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},'');
+  // An address with more than the page, such as one host, is another one than the plain page of the menu.
+  const moves=location.hash !== '#'+route || location.search!=='';
+  if(moves||route!==view)history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},'');
   view = route;
   filters = preset;
   hostPage = 1;
@@ -183,7 +185,7 @@ function go(route, preset = {}) {
   groupBy = '';
   historyPage = 1;
   document.body.classList.remove('menu-open');
-  if (location.hash !== '#'+route) history.pushState(null,'','/#'+route);
+  if (moves) history.pushState(null,'','/#'+route);
   render();
   window.scrollTo(0,0);
   if ((demo || liveReady) && route === 'agents') updateContacts();
@@ -226,10 +228,10 @@ function refreshDashboard(background = false) {
       if (!response.ok) throw new Error();
       const nextData = await response.json();
       if(!demo){
-        const paths=['operations','findings?severity=CRITICAL','patches?state=offered&security=1',''];
-        const [ops,critical,patch,jobs]=await Promise.all(paths.map(p=>fetch('/api/schedule'+(p?'/'+p:'')).then(r=>r.ok?r.json():null).catch(()=>null)));
-        if(background&&[ops,critical,patch,jobs].some(v=>v===null))throw Error('Incomplete overview refresh.');
-        nextData.detail={ops,critical,patch,jobs};
+        const paths=['operations','findings?severity=CRITICAL','patches?state=offered&security=1','','jobs?state=failed'];
+        const [ops,critical,patch,jobs,failures]=await Promise.all(paths.map(p=>fetch('/api/schedule'+(p?'/'+p:'')).then(r=>r.ok?r.json():null).catch(()=>null)));
+        if(background&&[ops,critical,patch,jobs,failures].some(v=>v===null))throw Error('Incomplete overview refresh.');
+        nextData.detail={ops,critical,patch,jobs,failures};
       }
       state.data=nextData;
       state.error = '';
@@ -258,7 +260,7 @@ function overview() {
   const portion = count => stats.total ? count/stats.total : 0;
   const patchLevels = [
     ['Updates available',stats.pending,'amber'],
-    ['Fully updated',stats.clear,'green'],
+    ['No updates reported',stats.clear,'green'],
     ['Inventory incomplete',stats.incomplete,'amber']
   ];
   const distribution = systems.map(system=>'<tr class="os-family"><th scope="row">'+esc(system.os)+'</th><td>'+number.format(system.total)+'</td><td>'+
@@ -551,7 +553,7 @@ function guideView() {
     '<td>'+tag(report.state)+'</td><td>'+esc(contactEvidence)+'</td><td>'+esc([...issues,...(report.inventoryEvidence ?? []).filter(item=>item.received).map(item=>
       (channelName[item.channel] ?? item.channel)+' · '+(item.current?'Current inventory':'Previous inventory')+' · '+fmt(item.received))].join(' / ') || '—')+'</td>'+
     '<td>'+esc(report.error || report.reason || host.evidence || '—')+
-    (report.openIssues ?? []).map(issue=>'<small>'+esc((channelName[issue.channel] ?? issue.channel)+' · '+issueLabel(issue))+' · '+fmt(issue.finished)+'</small>').join('')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
+    (report.matters ?? []).map(m=>'<small><a href="'+esc(matterLink(host.id,m))+'">'+esc((channelName[m.channel] ?? m.channel)+' · '+matterLabel(m))+'</a> · '+fmt(m.finished)+'</small>').join('')+(report.nextAction?'<small>'+esc(report.nextAction)+'</small>':'')+'</td><td>'+fmt(report.verified)+'</td></tr>').join('');
   return title+operationsTabs('guide')+'<p class="scheduler-message" role="status">'+esc([notice, !demo && contactError].filter(Boolean).join(' '))+'</p>'+
     metrics([['Verified',verified,'Current agent and patch evidence','shield','green'],
       ['Needs attention',attention,'Failed, action or restart required','alert','amber'],
@@ -714,12 +716,12 @@ async function agentLogs(host){
     const job=data[key];
     if (!job) return '<p>No '+(key==='reboot'?'restart':'installation')+' result has been reported for this host.</p>';
     const report=job.report;
-    const [label,tone]=jobStatus(job.state);
+    const [label,tone]=jobStatus(job.state,job);
     return '<h3>'+esc(job.name)+'</h3><p>'+esc(channelName[job.channel] || job.channel)+' · '+tag(label,tone)+
       '</p><p class="muted">'+esc('Started '+fmt(job.started)+' · Result recorded '+fmt(job.finished))+
       '</p><pre class="host-activity-output">'+esc((report.code?report.code+'\n':'')+(report.message || 'No result details reported.'))+'</pre>'+
       (report.installed ? '<h4>Reported package changes</h4><pre class="host-activity-output">'+esc(report.installed)+'</pre>' : '')+
-      (key==='installation' ? '<h4>Package manager output</h4>'+
+      (key==='installation' ? '<h4>'+esc(outputTitle(report))+'</h4>'+
         (report.packageOutput ? '<pre class="host-activity-output" tabindex="0">'+esc(report.packageOutput)+'</pre>' :
           '<p class="muted">'+esc(noOutput(report))+'</p>') : '')+
       (report.reboot ? '<p>Agent reported that a restart is required.</p>' : '');
@@ -783,7 +785,8 @@ function mountHostActivityTabs(form, host) {
   const links=(!demo||sampleHostIds.has(host.id))?[
     link('/patches?target='+id,'View patches'),
     link('/package-inventory?host='+id,'Installed packages'),
-    link('/schedules?host='+id,'Schedules &amp; history'),
+    link('/schedules?host='+id,'Schedules'),
+    demo?'':link('/operations?tab=jobs&host='+id,'Job history'),
     link('/?host='+id+'#agents','Agent details &amp; logs'),
     demo?'':link('/operations?host='+id,'Operations'),
     host.os==='Linux'?link('/vulnerabilities?host='+id,'Vulnerabilities'):'',
@@ -797,7 +800,7 @@ function mountHostActivityTabs(form, host) {
       ['Host group',host.group],['Team',host.team],['System',host.system],
       ['Last boot',system.boot?fmt(system.boot):''],
       ['Uptime at report',system.boot&&v.received>=system.boot?Math.floor((v.received-system.boot)/3600000)+' h '+Math.floor((v.received-system.boot)/60000)%60+' min':''],
-      ['Last installation',job?jobStatus(job.state)[0]+' · '+fmt(job.finished)+(job.resolved?' · resolved, a later complete inventory offers no updates':''):'']];
+      ['Last installation',job?jobStatus(job.state,{code:job.code})[0]+' · '+fmt(job.finished):'']];
     const notice=report.state==='Verified'?'':[report.error||report.reason,report.nextAction].filter(Boolean).join(' · ');
     const rows=(v.channels||[]).map(c=>{
       const status=c.uninstalledAt?'Uninstalled':c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
@@ -806,8 +809,8 @@ function mountHostActivityTabs(form, host) {
     return '<div class="actions">'+(demo&&!v.report?tag('Sample host'):tag(report.state))+(v.rebootRequired&&report.state!=='Restart required'?tag('Restart required','amber'):'')+'</div>'+
       (notice?'<p class="card-notice">'+esc(notice)+'</p>':'')+
       '<dl class="card-facts">'+details.filter(([,v])=>v).map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+
-      (v.openIssues?.length?'<h3>Open problems</h3><ul class="open-problems">'+v.openIssues.map(issue=>'<li><b>'+esc((channelName[issue.channel]||issue.channel)+' · '+issueLabel(issue))+'</b> · '+fmt(issue.finished)+
-        '<small>'+esc([issue.message,issueEnds(issue)].filter(Boolean).join(' '))+'</small></li>').join('')+'</ul>':'')+
+      (v.matters?.length?'<h3>To verify on the host</h3><ul class="open-problems">'+v.matters.map(m=>'<li><a href="'+esc(matterLink(host.id,m))+'"><b>'+esc((channelName[m.channel]||m.channel)+' · '+matterLabel(m))+'</b></a> · '+esc(m.name)+' · '+fmt(m.finished)+
+        '<small>'+esc([m.message,matterNote(m)].filter(Boolean).join(' '))+'</small></li>').join('')+'</ul>':'')+
       (rows?'<h3>Agent &amp; patch status</h3><div class="table-wrap"><table><thead><tr><th>Channel</th><th>Contact</th><th>Inventory</th><th>Updates</th></tr></thead><tbody>'+rows+'</tbody></table></div>':v.loading?'<p>Loading agent status…</p>':'<p>Agent details unavailable.</p>')+
       '<h3>Quick actions</h3><div class="card-links">'+links+
       (canAct&&v.channels?.some(c=>c.registered)?btn('Queue inventory scan','inventory-scan:'+host.id,'history'):'')+
@@ -1011,6 +1014,7 @@ document.addEventListener('click', event => {
     'clear-hosts':()=>location.assign('/patches?view=hosts&status=clear'),
     'security-patches':()=>location.assign('/patches?security=1'),
     'failed-hosts':()=>location.assign('/operations?scope=Failed'),
+    'to-verify':()=>location.assign('/operations?scope='+encodeURIComponent('To verify')),
     'restarts':()=>location.assign('/operations?tab=restart'),
     'offline':()=>location.assign('/operations?scope=Offline'),
     'overdue':()=>location.assign('/operations?tab=overdue'),
@@ -1225,16 +1229,31 @@ dialog.addEventListener('submit',async event=>{
   } finally { submit.disabled=false; }
 });
 dialog.addEventListener('cancel',event=>{if(busy) event.preventDefault();});
-dialog.addEventListener('close',()=>{if(!dialog.open){dialog.replaceChildren();onSubmit=null;} if(history.state?.card)history.replaceState({...history.state,card:null},'');if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});});
+let leaving=false;
+dialog.addEventListener('close',()=>{
+  if(!dialog.open){dialog.replaceChildren();onSubmit=null;}
+  if(leaving){leaving=false;return;} // closed by Back or Forward: the address is already that of another page
+  if(history.state?.card)history.replaceState({...history.state,card:null},'');
+  // The address may name what has just been closed. Then a reload would open it again.
+  const p=new URLSearchParams(location.search);
+  if(view==='hosts'&&p.has('host')||p.has('threshold'))history.replaceState(history.state,'','/#'+view);
+  if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});
+});
 function restoreView(){
   view=currentRoute();
   ({filters,hostPage,groupBy,searchQuery,historyPage}=history.state?.selection||{filters:{},hostPage:1,groupBy:'',searchQuery:'',historyPage:1});
   render();
 }
-window.addEventListener('popstate',()=>{restoreView();load();});
+window.addEventListener('popstate',()=>{
+  if(dialog.open&&!busy){leaving=true;dialog.close();} // it belongs to the page that was left
+  restoreView();
+  load().then(openFromAddress);
+});
 window.addEventListener('pagehide',()=>history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},''));
 restoreView();
-load().then(()=>{
+load().then(openFromAddress);
+function openFromAddress(){
+  if(dialog.open)return;
   const p=new URLSearchParams(location.search),h=data().hosts.find(h=>h.id===p.get('host'));
   if(view==='agents'&&p.has('host')&&!history.state?.selection){filters={host:p.get('host')};render();}
   const card=data().hosts.find(x=>x.id===history.state?.card);
@@ -1243,7 +1262,7 @@ load().then(()=>{
     hostForm(card||h);
   }
   if(p.has('threshold')&&securityInfo?.role==='admin')thresholdForm();
-});
+}
 
 function assignmentField(key,label,value,required=false,bulk=false) {
   const list='choices-'+key;
@@ -1342,22 +1361,26 @@ document.addEventListener('click',e=>{
 
 function insights(detail){
   if(!detail)return '';
-  const {ops,critical,patch,jobs}=detail;
+  const {ops,critical,patch,jobs,failures}=detail;
   const count=fn=>ops?new Set(ops.health.filter(fn).map(h=>h.id)).size:'—';
-  const recent=ops&&recentFailures(ops.health);
+  // The newest jobs that failed, whatever came after them, and the inventory scans that failed last.
+  const recent=ops&&failures&&[...failures.rows.map(r=>({...r,label:jobKind(r)+' · Failed',at:r.finished})),
+    ...ops.health.filter(scanFailed).map(r=>({host:r.id,hostname:r.name,channel:r.channel,label:'Inventory scan · Failed',at:r.scanFailedAt??0}))].sort((a,b)=>b.at-a.at).slice(0,5);
   const next=jobs?.plans.filter(p=>p.next_due&&!p.cancelled).sort((a,b)=>a.next_due-b.next_due).slice(0,5);
   return metrics([
     ['Security updates',patch?.total??'—','Reported packages','shield','amber','security-patches'],
     ['Critical vulnerabilities',critical?.total??'—','Reported Linux findings','alert','red','critical-findings'],
     ['Restart required',ops?.restart.length??'—','Hosts pending restart','history','blue','restarts'],
-    ['Failed jobs or scans',count(channelFailed),'Hosts with an open failure','alert','red','failed-hosts'],
+    ['Failed jobs or scans',count(channelFailed),'Hosts, last seven days','alert','red','failed-hosts'],
+    ['To verify',count(r=>r.matters?.length!==0),'Hosts with an unconfirmed job result','shield','amber','to-verify'],
     ['Agents offline',count(h=>h.contact==='Offline'),'Hosts outside contact threshold','activity','amber','offline'],
     ['Overdue patches',count(h=>h.overdue),'Hosts past deadline','clock','amber','overdue']
   ]).replace('data-action="critical-findings"','data-critical')+
   '<div class="summary-pair"><section class="panel">'+panelTitle('Upcoming maintenance')+
   (next?.map(p=>'<a class="search-hit" href="/schedules?edit='+encodeURIComponent(p.id)+'">'+esc(p.name)+' · '+fmt(p.next_due)+'</a>').join('')||(next?'No upcoming schedules':'Unavailable'))+
   '</section><section class="panel">'+panelTitle('Recent failures')+
-  (recent?.map(({row,label,at})=>'<a class="search-hit" href="/?host='+encodeURIComponent(row.id)+'#hosts">'+esc(row.name+' · '+(channelName[row.channel]||row.channel)+' · '+label)+(at?' · '+fmt(at):'')+'</a>').join('')||(recent?'No open failures':'Unavailable'))+'</section></div>';
+  (recent?.map(({host,hostname,channel,label,at})=>'<a class="search-hit" href="/?host='+encodeURIComponent(host)+'#hosts">'+esc(hostname+' · '+(channelName[channel]||channel)+' · '+label)+(at?' · '+fmt(at):'')+'</a>').join('')||(recent?'No recorded failures':'Unavailable'))+
+  '<a class="search-hit" href="/operations?tab=jobs">Job history</a></section></div>';
 }
 async function historyTimeline(background=false){
   const target=$('#timeline');

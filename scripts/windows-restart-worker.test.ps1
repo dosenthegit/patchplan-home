@@ -13,6 +13,10 @@ foreach ($name in 'New-Result','Test-LocalAction','Test-LocalJob','Test-JobPacka
     . ([scriptblock]::Create($fn.Extent.Text))
 }
 function Write-RunnerLog { }
+if ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
+    # Development on another system: the same lock conflict has another number there.
+    function Test-LockConflict($Exception) { while ($Exception.InnerException) { $Exception = $Exception.InnerException }; return ($Exception -is [IO.IOException] -and $Exception.Message -match 'being used by another process') }
+}
 $script:calls = [Collections.Generic.List[string]]::new()
 $script:guard = ''; $script:shutdown = 0
 function Get-GuardDenial($Offer) { $script:calls.Add('guard-admit'); return $script:guard }

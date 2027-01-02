@@ -57,8 +57,9 @@ const localResultMessages=Object.freeze({
   PACKAGE_NOT_INSTALLED:'A selected package is not installed on the host. This job only updates installed packages. Nothing was started.',
   PACKAGE_HELD:'A selected package is locked on the host or excepted. Nothing was started. Only a local administrator can release the lock.',
   PACKAGE_STATUS_UNKNOWN:'The host offers no update for a selected package and cannot confirm that it is current. Nothing was started. Check the package and the repositories on the host.',
-  PLAN_NOT_ALLOWED:'The package manager would do more than update the selected packages and what they need, for example remove or downgrade something. Nothing was started.',
-  LOCAL_POLICY_CHANGED:'The packages were updated, but a local list of wanted packages is not what it was before. Check /etc/apk/world on the host.',
+  PLAN_NOT_ALLOWED:'The package manager would do something that this job does not allow, for example remove or downgrade a package or change one that has an exception. Nothing was started. The output is its plan.',
+  PLAN_NOT_USABLE:'The package manager has no complete and reliable plan for this job, or it leaves a selected package out. Nothing was started, and that proves neither a lock nor that the package is current. A package that only came along with another one is updated together with that one: select both, or order all updates. The output is its plan.',
+  LOCAL_POLICY_CHANGED:'The package manager has run, but a rule of the host does not hold any more: its list of wanted packages (/etc/apk/world) or a package with an exception has changed. Check both on the host.',
   INTENT_UNSUPPORTED:'The agent of the host is too old to find the latest allowed version itself. Nothing was started. Upgrade the agent, or order an exact version.',
   SOURCE_NOT_CONFIRMED:'The installation ended with the ordered version, but the package manager does not confirm that it came from the ordered repository. Check the package on the host.',
   HOST_HELD:'The other update channel of the host has an outcome that nobody has verified, or a local hold. The job was not started. Check the host and release the hold there.',
@@ -71,8 +72,8 @@ const localResultMessages=Object.freeze({
   EXECUTOR_START_FAILED:'The local package executor could not be started. The job was not started.',
   GUARD_VERSION_UNKNOWN:'The installed Guard does not report its version. Upgrade the host locally.'
 });
-// With these codes the package manager has run, or may have. Its output then belongs to the result.
-const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','PARTIAL_RESULT','PLAN_NOT_ALLOWED','LOCAL_POLICY_CHANGED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
+// With these codes the package manager has run, may have run, or was asked for its plan. Its output then belongs to the result.
+const managerCodes=new Set(['PACKAGE_MANAGER_FAILED','VERSION_NOT_CONFIRMED','SOURCE_NOT_CONFIRMED','PARTIAL_RESULT','PLAN_NOT_ALLOWED','PLAN_NOT_USABLE','LOCAL_POLICY_CHANGED','OUTCOME_UNKNOWN','LOCAL_OPERATION_FAILED']);
 // Automatic retries when the package manager of a host is busy (3.4.1). Hard limits: a setting can only
 // lower the number of retries. All times are server time and are written once for each accepted result.
 export const busyPolicy=Object.freeze({
@@ -160,7 +161,8 @@ export function componentStatus(installed,target,deployment){
   for(let i=0;i<3;i++)if(a[i]!==b[i])return a[i]<b[i]?'available':'newer';
   return 'current';
 }
-export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null, jitter = Math.random} = {}) {
+export function scheduler(db, clock = Date.now, {agentRelease, components, centralTrivy = false, serverPolicy=null, jitter = Math.random,
+  audit = () => { throw Error('no audit'); }} = {}) {
   // Creates the schema in an empty database; refuses a database that this release does not support.
   prepareDatabase(db);
   db.exec('PRAGMA foreign_keys=ON;');
@@ -343,15 +345,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const registered = listRunners(), runners = Map.groupBy(registered,row=>row.host);
     const removed = Map.groupBy(query(`SELECT u.host,u.channel FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),row=>row.host);
     const restarts = new Set(rebootRequiredHosts());
-    const boots = new Map(query('SELECT host,boot FROM host_boot').all().map(row=>[row.host,row.boot]));
     const work = Map.groupBy(query(`SELECT q.host,q.state,q.finished,i.received AS inventory_received,
       i.update_state AS inventory_state,i.scan_requested AS inventory_scan_requested,i.scan_started_at AS inventory_scan_started_at,i.scan_offered_at AS inventory_scan_offered_at,
       i.scan_error AS inventory_scan_error,i.scan_error_at AS inventory_scan_error_at,
       json_extract(i.payload,'$.truncated') AS inventory_truncated
       FROM schedule_result q LEFT JOIN runner_inventory i ON i.host=q.host AND i.channel=q.channel
       WHERE q.rowid IN (${resultsIn('running','unknown')})`).all(),row=>row.host);
-    const details = new Map(scans.map(scan=>[scan.id,scan]));
-    const open = ops.openIssues(ops.withJobs(registered),(host,channel)=>details.get(host)?.cleanScans[channel],{boots});
+    const open = ops.matters();
     const timeout = contactThreshold(workspace())*3600000;
     const gates=new Map(query(`SELECT q.host,g.state FROM pilot_gate g JOIN schedule_run r ON r.id=g.run_id
       JOIN schedule_result q ON q.run_id=g.run_id JOIN schedule_plan p ON p.id=r.plan_id
@@ -361,17 +361,14 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const agents = (runners.get(scan.id) ?? []).filter(row=>scan.os==='Linux' ? row.channel==='linux' : windows.includes(row.channel));
       const required = scan.os==='Linux' ? 'linux' : 'windows-update';
       const active = work.get(scan.id) ?? [];
-      // Registered channels only, by the shared rule. The first one is the most important.
-      const unresolved = open.get(scan.id) ?? [];
-      const reportedError = unresolved[0]?.message || '';
+      const verify = open.get(scan.id) ?? [];
       const status = (state,reason,verified=null,nextAction='') => ({
         host:scan.id,os:scan.os,state,reason,verified,pilotGate:gates.get(scan.id),reportedOsVersion:scan.reportedOsVersion,
         reportedOsName:scan.reportedOsName,nextAction,
-        openIssues:unresolved.map(({channel,action,state,finished})=>({channel,action,state,finished})),
+        matters:verify,openIssues:ops.openIssues(verify),
         offers:scan.offers,awaitingScan:scan.awaitingScan,inventoryIssues:scan.inventoryIssues,inventoryEvidence:scan.inventoryEvidence,
         error:state==='Verified' ? '' : [
           reason,
-          reportedError && reportedError !== reason ? reportedError : '',
           scan.awaitingScan ? 'Some update offers are from an earlier or incomplete report.' : ''
         ].filter(Boolean).join(' ')
       });
@@ -394,14 +391,13 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return status('Uninstalled','The required agent reported completed local removal.',null,'Enroll a new agent locally');
       if (!agents.length) return status('Planned','No agent is registered.');
       if (restarts.has(scan.id)) return status('Restart required','The agent reported a pending restart.',null,'Schedule a restart');
-      if (unresolved.some(row=>row.state==='failed')) return status('Failed','A maintenance job failed.');
-      if (unresolved.length) return status('Action required','A maintenance job needs attention.');
       if (!agents.some(row=>row.channel===required)) return status('Action required','The required operating system agent is missing.');
       if (agents.some(row=>row.last_seen && now-row.last_seen>timeout)) return status('Action required','An agent has stopped reporting.',null,'Check agent connectivity');
       if (!agents.some(row=>row.last_seen)) return status('Awaiting first contact','No registered agent has contacted Patchplan yet.');
       if (scan.scanFailed) return status('Action required','A patch inventory scan could not be completed.',null,'Review the scan error and queue another scan');
       if (scan.status==='pending') return !scan.currentOffers ? status('Awaiting inventory','Review the reported offers after a complete inventory.',null,'Queue an inventory scan') :
         status('Action required','Patch updates are available.',null,'Review available updates');
+      if (verify.length) return status('Action required','The result of a job has to be verified on the host. Nothing shows that this has been done.',null,'Check the host as the job result says');
       if (scan.complete && agents.every(row=>row.last_seen)) {
         return status('Verified','All expected channels have current inventory and report no updates.',
           Math.max(...scan.inventoryEvidence.map(item=>item.received ?? 0)));
@@ -1213,9 +1209,15 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     const detail = JSON.stringify({message,...(code?{code}:{}), installed:text(body.installed,16000), reboot:body.reboot === true,
       ...(packageOutput ? {packageOutput} : offeredOutput ? {outputWithheld:true} : {}),
       ...(patchChannels.includes(run.action) && ['installed','noop','action'].includes(state) && body.changes ? {changes:changeList(runner.channel,body.changes)} : {}), ...(outcomes ? {outcomes} : {})});
+    // The one end of a job that an agent reports, with and without attempts.
+    const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
+    const finish = () => {
+      endTarget(id,run.host,state,now,JSON.parse(detail));
+      recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
+      if (state==='unknown') queueInventory(runner.host,runner.channel,now);
+    };
     if (attempt) {
       const hash = digest(JSON.stringify([state,detail,body.retryDisposition ?? null,body.mutationStarted ?? null]));
-      const seen = () => query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
       // Sent again because the answer was lost: the same answer, and nothing happens twice.
       if (attempt.report_hash && hash.equals(attempt.report_hash)) { seen(); return {ok:true}; }
       const current = run.active_attempt_id===attempt.attempt_id;
@@ -1236,9 +1238,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         query("UPDATE schedule_attempt SET status='finished',finished_at=?,outcome=?,code=?,report_hash=? WHERE attempt_id=?")
           .run(now,busy?'busy':state,code,hash,attempt.attempt_id);
         if (wait) { deferBusy(run,attempt,now); return {ok:true}; }
-        endTarget(id,run.host,state,now,JSON.parse(detail));
-        recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
-        if (state==='unknown') queueInventory(runner.host,runner.channel,now);
+        finish();
         return {ok:true};
       });
     }
@@ -1254,22 +1254,12 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           query('UPDATE schedule_result SET late_report=? WHERE run_id=? AND host=? AND state=\'unknown\'').run(late,id,runner.host);
           recordAgentEvent(runner,now,'late result','Late agent result kept as evidence: '+state+'. The host stays blocked until verified release.');
         }
-        query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
+        seen();
         return {ok:true,late:true};
       });
     }
     if (!alreadySaved && run.state !== 'running') return {ok:true,stale:true};
-    transaction(() => {
-      if (!alreadySaved) {
-        query('UPDATE schedule_result SET state=?,finished=?,report=? WHERE run_id=? AND host=?')
-          .run(state,now,detail,id,runner.host);
-        recordAgentEvent(runner,now,run.action==='reboot'?'restart':'installation',message);
-      }
-      query('UPDATE schedule_runner SET last_seen=? WHERE host=? AND channel=?').run(now,runner.host,runner.channel);
-      if (!alreadySaved && state==='unknown') {
-        queueInventory(runner.host,runner.channel,now);
-      }
-    });
+    transaction(() => { if (!alreadySaved) finish(); seen(); });
     return { ok:true };
   }
 
@@ -1568,13 +1558,14 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
             row?.scan_error_at?'Failed':!current?'Needs verification':limited?'Limited inventory':m?.coverage==='partial'?'Incomplete':'Current'};
       });
       const latest=meta.find(m=>ids.has(m.channel)&&m.system);
-      const boots=new Map(query('SELECT host,boot FROM host_boot WHERE host=?').all(key).map(row=>[row.host,row.boot]));
-      const clean=channel=>ops.cleanTime(summary.find(r=>r.channel===channel),now);
       const last=[...ops.latestInstallations([...ids].map(channel=>({host:key,channel}))).values()].sort((a,b)=>b.finished-a.finished)[0];
-      const installation=last && {state:last.state,finished:last.finished,channel:last.channel,
-        resolved:ops.settled({...last,action:last.channel},boots.get(key),()=>clean(last.channel))};
-      const openIssues=ops.openIssues(runners.map(({channel})=>({host:key,channel})),(host,channel)=>clean(channel),{host:key,boots}).get(key) ?? [];
-      return {channels,received:latest?.received,system:latest?JSON.parse(latest.system):{},installation,openIssues,rebootRequired:rebootRequiredHosts(key).includes(key)};
+      const installation=last && {state:last.state,code:last.code??undefined,finished:last.finished,channel:last.channel};
+      const verify=ops.matters(key).get(key) ?? [];
+      return {channels,received:latest?.received,system:latest?JSON.parse(latest.system):{},installation,matters:verify,openIssues:ops.openIssues(verify),rebootRequired:rebootRequiredHosts(key).includes(key)};
+    }
+    if (path === '/api/schedule/jobs' && method === 'GET') {
+      const number=name=>parameters.get(name)?Number(parameters.get(name)):undefined, value=name=>text(parameters.get(name),200);
+      return ops.jobs({host:value('host'),channel:value('channel'),group:value('state')||'all',search:value('q'),from:number('from'),to:number('to'),before:value('before')});
     }
     if (path === '/api/schedule/host-activity' && method === 'GET') {
       const host=parameters.get('host');
@@ -1704,6 +1695,10 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         return {ok:true};
       });
     }
+    if (path === '/api/schedule/review-deviation') {
+      if (method !== 'POST') throw new InputError('Method not allowed.',405);
+      return ops.review(body,principal,transaction,audit);
+    }
     if (path === '/api/schedule/targets' && method === 'GET') {
       const row = existingPlan(parameters.get('id'));
       return {name:row.name, targets:planTargets(row)};
@@ -1741,6 +1736,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
           i.scan_error AS inventory_scan_error,i.scan_error_at AS inventory_scan_error_at,
           json_extract(i.payload,'$.truncated') AS inventory_truncated,
           EXISTS(SELECT 1 FROM schedule_runner a WHERE a.host=q.host AND a.channel=q.channel) AS can_rescan,
+          ${ops.reviewText('q',target!==null)} AS review,
           b.run_id AS blocking_id,
           blocked.name AS blocking_name,b.state AS blocking_state
         FROM schedule_result q
@@ -1752,7 +1748,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         )
         LEFT JOIN schedule_run blocked ON blocked.id=b.run_id
         WHERE ${where} ORDER BY q.hostname,q.host LIMIT 50 OFFSET ?`).all(key,target,target,search,page*50)
-        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,...row})=>({...row,report:row.report?shownReport(row.report):null,
+        .map(({retry_protocol,attempt_count,first_busy_at,last_busy_at,last_busy_code,next_eligible_at,review,...row})=>({...row,review:ops.reviewFrom(review),report:row.report?shownReport(row.report):null,
           wait:row.state==='waiting' && row.channel!=='trivy' ? wait(row) : undefined,
           attempts:retry_protocol!==1 ? undefined : {count:attempt_count,max:patchChannels.includes(row.action)?Math.max(allowedAttempts(),attempt_count):1,
             next:row.state==='waiting' && next_eligible_at!==null ? Math.max(next_eligible_at,guardFree(row.host,row.channel)) : undefined,
@@ -1800,5 +1796,5 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         .run(state,now,JSON.stringify({message:['Trivy '+report.status,
           ['scanned','action'].includes(state)?report.total+' reported findings':'',report.reason].filter(Boolean).join(' · ')}),host,id);
       return saved;
-    }), reportInventory:channel=>inventory.dashboard({report:true,channel}) };
+    }), reportInventory:channel=>({...inventory.dashboard({report:true,channel}),matters:[...ops.matters()].flatMap(([host,list])=>list.map(m=>({host,...m})))}) };
 }

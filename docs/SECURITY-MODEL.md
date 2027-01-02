@@ -51,7 +51,7 @@ Agents only execute the listed commands. Linux checks each command against an al
 | apt (Debian, Ubuntu) | `apt-get -o APT::Update::Error-Mode=any -o Acquire::Retries=1 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 update` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove upgrade` | `apt-get -y -o Dpkg::Options::=--force-confold --no-remove --only-upgrade install -- <package>` | Temporary preferences file with `Pin-Priority: -1` per package, plus existing `/etc/apt/preferences` (`-o Dir::Etc::preferences=`) | `dpkg --audit` must be empty or job stops (no automatic dpkg repair) |
 | dnf / dnf5 (RHEL, Rocky, Alma) | `dnf -q --setopt=timeout=15 --setopt=retries=1 --refresh makecache` | `dnf -y --refresh upgrade` | `dnf -y --refresh upgrade <package>` | `--exclude=<package>` per exclusion, max 2,500 | `rpm -qa --quiet` |
 | zypper (openSUSE Leap) | `zypper --non-interactive refresh` | `zypper --non-interactive --no-refresh update` | `zypper --non-interactive --no-refresh update <package>` | Isolated copy of `zypp.conf` and lock file in `/tmp/patchplan-zypper-locks-*` via `ZYPP_CONF`. System locks retained. | `rpm -qa --quiet` |
-| apk (Alpine) | `apk update` | `apk upgrade` | `apk upgrade -- <package>` | `apk upgrade --no-self-upgrade --ignore -- <package…>`. For selected packages, ignore all other installed packages. | `apk info -e apk-tools` |
+| apk (Alpine) | `apk update` | `apk upgrade` | `apk upgrade -- <package>` | `apk upgrade --no-self-upgrade --ignore -- <package…>` with the excepted packages that are installed, without `--ignore --` when none is. | `apk info -e apk-tools`. A job for selected packages and every job with an exception first runs the same command with `--simulate`. |
 
 `<package>` alone is only for a job without versions, which only a server older than 3.4.1 sends. With versions the arguments are those of [Which version is installed](#which-version-is-installed), and `apk` refuses.
 
@@ -95,7 +95,7 @@ A person chooses one of three things, and none of them can turn into another one
 | Exact version | The same, and the version: from *Patches*, or what the host offers when a run of a schedule first reaches it | Nothing |
 | All available updates | Host, channel, exceptions | What is offered |
 
-For the latest version the agent makes its own scan as the unprivileged account, looks at every selected package, checks the source, and then installs exactly the version that it has just found, in the same way as an exact order. So nothing that is published in these seconds gets in without a check. APK takes no version. There the agent first asks APK for its plan and refuses everything but an update of the selected packages and what they need; if APK then takes a still newer version, its source is checked afterwards.
+For the latest version the agent makes its own scan as the unprivileged account, looks at every selected package, checks the source, and then installs exactly the version that it has just found, in the same way as an exact order. So nothing that is published in these seconds gets in without a check. APK takes no version. There the agent first asks APK what the very same command would do. It refuses everything but an update of the selected packages and what they need, a plan that leaves a selected package out, that is not complete or that APK calls unreliable, and a change of an excepted package. Left out proves neither a lock nor that the package is current; Right before the start, after the last look, the agent makes sure that nothing that APK decides from has changed since: its index, its settings, its keys, the list of wanted packages and the installed packages. Otherwise it starts nothing (`CANDIDATE_CHANGED`). Nobody else can hold APK's lock for it, so a few milliseconds remain in which a local program could still change something; the comparison afterwards then reports it.
 
 **How far the source is checked.** Before the start: on every host, in the scan. By the package manager itself: Zypper, because the repository is in the command; APT, because it installs from the index that was just compared. DNF reads the repositories once more and cannot be told which one to use, so it is asked afterwards. WinGet gets the object of the approved catalog. Signatures and trusted keys stay what the administrator has configured; the agent adds none.
 
@@ -112,10 +112,11 @@ For an exact order the agent compares the versions with its own scan. Then the p
 
 - The agent writes name, architecture, version and repository from the offers of its own scan, never from a text of the server, and only after they matched the job. The grammar is strict, and `authorizedCommand` accepts nothing else: no patterns, no paths, no options, no other package. The package must be installed already. Guard sees and admits the same job as before.
 - Local holds, locks, exclusions and pins count more than an order. No option is used that would remove packages or put an older version back.
-- Dependencies are resolved by the package manager as always. They are not part of the order and are listed as *other packages*.
+- Dependencies are resolved by the package manager as always. They are not part of the order and are listed as *other packages*. The agent has no dependency logic of its own and orders nothing in addition.
+- Afterwards the installed packages are compared once more. A change of an excepted package, or of `/etc/apk/world` in anything but its order, ends the job as `LOCAL_POLICY_CHANGED`, never as a success. Patchplan does not write that file.
 - A job of named packages is tried again only with APT, Zypper and Windows Update. For DNF and WinGet that waits for tests on real hosts.
 
-After the installation the installed version is compared with the order. On Linux another version ends the job as *Action required* (`VERSION_NOT_CONFIRMED`), on Windows it is *unknown*. What cannot be identified (no revision, no source, two versions, an incomplete inventory) is never treated as the same or as installed: `CANDIDATE_UNCLEAR`.
+After the installation the installed version is compared with the order. On Linux another version ends the job as *Result requires review* (`VERSION_NOT_CONFIRMED`), on Windows it is *unknown*. What cannot be identified (no revision, no source, two versions, an incomplete inventory) is never treated as the same or as installed: `CANDIDATE_UNCLEAR`.
 
 The page shows an offer together with an opaque fingerprint: SHA-256 over host, channel, package, shown version and source, and the identity from the inventory. An order sends it back, and the server compares it with the current inventory in the same transaction that writes the order. One host with another offer stops the whole order. The fingerprint is no secret and gives no right.
 
@@ -145,6 +146,14 @@ Only two answers of Windows Update are final: succeeded, and failed without an o
 A restart settles nothing by itself. The server closes an unknown job after a new boot only when a complete inventory shows exactly the ordered updates or versions as installed and nothing else is offered. The local hold stays until an administrator of the host releases it. No job is run again.
 
 What remains: an agent with a compromised host can lie about its own host, as before. A package manager inside a container of the host is seen as activity of the host. An operation that starts between the last look and the start of the package manager makes the package manager itself fail or wait; that result is judged as every other one and never retried.
+
+## Reviews of verification deviations
+
+`POST /api/schedule/review-deviation` is the only way to take a result with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` off *To verify*. It needs the session of the administrator, the origin of the console and a JSON body with exactly `run`, `host`, `channel`, `code`, `finished`, `confirmed` (true) and, if wanted, `comment`. Person, role and time come from the server. Agents and the integration service have no such path.
+
+Under the write lock of the database the server compares all of that with the stored result. It refuses a result that has changed or has another state or code. The review and its `REVIEW` entry in the security audit become visible together or not at all. This entry does not depend on the ordinary record of requests, which is written after the answer. A second request for the same result changes nothing and is answered with the first review.
+
+A review is a statement of a person, not evidence. Nothing that decides about jobs, pilots, retries, holds or the release of an unknown outcome reads it. An agent or a server that has been taken over gains no right to install anything through it, but whoever has the administrator's session can hide a warning with it. The history and the audit still show the result.
 
 ## Exposure and deployment conditions
 

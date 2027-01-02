@@ -274,7 +274,6 @@ export function inventories(db, listHosts, now, registeredRunners,intervalHours=
             }),
             reportedOsVersion:active.find(row=>row.version)?.version ?? '',
             reportedOsName:active.find(row=>row.version)?.os ?? info?.os ?? '',
-            cleanScans:Object.fromEntries(fresh.filter(row=>row.update_state==='ok' && row.total===0).map(row=>[row.channel,row.received])),
             scanFailed:active.some(row=>row.scan_error_at!=null || serverTime-row.received <= 12*3600000 && ['error','unsupported'].includes(row.update_state)),
           } : {}) });
 

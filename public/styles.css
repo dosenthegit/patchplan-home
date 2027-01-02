@@ -406,8 +406,8 @@ dialog footer .host-delete-control { margin-inline-end:auto; }
   #ops .filter-bar>*{max-width:100%}
   .metric-body{overflow-wrap:anywhere}
 }
-@media(min-width:1000px){.metrics+.metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(min-width:1700px){.metrics+.metrics{grid-template-columns:repeat(6,minmax(0,1fr))}}
+@media(min-width:1000px){.metrics+.metrics{grid-template-columns:repeat(12,minmax(0,1fr))}.metrics+.metrics>.metric{grid-column:span 3}.metrics+.metrics>.metric:nth-child(n+5){grid-column:span 4}}
+@media(min-width:1700px){.metrics+.metrics{grid-template-columns:repeat(7,minmax(0,1fr))}.metrics+.metrics>.metric:nth-child(n){grid-column:auto}}
 .summary-pair .panel-head{padding:0 0 10px}
 .card-facts,.card-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px}
 .card-facts{background:var(--surface-subtle);padding:14px;border:1px solid var(--line);border-radius:8px}
@@ -453,3 +453,15 @@ body[data-page="signing"] #signing[hidden] { display:none }
 .agent-operation pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 #warnings:not(:empty){margin-bottom:.75rem}
 .job-attempts{margin:.4rem 0 0;padding-left:1.1rem}
+.job-row{border-top:1px solid var(--line);padding:.55rem 0}
+.job-row summary{cursor:pointer;line-height:1.7}
+.job-row summary small{display:block;color:var(--muted);padding-left:1.1rem}
+.job-row>div{padding:.3rem 0 .3rem 1.1rem}
+.job-row pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:.2rem 0 .8rem}
+.matter{border-top:1px solid var(--line);padding:.8rem 0;scroll-margin-top:90px}
+.matter.wanted{outline:2px solid var(--accent,currentColor);outline-offset:6px;border-radius:6px}
+.matter h3{margin:0;font-size:1rem;line-height:1.7;overflow-wrap:anywhere}
+.matter dl{display:flex;flex-wrap:wrap;gap:.2rem 1.4rem;margin:.3rem 0}
+.matter dl div{display:flex;gap:.4rem;min-width:0}.matter dt{color:var(--muted)}.matter dd{margin:0;overflow-wrap:anywhere}
+.matter p{margin:.35rem 0;max-width:80ch}.matter pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#review-dialog p{overflow-wrap:anywhere;margin:.5rem 0}#review-dialog textarea{width:100%}

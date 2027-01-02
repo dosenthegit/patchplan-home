@@ -195,24 +195,29 @@ a = sys.argv[1:]; opt = lambda n: a[a.index(n) + 1]
 z = lambda minutes=0: (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)).strftime('%%Y-%%m-%%dT%%H:%%M:%%S.%%fZ')
 state = json.loads((S / 'state.json').read_text())
 if a == ['--version']: print('Version: 0.77.0'); sys.exit()
+if '--download-db-only' in a:  # no image and no result yet: a SIMULATED database, old as often as the state says
+    sources = [v for i, v in enumerate(a) if a[i - 1] == '--db-repository']
+    assert sources in (['mirror.gcr.io/aquasec/trivy-db:2', 'ghcr.io/aquasecurity/trivy-db:2'], ['ghcr.io/aquasecurity/trivy-db:2']), sources
+    with (S / 'downloads').open('a') as f: f.write(str(len(sources)) + '\n')
+    db = Path(opt('--cache-dir')) / 'db'; db.mkdir()
+    stale = 60 * 24 * 5 if state.get('staleDatabase') or (state.get('staleMirror') and len(sources) == 2) else 0
+    (db / 'trivy.db').write_text('SIMULATED database, ' + ('of the source' if len(sources) == 1 else 'first'))
+    (db / 'metadata.json').write_text(json.dumps({'Version': 2, 'UpdatedAt': z(-300 - stale), 'NextUpdate': z(1000 - stale), 'DownloadedAt': z()}))
+    sys.exit()
+# Every scan reads the database that was accepted before, and loads none.
+assert '--skip-db-update' in a and '--db-repository' not in a and (Path(opt('--cache-dir')) / 'db/trivy.db').read_text() == 'SIMULATED database, ' + ('of the source' if state.get('staleMirror') else 'first')
 if '--input' in a:  # the integration image, from the consistent synthetic set of scripts/integration-scan.test.py
     assert Path(opt('--input')).read_bytes() == b'SIMULATED integration image'
-    db = Path(opt('--cache-dir')) / 'db'
     if opt('--format') == 'cyclonedx':
         doc = json.loads((S / 'integration.sbom').read_text()); doc['metadata']['timestamp'] = z()
     else:
-        assert '--skip-db-update' not in a and '--list-all-pkgs' in a
-        db.mkdir(parents=True)
-        (db / 'metadata.json').write_text(json.dumps({'Version': 2, 'UpdatedAt': z(-300), 'NextUpdate': z(1000), 'DownloadedAt': z()}))
+        assert '--list-all-pkgs' in a
         doc = json.loads((S / 'integration.report').read_text()); doc['CreatedAt'] = z(); doc['Results'][0]['Vulnerabilities'] = state.get('integrationFindings', [])
     Path(opt('--output')).write_text(json.dumps(doc)); sys.exit()
 ref = a[-1]; manifest = json.loads(__import__('base64').b64decode(state['blobs'][ref.split('@')[1]]['data']))
 if opt('--format') == 'cyclonedx':
     Path(opt('--output')).write_text(json.dumps({'bomFormat': 'CycloneDX', 'components': [{'name': 'SIMULATED'}], 'metadata': {'component': {'properties': [{'name': 'aquasecurity:trivy:RepoDigest', 'value': ref}]}}}))
     sys.exit()
-db = Path(opt('--cache-dir')) / 'db'; db.mkdir(parents=True)
-stale = 60 * 24 * 3 if state.get('staleDatabase') else 0
-(db / 'metadata.json').write_text(json.dumps({'Version': 2, 'UpdatedAt': z(-300 - stale), 'NextUpdate': z(1000 - stale), 'DownloadedAt': z()}))
 report = {'SchemaVersion': 2, 'CreatedAt': z(), 'ArtifactName': state.get('scanOther', ref), 'ArtifactType': 'container_image',
           'Metadata': {'ImageID': manifest['config']['digest'], 'RepoDigests': [ref], 'ImageConfig': {'config': {'Env': ['SIMULATED-PRIVATE']}}},
           'Results': [{'Target': 'simulated (alpine 3.25)', 'Class': 'os-pkgs', 'Type': 'alpine', 'Packages': [{'Name': 'musl'}], 'Vulnerabilities': state.get('findings', [])},
@@ -565,6 +570,12 @@ def weekly(w, needle=None):
     index = w.state()['tags'][PUBLIC]['3.3.0']
     assert ref == PUBLIC + '@' + json.loads(base64.b64decode(w.state()['blobs'][index]['data']))['manifests'][0]['digest']
     assert 'PASS: complete scan with a current database' in scan(w, ref, 'weekly')
+    # The mirror has an old copy and the source a current one: that one is used, and the scan is as complete as any.
+    behind = w.copy(w.base.parent / 'weekly-mirror')
+    with behind.edit() as s:
+        s['staleMirror'] = True
+    said = scan(behind, ref, 'weekly-mirror-scan')
+    assert 'PASS: complete scan with a current database' in said and 'accepted after 2 downloads' in said and (behind.fake / 'downloads').read_text().split()[-2:] == ['2', '1']
     def changed(number, change, needle, action=image):
         c = w.copy(w.base.parent / f'weekly-{number}')
         with c.edit() as s:

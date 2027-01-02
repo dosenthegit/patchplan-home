@@ -108,7 +108,7 @@ async function alerting(t,to){
   const mail=await mailServer(t),db=database(t),hosts=new Set(['one']);
   t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-01T10:00:00Z')});
   const reporting=fixture(t,{PATCHPLAN_SMTP_PORT:mail.port,PATCHPLAN_SMTP_MODE:'plain'},false,db);
-  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>({...defaults,backupHours:0,alerts:a.to}),
+  const schedule={rebootRequiredHosts:()=>[],ops:{events:{since:()=>[],of:()=>[],unknown:()=>[],now:()=>Date.now()},settings:()=>({...defaults,backupHours:0,alerts:a.to}),
     health:()=>[...hosts].map(id=>({id,name:id,channel:'linux',contact:'Offline'}))}};
   const a={...mail,db,hosts,to,reporting,mono:0,restart(){a.service=service(db,'/nonexistent',schedule,a.reporting,{monotonic:()=>a.mono});},
     state:()=>JSON.parse(db.prepare("SELECT value FROM ops_state WHERE key='alerts'").get().value),
@@ -130,7 +130,7 @@ test('Alerts go once to every recipient, and again when a problem comes back',as
   const all=['"a..b"@example.org','First.Last+x@example.org','ops@example.org'];
   const first=await a.minute();
   assert.deepEqual(first,{sent:[all],failed:false,last:first.now,now:first.now});
-  assert.deepEqual(Object.keys(a.state()),['to','keys','at']);
+  assert.deepEqual(Object.keys(a.state()),['to','keys','at','jobs']);
   assert.deepEqual(sentAndFailed(await a.minute()),quiet);
   a.restart();
   assert.deepEqual(sentAndFailed(await a.minute()),quiet);

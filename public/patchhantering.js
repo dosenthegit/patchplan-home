@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.4.3';
+import {refreshed} from './workspace.js?v=3.5.0';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, refreshMarkup } from './auto-refresh.js';
 import { id, intentTexts, isDemoMode } from './model.js';
@@ -52,6 +52,7 @@ filter.security=initial.get('security')==='1'?'1':'';
 filter.q = initial.get('q') ?? '';
 filter.host = initial.get('target') ?? '';
 filter.channel = initial.get('channel') ?? '';
+if (['offered','repository'].includes(initial.get('state'))) filter.state=initial.get('state');
 const restored=history.state?.patches;
 if(restored){Object.assign(filter,restored.filter);page=restored.page;}
 let linkedPackage = initial.get('patch');
@@ -98,7 +99,11 @@ export function showPatchManagement(container, hosts) {
     if (control.type==='checkbox') control.checked=filter[control.dataset.patchFilter]==='1';
     else {
       control.value=filter[control.dataset.patchFilter];
-      if (control.selectedIndex===-1) { control.selectedIndex=0; filter[control.dataset.patchFilter]=control.value; }
+      // What a link or a saved filter asks for stays asked for. A deleted host must not become all hosts.
+      if (control.selectedIndex===-1) {
+        control.add(new Option('Unavailable '+control.options[0].text.toLowerCase(),filter[control.dataset.patchFilter]));
+        control.value=filter[control.dataset.patchFilter];
+      }
     }
   });
   if (!demo) {
@@ -153,13 +158,15 @@ async function loadPatches(background = false) {
       '<div class="table-foot"><span>Page '+(page+1)+' of '+max+'</span><div class="actions">'+
       button('Previous','page','value="'+(page-1)+'" '+(page<1?'disabled':''))+
       button('Next','page','value="'+(page+1)+'" '+(page+1>=max?'disabled':''))+'</div></div>' :
-      '<div class="empty">'+(Object.entries(filter).some(([key,value])=>key!=='sort'&&value)?
+      '<div class="empty">'+(filter.host&&!distributionHosts.some(host=>host.id===filter.host)?'This host is not in the workspace. Choose another host, or all of them, to see patches.':Object.entries(filter).some(([key,value])=>key!=='sort'&&value)?
         (initial.has('advisory')?'No update currently offered for this package.':filter.state==='offered'?'No reported updates match the filters. Select All patch statuses to include version differences.':'No reported patches or version differences match the filters.'):'Host reports contain no offered patches or repository version differences.')+'</div>');
     rows.inert=false;
     if (!background && linkedPackage) {
       const index = active.findIndex(patch=>patch.package===linkedPackage && patch.channel===filter.channel);
+      const wanted=linkedPackage;
       linkedPackage=null;
       if (index>=0) await openTargets(active[index],rows.querySelector('[data-patch-action="targets"][value="'+index+'"]'));
+      else if (data.total>active.length) message.textContent=count(data.total)+' packages match, and '+wanted+' is not on this page. See the other pages, or make the search more exact.';
       else message.textContent='This package is no longer available for the selected host and channel.';
     }
 
@@ -195,8 +202,8 @@ async function openTargets(patch, opener) {
         '<label class="field" id="patch-wall" hidden><span>Start time ('+timeZone+')</span><input type="datetime-local" name="wall" disabled></label>'+
         '<label class="field"><span>Install</span><select name="intent">'+[['latest',newest],['exact',hosts.some(host=>host.selectable)]].map(([key,possible])=>'<option value="'+key+'" '+(possible?'':'disabled')+'>'+e(intentTexts[key][0])+'</option>').join('')+'</select></label>'+
         '<label class="field"><span>Maximum concurrent hosts</span><input type="number" name="parallel" min="1" max="100" value="10" required></label></div>'+
-        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Action required.</p>'+
-        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Action required.</p>'+
+        '<p class="muted" id="patch-latest">'+e(intentTexts.latest[1])+' A host that offers it from another source, has the package locked or cannot confirm its state installs nothing, and the job ends as Blocked. Packages that a selected one needs are updated with it. A package that only came along with another one may have to be updated with that one: select both.</p>'+
+        '<p class="muted" id="patch-exact" hidden>This orders exactly the offers shown here, for an immediate or a scheduled start. A host that no longer has the same offer when the job runs installs nothing, and the job ends as Blocked.</p>'+
         '<p class="muted">For an immediate start the agent picks up the job on its next contact within 60 minutes. Jobs of one host run one at a time, the oldest first. Other hosts do not wait for them.</p>'+
         (hosts.some(host=>host.selectable&&!host.exact)?'<p class="muted" id="patch-older" hidden>An older agent cannot check this itself. The server compares its latest report before the start, but the host then installs what is offered at that moment. Upgrade the agent to 3.4.1 to order an exact offer.</p>':''):'')+
       (!demo && canSchedule?'<details><summary>Defer package for a host group</summary><label>Group <select id="exception-group">'+options([...new Set(hosts.map(h=>h.group).filter(Boolean))].map(g=>[g,g]))+'</select></label> <label>Days <input id="exception-days" type="number" min="1" max="365" value="7"></label> <label>Reason <input id="exception-reason" maxlength="500"></label> '+button('Save exception','defer')+'</details>':'')+

@@ -62,7 +62,13 @@ def main():
     # The agent: WinGet upgrades and the executor wait without a timeout; only read-only helpers have one.
     runner = ps['agents/windows/Runner.ps1']
     # Restart: one engine, one Guard admission per job, no second journal in PowerShell.
-    assert runner.count("Get-MaintenanceDenial $request") == 2 and 'Get-GuardDenial $Offer' in body(runner, 'Get-MaintenanceDenial') and runner.count("' admit'") == 1 and runner.count("'status'") == 1
+    # Installing and restarting share that one admission: nothing that changes the computer comes before it or is called elsewhere.
+    operation = body(runner, 'Invoke-GoOperation')
+    denied = operation.index("if ($denial) { return ")
+    assert operation.index("{ $_ -cin 'execute','reboot' }") < operation.index('Lock-Executor') < operation.index('Get-MaintenanceDenial $request') < denied
+    for change in ('Request-WindowsRestart', 'Invoke-WindowsUpdates', 'Update-SystemWinGetPackages'):
+        assert runner.count(change) == 2 and operation.count(change) == 1 and denied < operation.index(change), change
+    assert runner.count("Get-MaintenanceDenial $request") == 1 and 'Get-GuardDenial $Offer' in body(runner, 'Get-MaintenanceDenial') and runner.count("' admit'") == 1 and runner.count("'status'") == 1
     for gone in ('Save-Journal', 'Publish-Result', "'pending.json'", 'Test-NewBoot'):
         assert gone not in runner, gone
     assert runner.count('shutdown.exe') == 2 and 'shutdown.exe' in body(runner, 'Request-WindowsRestart') and runner.count('Request-WindowsRestart') == 2

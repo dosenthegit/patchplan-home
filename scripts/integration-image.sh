@@ -84,6 +84,8 @@ scanner() {
   mkdir "$work/empty"
   trivy --version | tee "$out/scanner-version.txt"
   started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # One current database for all scans of this call, or none of them starts.
+  python3 -I scripts/vulnerability-database.py load "$work/scanner/trivy" "$work" "$started"
 }
 
 # Which scanner and database were used.
@@ -100,23 +102,22 @@ PY
 }
 
 scan() {
-  local name file started update=() failed=0
+  local name file started failed=0
   scanner
   for name in baseline corrected; do
     mkdir "$work/$name"
     identify "$name" "$work/$name" "$(image "$name")"
     for file in identity.json packages.json files.json; do cmp "$work/$name/$file" "$out/$name/$file"; done
     sha256sum < "$work/image.tar" | cut -d' ' -f1 > "$out/$name/archive.sha256"
-    # The first scan loads a current database; every later one uses the same copy.
-    trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" "${update[@]}" \
+    trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" --skip-db-update \
       --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/$name.trivy.json"
-    update=(--skip-db-update)
-    trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" "${update[@]}" \
+    trivy image --input "$work/image.tar" --platform linux/amd64 --cache-dir "$work/cache" --skip-db-update \
       --format cyclonedx --output "$out/$name/sbom.cdx.json"
     # Both runs read the archive whose digests were checked, and the image is still the same.
     test "$(sha256sum < "$work/image.tar" | cut -d' ' -f1)" = "$(cat "$out/$name/archive.sha256")"
     docker image inspect "$(image "$name")" | cmp - "$work/inspect.json"
   done
+  python3 -I scripts/vulnerability-database.py unchanged "$work"
   record_scanner
   # Both results are recorded before the step fails.
   python3 -I scripts/check-integration-scan.py verify "$work/baseline.trivy.json" "$out/baseline" "$out/scanner.json" --record-findings || failed=1
@@ -138,10 +139,11 @@ rescan() {
   mkdir "$out"
   for file in "${lists[@]}"; do cp "$image_dir/$file" "$out/"; done
   scanner
-  trivy image --input "$image_dir/image.tar" --platform linux/amd64 --cache-dir "$work/cache" \
+  trivy image --input "$image_dir/image.tar" --platform linux/amd64 --cache-dir "$work/cache" --skip-db-update \
     --scanners vuln --list-all-pkgs --ignorefile /dev/null --format json --exit-code 0 --output "$work/raw.json"
   trivy image --input "$image_dir/image.tar" --platform linux/amd64 --cache-dir "$work/cache" --skip-db-update \
     --format cyclonedx --output "$out/sbom.cdx.json"
+  python3 -I scripts/vulnerability-database.py unchanged "$work"
   sha256sum < "$image_dir/image.tar" | cut -d' ' -f1 > "$out/archive.sha256"
   record_scanner
   python3 -I scripts/check-integration-scan.py verify "$work/raw.json" "$out" "$out/scanner.json"

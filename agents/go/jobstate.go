@@ -560,11 +560,11 @@ func refusalFor(j job) *result {
 
 var managerName = detectManager
 
-// orBusy is for a preparation that failed before the package manager was started: when another operation is
+// busyOr is for a preparation that failed before the package manager was started: when another operation is
 // confirmed that is the reason, otherwise the failure stands.
-func orBusy(j job, failed result) result {
+func busyOr(j job, failed *result) *result {
 	if r := refusalFor(j); r != nil && r.Code == "PACKAGE_MANAGER_BUSY" {
-		return *r
+		return r
 	}
 	return failed
 }

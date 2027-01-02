@@ -320,7 +320,8 @@ test('automatic rollout status follows agent contact, patch inventory, jobs and 
   assert.equal(f.claim(windows,offer),true);
   assert.equal(info().state,'Maintenance in progress');
   f.api('runner/report',{id:offer.id,state:'failed',message:'Installation failed'},windows);
-  assert.equal(info().state,'Failed');
+  assert.equal(info().state,'Awaiting inventory'); // what the job became is history; what the host offers now has to be asked
+  assert.deepEqual(f.api('schedule/jobs').rows.map(r=>r.state),['failed']);
   f.advance(minute);
   inventory(windows);
   assert.equal(info().state,'Verified');
@@ -1183,13 +1184,15 @@ test('operations notifications are deduplicated after acceptance',async t=>{
   const f=setup(t),o=f.schedule.ops;
   o.save({...o.settings(),alerts:'ops@example.com',backupHours:0}); // backups are on by default since 3.4.0 and tested in backup.test.mjs
   const calls=[];
-  const s={ops:{settings:o.settings,health:()=>[{id:'a',name:'a',channel:'linux',contact:'Offline',job:'failed',jobTime:1}]},rebootRequiredHosts:()=>['a']};
+  const failed={id:JSON.stringify(['a','linux','failed-'+f.time(),'run']),finished:f.time(),line:'a · linux · Installation failed'};
+  const events={since:(from,known)=>known.includes(failed.id)?[]:[failed],of:()=>[],unknown:()=>[],now:f.time};
+  const s={ops:{settings:o.settings,events,health:()=>[{id:'a',name:'a',channel:'linux',contact:'Offline'}]},rebootRequiredHosts:()=>['a']};
   for(let i=0;i<2;i++){
     const task=service(f.db,'',s,{notify:async(to,text)=>{calls.push(text);return to;}});
     task.tick();await task.stop();
   }
   assert.equal(calls.length,1);
-  assert.match(calls[0],/Offline.*\n.*failed.*\n.*Restart required/);
+  assert.match(calls[0],/failed.*\n.*Offline.*\n.*Restart required/);
 });
 
 // R03 (3.4.0): a valid registration whose host is gone from the inventory gets no new work of any kind.

@@ -47,11 +47,26 @@ Restore a snapshot: README, *Restore a backup*.
 
 Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
 
+### From 3.4.3 to 3.5.0
+
+The server and both agents change. Database schema, agent protocol and Guard are the same. Upgrade the server first as [above](#upgrade-the-server), then the hosts when it suits you: agents of 3.4.1 and 3.3.0 work on. Upgrade Alpine hosts early, because the corrections for APK are in the agent. If you come from an older release, read the sections below too.
+
+What is different afterwards:
+
+- A failed or refused job no longer disappears from the pages when something else succeeds, and nothing is called *Resolved* any more. Look at *Operations*, *Job history*. Hosts are judged by what they report now, so a host whose last job failed but that offers no updates can be *Healthy*.
+- *To verify* lists what somebody has to look at on a host. Jobs from before the upgrade that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` are in it too. They stop nothing, and each can be [marked as reviewed](#mark-a-deviation-as-reviewed) when it has been checked.
+- Alerts: what was mailed is not mailed again. The exception is the hour before the first start of 3.5.0: a job that ended then can be mailed although the next one had succeeded, or a second time after a visit to 3.4.3. An alert that a recipient had not got yet still comes, if its job has changed since with only the host, the channel and that fact.
+- The first start adds an index to the database. With 100,000 results that takes well under a second.
+
+**Back to 3.4.3** with the same volume works: put its image reference back and start. No job, hold or schedule is lost, and hosts with agent 3.5.0 keep working. The old view comes back with it: later inventories settle failed jobs again. 3.4.3 does not know the alert records of 3.5.0, so it mails once more what it regards as open at that moment, at most one line for each job that is the last of its channel. If you used the unpublished candidate 3.4.4: its rows in `ops_state` stay and do nothing.
+
+On a host `rollback` returns to the previous signed agent package, as always.
+
 ### From 3.4.2 to 3.4.3
 
 Only the server changes. Database schema, agent protocol and agent packages are the same: no host needs anything, and none is offered an upgrade. Follow the steps [above](#upgrade-the-server). If you come from an older release, read the sections below too.
 
-*Operations* can show more under *Needs attention* and *Failed* right after the upgrade. Those problems were there before; a later job hid them. Nothing is ordered because of them. What ends a problem:
+*Operations* of 3.4.3 can show more under *Needs attention* and *Failed* right after the upgrade. Those problems were there before; a later job hid them. Nothing is ordered because of them. What ends a problem:
 
 | Open problem | It ends when |
 |---|---|
@@ -111,7 +126,8 @@ What is different afterwards:
 - `SOURCE_CHANGED`: the update now comes from another repository, catalog, architecture or UpdateID than the one that was approved. Check why on the host, then order it again from *Patches*. On Debian and Ubuntu a security update can appear first in the security archive and later in the normal one; a job for the latest version accepts it as long as one approved archive has it.
 - `PACKAGE_NOT_INSTALLED`, `PACKAGE_HELD`, `PACKAGE_STATUS_UNKNOWN`: a selected package is not installed, is locked or excepted, or the host cannot say that it is current, for example because no configured repository has the installed version. The result names the package. Nothing was started, also not for the others.
 - `PARTIAL_RESULT`: some selected packages were updated and some were not. The list says which. Nothing is repeated: find the reason, then order the rest.
-- `PLAN_NOT_ALLOWED` (Alpine Linux): the update would also remove or downgrade a package or touch an excepted one. Look with `apk upgrade --simulate -- PACKAGE` and do it by hand, or change the schedule to all updates.
+- `PLAN_NOT_ALLOWED` (Alpine Linux): the update would also remove or downgrade a package or touch an excepted one. Look with `apk upgrade --simulate -- PACKAGE` and do it by hand, or change the schedule to all updates. For a job with all updates and an exception: APK would update the excepted package along with another one. Except that one too, or end the exception.
+- `PLAN_NOT_USABLE` (Alpine Linux, agent 3.5.0): APK leaves the selected package out of its plan, has no way to update it, or does not vouch for its own answer. The result shows the plan. A package that was only installed along with another one, as `ssl_client` with `busybox`, is updated together with that one: select both, or order all updates. Otherwise look whether `/etc/apk/world` names a version or a range for it. Patchplan never changes that file and does not use `apk add` or `apk fix`.
 - `SOURCE_NOT_CONFIRMED` (DNF): the ordered version is installed, but DNF does not say that it came from the approved repository. Look with `dnf repoquery --installed --qf '%{name} %{from_repo}' PACKAGE`.
 - `INTENT_UNSUPPORTED`: the agent of the host is too old. Upgrade it, or order the exact version.
 - `VERSION_NOT_CONFIRMED`: the package manager ended without an error, but the host does not have the ordered version. Compare *View host results* with the installed packages.
@@ -137,6 +153,55 @@ Only the server changes. Database schema, agent protocol and agent packages are 
 - **3.3.0 has no second factor. It ignores the setting without a message, and the password alone is enough.** Before you go back, make sure that the login is reachable only through your VPN or proxy rule. Remove `compose.totp.yaml` from the selection and keep the secret for the next upgrade.
 - Backups stop if the policy file does not name `backupHours`. Set it explicitly.
 - 3.3.0 shows a failed backup in place of the last success. The files are not touched.
+
+## Jobs, updates and verification
+
+Three questions, three places. None of them answers another one.
+
+| Question | Where | Comes from | Ends |
+|---|---|---|---|
+| What became of a job? | *Operations*, *Job history*; *Schedules*, *View host results* | The report of the host for that job | Never. No later job and no inventory changes a result. The only exceptions are an administrator who releases an unknown outcome (below), and the agent that proves one after a restart; both are written into the result. |
+| Which updates does a host offer now? | Dashboard, *Patches*, *Operations*, *Health* | The latest complete inventory of each channel, at most twelve hours old, from after the last job | With the next inventory. *No updates reported* says nothing about what an earlier job did. Without a complete one the number is unknown, never zero. |
+| What has to be checked on a host? | *Operations*, *To verify*; the host card | Unknown outcomes, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` | See below |
+
+- **Unknown outcome.** The host takes no new job. Check it, request an inventory and release the job in *View host results*: that needs a complete inventory from after the job, your confirmation and a note on what you checked. The release is recorded with the earlier state and changes no hold on the host; that one is released locally.
+- **Verification deviation.** The package manager has run, and a rule of the host may not hold any more, or the source of a package is not confirmed. Look at the job and check what it names. Other jobs go on. It stays on the list, and the host is not counted as *Healthy*, until you have [marked it as reviewed](#mark-a-deviation-as-reviewed).
+- **A pending restart** ends with a boot of the host after the job that needed it. Neither an inventory nor a failed restart job is one.
+- A job that was refused before anything changed (*Blocked*) needs nothing on the host. The update is still offered, and the next job can start.
+
+### Find the packages of a host
+
+- **One host:** *Patches*, the tab *Hosts and installed packages*, *Details*. It shows the installed packages, the sources and the updates of one channel, and for Windows a choice between Windows Update and WinGet. *Return to all hosts and packages* goes to the whole list; Back of the browser goes to the list as it was filtered.
+- **One package on all hosts:** *Package inventory*. It searches the same inventories and orders nothing.
+- **Updates to order:** the tab *Patches*. *Reported updates* are offered by the package manager. *Repository version differences* are only shown: the host does not offer them, so they cannot be ordered.
+- A link to a host that was deleted says *Unavailable host* and shows no other one. Choose another host, or all of them, yourself.
+- After a new sign-in you are back on the page with its filters. For the pages behind `#`, such as *Host inventory*, the browser does not send that part, so the Dashboard opens instead.
+
+### Mark a deviation as reviewed
+
+Open *Operations*, *To verify*. The list names each result with its host, channel, job, IDs, time and code. The card of a host links to it. *Mark as reviewed* is there for `LOCAL_POLICY_CHANGED` and `SOURCE_NOT_CONFIRMED`, and for nothing else.
+
+1. Check on the host what the entry names. For `LOCAL_POLICY_CHANGED`: the packages with an exception, and on Alpine Linux `/etc/apk/world`. For `SOURCE_NOT_CONFIRMED`: the repository that the installed package comes from.
+2. Leave the entry open if something is still wrong or unclear.
+3. Otherwise choose *Mark as reviewed*, confirm that you have checked it, and add a comment if it helps. Write no secrets in it.
+
+What a review is: the statement of the signed-in administrator, with the time of the server. If several people share the account, it does not tell who of them it was. It is no proof of the source or the rules. Only that one result leaves the list. The next job with the same problem is a new entry.
+
+What it does not do: it changes no result, hold, job, schedule, retry, pilot, pending restart or alert, and it releases no unknown outcome. A host is *Healthy* again only if nothing else is against it. A review cannot be edited, taken back or made for several results at once. If one was a mistake, write that down where you keep your incidents; it stays in the history.
+
+*Job history* shows the result as it was, *Reviewed* with the account and time beside it, and the comment in the details. *Security audit* has one `REVIEW` entry with the run, host, channel, code and time of the result, without the comment. The list of the audit shows the latest 200 entries; the review itself does not depend on it. Reports list what is open when they are made.
+
+- *The result has changed*, or *is not on the list any more*: somebody else was faster, or the agent has reported since. Look in *Job history*.
+- *It is not known whether the review was saved*: the connection was lost. Choose *Check again*. Saving the same review twice keeps the first one.
+- *The saved review cannot be read*: its record in the database is damaged or from another version. The result stays open, and the server replaces nothing. Restore a [backup](../README.md#restore-a-backup) from before the damage if you need the record.
+
+How it is stored: one row of the table `ops_state` for each review, next to the state of alerts and backups. The key is `review:v1:` and the JSON array of run ID and host ID. The value is JSON with `version` (1), `run`, `host`, `channel`, `code`, `finished`, `confirmed` (true), `reviewedAt` (milliseconds, UTC), `reviewedBy` and, if given, `comment`. It counts only while the result still has the same channel, code and end. The row and its audit entry are written in one transaction. The schema stays 3.
+
+A backup has the reviews of its moment. After a restore of an older one, results that were reviewed later are open again. 3.4.3 does not know reviews: it ignores and keeps them, and they count again after the return to 3.5.0. It has no list *To verify*, so look at that list before you go back.
+
+The queue: an order *now* may start within one hour. Jobs of one host run one after the other, at least 65 seconds apart in one channel, so about thirty of them fit into that hour; the rest ends as *start window missed*. Put many packages into one job.
+
+The history stays in the database as long as the database itself; there is no automatic clean-up. A search reads the jobs of the chosen host, channel and dates.
 
 ## Two-factor sign-in
 

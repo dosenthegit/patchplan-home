@@ -10,7 +10,7 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($name in 'New-Result','New-BusyResult','Test-LocalAction','Test-LocalJob','Test-JobPackages','Test-PackageName','Get-MaintenanceDenial','Lock-Executor',
-    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-JobSources','Test-JobIntent','Add-Evidence','New-Outcome','New-RefusedResult','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
+    'Test-LockConflict','Test-InstallerTransaction','Get-InstallRefusal','Get-StartRefusal','Get-StartDenial','New-UnknownResult','New-ChangedResult','Get-Field','Get-JobVersions','Test-JobVersions','Get-JobSources','Test-JobIntent','Add-Evidence','New-Outcome','Get-Refusal','New-JobResult','Get-UpdateIdentity','Join-Identities','New-UnclearResult','Get-TargetVersion','Test-InstalledVersion','Test-WinGetVersionParameter','Invoke-WindowsUpdates','Update-SystemWinGetPackages','Invoke-GoOperation','Invoke-JobApi') {
     $fn = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name}.GetNewClosure(),$true)
     if (-not $fn) { throw "Missing runner function: $name" }
     $text = $fn.Extent.Text
@@ -61,7 +61,7 @@ function New-Object {
     switch ($ComObject) {
         'Microsoft.Update.Session' {
             $s = [pscustomobject]@{ClientApplicationID=''}
-            Add-Method $s 'CreateUpdateSearcher' { $x = [pscustomobject]@{Online=$true;IncludePotentiallySupersededUpdates=$false}; Add-Method $x 'Search' { param($q) [pscustomobject]@{ResultCode=2;Updates=(New-List @(if ($q -like 'IsInstalled=1*') { $script:present } else { $script:offers }))} }; $x }
+            Add-Method $s 'CreateUpdateSearcher' { $x = [pscustomobject]@{Online=$true;IncludePotentiallySupersededUpdates=$false}; Add-Method $x 'Search' { param($q) $script:searches++; [pscustomobject]@{ResultCode=2;Updates=(New-List @(if ($q -like 'IsInstalled=1*') { $script:present } else { $script:offers }))} }; $x }
             Add-Method $s 'CreateUpdateInstaller' { New-Installer }
             Add-Method $s 'CreateUpdateDownloader' { $d = [pscustomobject]@{Updates=$null}
                 Add-Method $d 'Download' { $script:calls.Add('download'); & $script:download; $x = [pscustomobject]@{}; Add-Method $x 'GetUpdateResult' { param($n) [pscustomobject]@{ResultCode=2;HResult=0} }; $x }; $d }
@@ -103,7 +103,7 @@ $wu = Join-Path $root 'PatchplanHomeAgent - Windows Update'; $winget = Join-Path
 $null = New-Item -ItemType Directory -Path $wu,$winget
 $uri = [uri]'https://example.test'
 function Invoke-Worker([string]$Channel,[string[]]$Packages,$Versions=$null,$Sources=$null,[string]$Intent='',$Excluded=$null) {
-    $script:calls.Clear()
+    $script:calls.Clear(); $script:searches = 0
     $script:directory = if ($Channel -eq 'winget') { $winget } else { $wu }
     $script:settings = [pscustomobject]@{channel=$Channel;profile='managed';allowPatch=$true;allowPatchAll=$true;allowReboot=$true;acceptWinget=$true;acceptEulas=$true;token='t'}
     if (-not $script:keepSettings) { $script:current = $script:settings }
@@ -261,6 +261,19 @@ try {
     $r = Invoke-Worker 'windows-update' @('KB5000001','KB5000002') $null @{KB5000001=$a;KB5000002=$b} 'latest'
     Assert-Result 'latest: a part' $r 'action' 'PARTIAL_RESULT' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'latest: a part' $r 'KB5000001 7' 'KB5000001 updated, KB5000002 unchanged'
     $script:fail = @{}; $script:present = @()
+    # 3.5.0: what is installed is searched only when the offers do not answer for the whole order.
+    foreach ($case in @(@('KB5000001'),$null,$kb,'latest',1),@(@('KB5000001','KB5000002'),$null,@{KB5000001=$a;KB5000002=$b},'latest',1),@(@('KB5000001'),$null,@{KB5000001="$a`n$b"},'latest',2),@(@('KB5000001','KB5000009'),$null,@{KB5000001=$a;KB5000009=''},'latest',2),
+        @(@('KB5000002'),@{KB5000002=(Get-Id 'KB5000002')},$null,'',1),@(@('KB5000009'),$null,$null,'',2),@(@(),$null,$null,'all',1)) {
+        $null = Invoke-Worker 'windows-update' $case[0] $case[1] $case[2] $case[3]
+        if ($script:searches -ne $case[4]) { throw ('searches: ' + $script:searches + ' for ' + ($case | ConvertTo-Json -Compress -Depth 4)) }
+    }
+    # D10: nothing is left of an order. It never becomes an order for everything.
+    foreach ($left in @(@('KB5000001'),@('KB5000001')),@(@('KB5000009'),@())) {
+        foreach ($order in @($null,$null,''),@($null,@{$left[0][0]=$a},'latest'),@(@{$left[0][0]=(Get-Id $left[0][0])},$null,'')) {
+            $r = Invoke-Worker 'windows-update' $left[0] $order[0] $order[1] $order[2] $left[1]
+            if (@($script:calls | Where-Object { $_ -like 'install*' }).Count -or $r.state -ceq 'installed') { throw ('widened: ' + ($r | ConvertTo-Json -Compress -Depth 4)) }
+        }
+    }
     $r = Invoke-Worker 'windows-update' @() $null $null 'all'; Assert-Result 'all' $r 'installed' '' $false 'guard,isbusy,install KB5000001,install KB5000002'; Assert-Evidence 'all' $r 'KB5000001 7, KB5000002 1' ''
     $script:offers[1].Identity.UpdateID = 'x'; $r = Invoke-Worker 'windows-update' @() $null $null 'all'; if ($r.changes.complete -or @($r.changes.rows).Count) { throw 'An update without an identity leaves no complete list.' }
     $script:offers = @((New-Update 'KB5000001'),(New-Update 'KB5000002'))

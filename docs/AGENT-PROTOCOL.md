@@ -38,6 +38,8 @@ A job is offered as `{id, reservation, action, packages, excluded, deadline}` wi
 5. journal `executing`, then the operation
 6. journal `result`, then report until the server confirms
 
+The Linux agent writes more than that, and earlier. It saves `executing` and an active marker **before** it asks Guard, so that an interruption during the admission can never lead to a second start. `mutationStarted` is set and saved right before the separate executor is launched, although that one still scans, asks APK for its plan and takes the last look (start window, settings, Guard's status and hours, other package operations) before it starts the package manager. Both marks are careful assumptions for the recovery, no statement that a package was changed: what the result says comes from the executor, and a refusal by it is reported as one. The Windows engine journals in the order above, and its worker takes the last look before the first license, download or installation.
+
 Before step 4 a Linux agent asks Guard for its status (nothing is used up) and looks for other package operations. An interruption before step 4 ends as `CLAIM_ABANDONED`: nothing was executed. After step 5 a recorded result is reported; without one the outcome is `unknown` and the host holds itself (`OUTCOME_UNKNOWN`). Nothing is run twice. A restart is requested at most once and is verified by a new boot identity. Without one after ten minutes the job is `unknown` with `RESTART_NOT_OBSERVED`. The restart may still come, so the host holds itself: no job and no local upgrade, repair or removal until it has started again or a local administrator releases the hold.
 
 ### Attempts
@@ -92,7 +94,20 @@ Two more fields are evidence for the server. The text in `installed` is only for
 - `changes`: `{complete, rows}`, at most 500 rows and 28,000 bytes. Linux: `{id, to}` for every package that differs before and after the job, named as in the inventory; an empty `to` is a removal. WinGet: `{id, to, source}`. Windows Update: `{id, identity}`, the KB numbers as in the inventory. A list that is too long is sent as `complete: false` without rows. One row that identifies nothing, or a name twice, makes the server treat it as not complete.
 - `outcomes`: for each named package `{id, state, from?, to?}` with the state `updated`, `current`, `unchanged`, `other`, `offered`, `missing`, `held`, `source` or `unknown`. A list with a package that the job did not name is not stored.
 
-`packageOutput` is stored when the package manager has run: with a result without a code, and with `PACKAGE_MANAGER_FAILED`, `VERSION_NOT_CONFIRMED`, `SOURCE_NOT_CONFIRMED`, `PARTIAL_RESULT`, `PLAN_NOT_ALLOWED`, `LOCAL_POLICY_CHANGED`, `OUTCOME_UNKNOWN` and `LOCAL_OPERATION_FAILED`. The server removes control characters, addresses, values after words like password or token, bearer values and hexadecimal strings of 32 characters or more, and keeps the last 16,000 characters. With any other code it stores only that there was output.
+`packageOutput` is stored when the package manager has run: with a result without a code, and with `PACKAGE_MANAGER_FAILED`, `VERSION_NOT_CONFIRMED`, `SOURCE_NOT_CONFIRMED`, `PARTIAL_RESULT`, `PLAN_NOT_ALLOWED`, `PLAN_NOT_USABLE`, `LOCAL_POLICY_CHANGED`, `OUTCOME_UNKNOWN` and `LOCAL_OPERATION_FAILED`. For the two `PLAN_` codes it is the answer of a simulation: nothing was changed. The server removes control characters, addresses, values after words like password or token, bearer values and hexadecimal strings of 32 characters or more, and keeps the last 16,000 characters. With any other code it stores only that there was output.
+
+The pages, mails and reports translate state and code in one place (`jobStatus` in `public/model.js`). The stored values stay as they were sent.
+
+| Shown | State and code |
+|---|---|
+| Queued, Running | `waiting`, `running` |
+| Completed | `installed`, `verified`, `noop` |
+| Blocked | `action` with a code that is sent only before a package changes, or a job that never started; `missed` with the addition *start window missed* |
+| Failed | `failed` |
+| Result requires review | `action` with `PARTIAL_RESULT`, `VERSION_NOT_CONFIRMED`, `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` |
+| Action required | every other `action`: the report does not say whether the package manager had run |
+| Unknown · verification required | `unknown` |
+| Cancelled | `cancelled` |
 
 | Answer | Agent |
 |---|---|

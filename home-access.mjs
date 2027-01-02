@@ -10,7 +10,7 @@ export function security(db,config=process.env){
   authorize(principal){
    if(principal?.role!=='admin'||!principal.id)throw new InputError('Administrator session required',403);
   },
-  record(principal,method,path,status,subject=''){append.run(Date.now(),principal.id,principal.role,method,path,status,subject)},
+  record(principal,method,path,status,subject='',at=Date.now()){append.run(at,principal.id,principal.role,method,path,status,subject)},
   history(){return db.prepare('SELECT * FROM security_audit ORDER BY id DESC LIMIT 200').all()}
  };
 }

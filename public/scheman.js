@@ -1,7 +1,7 @@
-import {refreshed} from './workspace.js?v=3.4.3';
+import {refreshed} from './workspace.js?v=3.5.0';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { runStatus, intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobWait, noOutput, packageLines } from './model.js?v=3.4.3';
+import { runStatus, intentLabel, intentTexts, isDemoMode, jobAttempts, jobStates as states, jobStatus, jobWait, noOutput, outputTitle, packageLines } from './model.js?v=3.5.0';
 const demo = isDemoMode();
 const $ = q => document.querySelector(q);
 const e = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -166,7 +166,7 @@ function render() {
   }).join('');
   out.innerHTML = panel('Schedules','Start times use '+timeZone+'. Fixed lists are saved at creation. Dynamic groups resolve at each run.',
     plans?table(['Job','Package / KB','Hosts','Recurrence','Next start','Start window / limit','Status',''],plans):empty(selection.filtered?'No schedules match the filters.':'Create a schedule for patching or restarting hosts.'),false)+
-    panel('Run history',scopedHost?'Runs involving this host. Counts cover each full run. View host results to see the selected host.':'The latest 80 runs with results and installed packages for each host.',
+    panel('Run history',scopedHost?'Runs involving this host. Counts cover each full run. View host results to see the selected host.':'The latest 80 runs with results and installed packages for each host. Every job is in Operations, Job history.',
     runs?table(['Job','Start time','Latest start','Successful','Waiting','Running','Issues','Status',''],runs):empty(selection.filtered?'No runs for the selected schedules.':'No runs yet.'))+
     '<div id="run-results"></div>';
 }
@@ -183,7 +183,7 @@ async function results(run, requestedPage, background = false) {
   const filters='<form id="result-filter" class="filter-bar schedule-filters"><input type="search" name="query" maxlength="200" aria-label="Search host results" placeholder="Search hostname" value="'+e(resultSearch)+'">'+
     '<select name="state" aria-label="Result status">'+options(resultFilters,resultGroup)+'</select><button class="button" type="submit">Apply filters</button></form>';
   const lines = rows.map(r=>{
-    const [label,tone] = states[r.state] || [r.state,'neutral'];
+    const [label,tone] = jobStatus(r.state,r);
     const wait = jobWait(r,time), attempts = jobAttempts(r,deadline,time);
     const waiting = (wait?'<p class="inventory-notes">'+e(wait.text)+'</p>':'')+
       (attempts?'<p class="inventory-notes">'+e(attempts.summary)+'</p><details><summary>View attempts</summary><ul class="job-attempts">'+attempts.lines.map(line=>'<li>'+e(line)+'</li>').join('')+'</ul></details>':'');
@@ -200,7 +200,7 @@ async function results(run, requestedPage, background = false) {
       (r.report.outcomes?'<b>Selected packages</b><ul class="job-attempts">'+packageLines(r.report).map(line=>'<li>'+e(line)+'</li>').join('')+'</ul>':'')+
       (r.report.installed?'<b>Package changes</b><pre>'+e(r.report.installed)+'</pre>':'')+
       (['linux','windows-update','winget'].includes(r.channel) && r.action!=='reboot' && r.action!=='trivy'?
-        '<b>Package manager output</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
+        '<b>'+e(outputTitle(r.report))+'</b>'+(r.report.packageOutput?'<pre>'+e(r.report.packageOutput)+'</pre>':
           '<p>'+e(noOutput(r.report))+'</p>'):'')+'</details>' : wait || attempts ? '' : '—')+waiting+verification;
     return '<tr><td><a href="/?host='+encodeURIComponent(r.host)+'#hosts">'+e(r.hostname)+'</a></td><td>'+tag(wait?.label ?? label,tone)+(r.report?.reboot?' '+tag('Restart required','amber'):'')+
       '</td><td>'+time(r.started)+'</td><td>'+time(r.finished)+'</td><td class="schedule-results">'+detail+

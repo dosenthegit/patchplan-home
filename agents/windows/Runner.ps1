@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$Config, [switch]$InventoryOnly,
     [ValidateSet('claim','report','execute','reboot')][string]$GoWorker, [switch]$InventoryJson)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$agentVersion = '3.4.1'
+$agentVersion = '3.5.0'
 $script:runnerLog = $null
 $script:runnerStage = 'startup'
 $script:inventoryHash = ''
@@ -487,11 +487,25 @@ function New-Outcome([string]$Id, [string]$State, [string]$From='', [string]$To=
     if ($From) { $row.from = $From }; if ($To) { $row.to = $To }
     return $row
 }
-# One package that cannot be decided stops the whole job before anything starts.
-function New-RefusedResult([string]$Code, $Outcomes) {
-    $result = New-Result 'action' 'Not every selected package can be updated as approved. Nothing was started.' -Code $Code
-    $result.outcomes = @($Outcomes)
-    return $result
+# One package that cannot be decided stops the whole job before anything starts. The first one gives the reason.
+# $null: every package can be updated or is current.
+function Get-Refusal($Outcomes, [string]$Missing) {
+    $codes = @{held='PACKAGE_HELD';source='SOURCE_CHANGED';unknown='PACKAGE_STATUS_UNKNOWN';missing=$Missing}
+    foreach ($row in $Outcomes) {
+        if ($codes.ContainsKey($row.state)) {
+            $result = New-Result 'action' 'Not every selected package can be updated as approved. Nothing was started.' -Code $codes[$row.state]
+            $result.outcomes = @($Outcomes)
+            return $result
+        }
+    }
+    return $null
+}
+# The end of both channels: what was installed, what is left to say, and what became of each named package.
+function New-JobResult($Done, $Notes, [int]$Failures, [bool]$Reboot, [string]$Success, [string]$Nothing, $Rows, $Outcomes) {
+    $state = if ($Failures -and -not $Done.Count) {'failed'} elseif ($Notes.Count) {'action'} elseif ($Done.Count) {'installed'} else {'noop'}
+    $message = if ($Notes.Count) {$Notes -join "`n"} elseif ($Done.Count) {$Success} else {$Nothing}
+    $code = if ($state -eq 'action' -and $Done.Count -and @($Outcomes).Count) { 'PARTIAL_RESULT' } else { '' }
+    return Add-Evidence (New-Result $state $message ($Done -join "`n") $Reboot -Code $code) $Rows $Outcomes
 }
 function New-UnclearResult([string]$Message) { return New-Result 'action' ($Message + ' Nothing was started.') -Code 'CANDIDATE_UNCLEAR' }
 function New-ChangedResult { return New-Result 'action' 'This computer no longer offers the versions that the job is for. Nothing was started.' -Code 'CANDIDATE_CHANGED' }
@@ -505,10 +519,7 @@ function Get-HttpStatus($Exception) {
 }
 
 function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded = @()) {
-    if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'windows-update' $_) }).Count -gt 0) {
-        return New-Result 'failed' 'Invalid KB number.' -Code 'GUARD_PACKAGE_INVALID'
-    }
-    $versions = Get-JobVersions $Offer
+    $versions = Get-JobVersions $Offer; $sources = Get-JobSources $Offer
     if (-not (Test-JobVersions $versions $Packages)) { return New-UnclearResult 'The job does not say which updates of every KB it is for.' }
     $session = New-Object -ComObject Microsoft.Update.Session
     $session.ClientApplicationID = 'Patchplan'
@@ -518,9 +529,7 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
         return New-Result 'failed' ("Windows Update search returned code {0}." -f $search.ResultCode)
     }
     $selected = [Collections.Generic.List[object]]::new()
-    $matchesKb = @{}; $identities = @{}; $held = @{}
-    $sources = Get-JobSources $Offer
-    $latest = $sources.Count -gt 0
+    $identities = @{}; $held = @{} # by KB: the updates that are offered for it, and whether one of them is excepted
     for ($i=0; $i -lt $search.Updates.Count; $i++) {
         $update = $search.Updates.Item($i)
         $ids = @(foreach ($number in $update.KBArticleIDs) { 'KB' + $number })
@@ -529,23 +538,29 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
             $identity = Get-UpdateIdentity $update
             $selected.Add(@{update=$update; identity=$identity; ids=$ids; label=("$($ids -join ', ') $($update.Title)").Trim()})
             foreach ($kb in $ids) {
-                if (-not $matchesKb.ContainsKey($kb)) { $matchesKb[$kb] = $true; $identities[$kb] = [Collections.Generic.List[string]]::new() }
+                if (-not $identities.ContainsKey($kb)) { $identities[$kb] = [Collections.Generic.List[string]]::new() }
                 $identities[$kb].Add($identity)
             }
         }
     }
     # The job is for certain updates: exactly these are offered, no other one under the same KB.
     foreach ($kb in $versions.Keys) {
-        if (-not $matchesKb.ContainsKey($kb)) { continue } # installed or withdrawn: below
+        if (-not $identities.ContainsKey($kb)) { continue } # installed or withdrawn: below
         $now = Join-Identities $identities[$kb]
         if (-not $now) { return New-UnclearResult "Windows Update does not identify the updates of $kb." }
         if ($now -cne $versions[$kb]) { return New-ChangedResult }
     }
-    $missing = @($Packages | Where-Object { -not $matchesKb.ContainsKey($_) })
-    # An approved update that is not offered any more has to be installed. Then the rest of its KB can go on.
-    $outcomes = [Collections.Generic.List[object]]::new()
-    if ($missing.Count -gt 0 -or $latest) {
-        $existing = @{}; $installedIdentities = @{}
+    $missing = @($Packages | Where-Object { -not $identities.ContainsKey($_) })
+    # Approved updates by their UpdateID that are not offered any more. They have to be installed already.
+    $offeredIds = @{}; $approved = @{}; $gone = @{}
+    foreach ($kb in $sources.Keys) {
+        $approved[$kb] = @($sources[$kb] -split "`n" | Where-Object { $_ })
+        $offeredIds[$kb] = @(if ($identities.ContainsKey($kb)) { $identities[$kb] | ForEach-Object { ($_ -split '\.')[0] } })
+        $gone[$kb] = @($approved[$kb] | Where-Object { $_ -notin $offeredIds[$kb] })
+    }
+    # What is installed is asked only when the offers do not answer for the whole order: the search can take minutes.
+    $existing = @{}; $installedIdentities = @{}
+    if ($missing.Count -or @($gone.Values | Where-Object { $_.Count }).Count) {
         $installedSearch = $searcher.Search("IsInstalled=1 and Type='Software'")
         if ([int]$installedSearch.ResultCode -eq 2) {
             for ($i=0; $i -lt $installedSearch.Updates.Count; $i++) {
@@ -553,30 +568,25 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
                 foreach ($number in $update.KBArticleIDs) { $existing['KB' + $number] = $true; if ($identity) { $installedIdentities['KB' + $number + ' ' + $identity] = $true } }
             }
         }
-        if ($latest) {
-            $refusal = ''
-            foreach ($kb in $Packages) {
-                $approved = @($sources[$kb] -split "`n" | Where-Object { $_ })
-                $offeredIds = @(if ($identities.ContainsKey($kb)) { $identities[$kb] | ForEach-Object { ($_ -split '\.')[0] } })
-                $installedIds = @($installedIdentities.Keys | Where-Object { $_.StartsWith($kb + ' ') } | ForEach-Object { (($_ -split ' ')[1] -split '\.')[0] })
-                $gone = @($approved | Where-Object { $_ -notin $offeredIds -and $_ -notin $installedIds })
-                $state = if ($held.ContainsKey($kb)) { 'held' }
-                    elseif ($offeredIds -contains '') { 'unknown' }
-                    elseif ($offeredIds.Count) { if (@($offeredIds | Where-Object { $_ -notin $approved }).Count -or $gone.Count) { 'source' } else { 'offered' } }
-                    elseif (-not $existing.ContainsKey($kb)) { 'missing' }
-                    elseif ($gone.Count) { 'unknown' } else { 'current' }
-                $outcomes.Add((New-Outcome $kb $state))
-                $why = switch ($state) { 'held' { 'PACKAGE_HELD' } 'unknown' { 'PACKAGE_STATUS_UNKNOWN' } 'source' { 'SOURCE_CHANGED' } 'missing' { 'PACKAGE_STATUS_UNKNOWN' } default { '' } }
-                if ($why -and -not $refusal) { $refusal = $why }
-            }
-            if ($refusal) { return New-RefusedResult $refusal $outcomes }
-        }
-        # "Already installed" is said only about the updates that the job is for, not about their KB.
-        foreach ($kb in $missing) {
-            if ($versions.ContainsKey($kb) -and @($versions[$kb] -split "`n" | Where-Object { -not $installedIdentities.ContainsKey($kb + ' ' + $_) }).Count) { return New-ChangedResult }
-        }
-        $missing = @($missing | Where-Object { -not $existing.ContainsKey($_) })
     }
+    if ($sources.Count) {
+        $outcomes = @(foreach ($kb in $Packages) {
+            $installedIds = @($installedIdentities.Keys | Where-Object { $_.StartsWith($kb + ' ') } | ForEach-Object { (($_ -split ' ')[1] -split '\.')[0] })
+            $lost = @($gone[$kb] | Where-Object { $_ -notin $installedIds }).Count
+            New-Outcome $kb $(if ($held.ContainsKey($kb)) { 'held' }
+                elseif ($offeredIds[$kb] -contains '') { 'unknown' }
+                elseif ($offeredIds[$kb].Count) { if ($lost -or @($offeredIds[$kb] | Where-Object { $_ -notin $approved[$kb] }).Count) { 'source' } else { 'offered' } }
+                elseif (-not $existing.ContainsKey($kb)) { 'missing' }
+                elseif ($lost) { 'unknown' } else { 'current' })
+        })
+        $refusal = Get-Refusal $outcomes 'PACKAGE_STATUS_UNKNOWN'
+        if ($refusal) { return $refusal }
+    }
+    # "Already installed" is said only about the updates that the job is for, not about their KB.
+    foreach ($kb in $missing) {
+        if ($versions.ContainsKey($kb) -and @($versions[$kb] -split "`n" | Where-Object { -not $installedIdentities.ContainsKey($kb + ' ' + $_) }).Count) { return New-ChangedResult }
+    }
+    $missing = @($missing | Where-Object { -not $existing.ContainsKey($_) })
     $notes = [Collections.Generic.List[string]]::new()
     if ($missing.Count -gt 0) { $notes.Add('KB missing from both offered and installed updates: ' + ($missing -join ', ')) }
     $installed = [Collections.Generic.List[string]]::new()
@@ -652,14 +662,11 @@ function Invoke-WindowsUpdates($Offer, [string[]]$Packages, [string[]]$Excluded 
             return New-UnknownResult $notes $installed $requiresReboot
         }
     }
-    $state = if ($errors -and -not $installed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($installed.Count) {'installed'} else {'noop'}
-    $message = if ($notes.Count) {$notes -join "`n"} elseif ($installed.Count) {'Windows Update reported a successful installation.'} else {'None of the selected Windows updates needed installation.'}
-    $code = if ($state -eq 'action' -and $installed.Count -and @($Packages).Count) { 'PARTIAL_RESULT' } else { '' }
     $final = @(foreach ($kb in $Packages) {
-        if ($matchesKb.ContainsKey($kb)) { New-Outcome $kb $(if ([int]$doneKb[$kb] -eq $identities[$kb].Count) { 'updated' } else { 'unchanged' }) }
+        if ($identities.ContainsKey($kb)) { New-Outcome $kb $(if ([int]$doneKb[$kb] -eq $identities[$kb].Count) { 'updated' } else { 'unchanged' }) }
         elseif ($missing -contains $kb) { New-Outcome $kb 'missing' } else { New-Outcome $kb 'current' }
     })
-    return Add-Evidence (New-Result $state $message ($installed -join "`n") $requiresReboot -Code $code) $changes $final
+    return New-JobResult $installed $notes $errors $requiresReboot 'Windows Update reported a successful installation.' 'None of the selected Windows updates needed installation.' $changes $final
 }
 
 function Invoke-HiddenProcess([string]$Path, [string[]]$Arguments, [int]$TimeoutMs = -1) {
@@ -804,47 +811,35 @@ function Invoke-GoOperation([string]$Operation, $request) {
                 if ($status -ge 400 -and $status -le 599) { @{ok=$false;httpStatus=$status} } else { throw }
             }
         }
-        'reboot' {
-            # The engine has journaled the restart before this step and never repeats it. Guard
-            # admits the job here, once. null means that Windows accepted the restart request.
-            # A failure before the request is an explicit refusal: only a request that may have
-            # reached Windows is left open for the engine to observe.
+        # Both change the computer. The engine has journaled the step before and never repeats it. The executor lock is held
+        # for the whole step, never released early and never killed (H-10), and Guard admits the job here, once. What is
+        # refused before that says so; any exception after it makes the worker fail, and the engine then reports unknown
+        # and sets a hold (N-13).
+        { $_ -cin 'execute','reboot' } {
+            $restart = $Operation -ceq 'reboot'
+            $nothing = if ($restart) { ' No restart was requested.' } else { ' Nothing was started.' }
             try { $executorLock = Lock-Executor }
-            catch { return New-Result 'action' 'The local installation lock is not usable. No restart was requested.' -Code 'PACKAGE_STATE_UNREADABLE' }
-            if (-not $executorLock) { return New-Result 'action' 'Another installation step is still running. No restart was requested.' -Code 'PACKAGE_MANAGER_BUSY' }
+            catch { return New-Result 'action' ('The local installation lock is not usable.' + $nothing) -Code 'PACKAGE_STATE_UNREADABLE' }
+            if (-not $executorLock) {
+                if ($restart) { return New-Result 'action' ('Another installation step is still running.' + $nothing) -Code 'PACKAGE_MANAGER_BUSY' }
+                return New-BusyResult ('Another Patchplan installation step is running on this computer.' + $nothing)
+            }
             try {
-                if ($request.action -ne 'reboot' -or -not (Test-JobPackages $request)) {
-                    return New-Result 'action' 'Invalid restart job.' -Code 'GUARD_JOB_INVALID'
+                $kind = if ($restart) { 'reboot' } else { $settings.channel }
+                if ($request.action -cne $kind -or -not (Test-JobPackages $request) -or (-not $restart -and -not (Test-JobIntent $request))) {
+                    return New-Result 'action' ('The fields of the job do not fit together or what was approved.' + $nothing) -Code 'GUARD_JOB_INVALID'
                 }
                 try { $denial = Get-MaintenanceDenial $request } catch { $denial = 'LOCAL_POLICY_DENIED' }
                 if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
-                $code = Request-WindowsRestart
-                if ($code -ne 0) { return New-Result 'failed' ('shutdown.exe returned code ' + $code) -Code 'RESTART_FAILED' }
-                return $null
-            } finally { foreach ($lock in $executorLock) { $lock.Dispose() } }
-        }
-        'execute' {
-            # Held for the whole step; never released early, never killed (H-10). Validation
-            # failures before any change return an explicit action result. Any exception makes
-            # the worker fail, and the Go engine then reports unknown and sets a hold (N-13).
-            try { $executorLock = Lock-Executor }
-            catch { return New-Result 'action' 'The local installation lock is not usable. Nothing was started.' -Code 'PACKAGE_STATE_UNREADABLE' }
-            if (-not $executorLock) { return New-BusyResult 'Another Patchplan installation step is running on this computer. Nothing was started.' }
-            try {
-                if ($request.action -ne $settings.channel -or -not (Test-JobPackages $request)) {
-                    return New-Result 'action' 'Invalid job action or package list.' -Code 'GUARD_JOB_INVALID'
+                if ($restart) {
+                    # null means that Windows accepted the request. Only a request that may have reached Windows is left
+                    # open for the engine to observe.
+                    $code = Request-WindowsRestart
+                    if ($code -ne 0) { return New-Result 'failed' ('shutdown.exe returned code ' + $code) -Code 'RESTART_FAILED' }
+                    return $null
                 }
-                if (-not (Test-JobIntent $request)) { return New-Result 'action' 'The fields of the job do not fit what was approved. Nothing was started.' -Code 'GUARD_JOB_INVALID' }
-                $denial = Get-MaintenanceDenial $request
-                if ($denial) { return New-Result 'action' ('Local maintenance denied: '+$denial) -Code $denial }
-                $packages = [string[]]@($request.packages)
-                $excluded = @()
-                if ($request.PSObject.Properties['excluded'] -and $null -ne $request.excluded) { $excluded = [string[]]@($request.excluded) }
-                if ($settings.channel -eq 'windows-update') {
-                    Invoke-WindowsUpdates -Offer $request -Packages $packages -Excluded $excluded
-                } else {
-                    Update-SystemWinGetPackages -Offer $request -Packages $packages -Excluded $excluded
-                }
+                $job = @{Offer=$request;Packages=[string[]]@($request.packages);Excluded=[string[]]@(Get-Field $request 'excluded' | Where-Object { $null -ne $_ })}
+                if ($kind -ceq 'windows-update') { Invoke-WindowsUpdates @job } else { Update-SystemWinGetPackages @job }
             } finally { foreach ($lock in $executorLock) { $lock.Dispose() } }
         }
     }
@@ -878,9 +873,6 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
         -not $settings.PSObject.Properties['acceptWinget'] -or $settings.acceptWinget -ne $true) {
         return New-Result 'failed' 'SYSTEM and locally accepted WinGet agreements are required.'
     }
-    if (@($Packages).Count -gt 50 -or @($Excluded).Count -gt 2500 -or @(@($Packages)+@($Excluded) | Where-Object { $null -ne $_ -and -not (Test-PackageName 'winget' $_) }).Count -gt 0) {
-        return New-Result 'failed' 'Invalid WinGet package ID.' -Code 'GUARD_PACKAGE_INVALID'
-    }
     $versions = Get-JobVersions $Offer
     if (-not (Test-JobVersions $versions $Packages)) { return New-UnclearResult 'The job does not say which version of every program it is for.' }
     Import-PatchplanWinGetModule
@@ -893,28 +885,29 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
     }
     $sources = Get-JobSources $Offer
     if ($sources.Count) {
-        $refusal = ''
-        $first = @(foreach ($id in $Packages) {
-            $local = @($before | Where-Object { $_.Id -eq $id }); $why = ''; $target = ''; $now = ''
-            if ($id -in $Excluded) { $why = 'PACKAGE_HELD'; $state = 'held' }
-            elseif (-not $local.Count) { $why = 'PACKAGE_NOT_INSTALLED'; $state = 'missing' }
-            elseif ($local.Count -ne 1 -or -not $local[0].Source) { $why = 'PACKAGE_STATUS_UNKNOWN'; $state = 'unknown' }
+        $outcomes = @(foreach ($id in $Packages) {
+            $local = @($before | Where-Object { $_.Id -eq $id })
+            if ($id -in $Excluded) { New-Outcome $id 'held' }
+            elseif (-not $local.Count) { New-Outcome $id 'missing' }
+            elseif ($local.Count -ne 1 -or -not $local[0].Source) { New-Outcome $id 'unknown' }
             else {
-                $target = Get-TargetVersion $local[0]; $now = [string]$local[0].InstalledVersion
-                if ($local[0].IsUpdateAvailable) { if ($target -and [string]$local[0].Source -ceq $sources[$id]) { $state = 'offered' } else { $why = 'SOURCE_CHANGED'; $state = 'source' } }
-                elseif ($sources[$id] -and [string]$local[0].Source -cne $sources[$id]) { $why = 'SOURCE_CHANGED'; $state = 'source' }
-                elseif (Test-InstalledVersion $local[0] $target) { $state = 'current'; $target = $now }
-                else { $why = 'PACKAGE_STATUS_UNKNOWN'; $state = 'unknown' }
+                $target = Get-TargetVersion $local[0]; $now = [string]$local[0].InstalledVersion; $offered = $local[0].IsUpdateAvailable
+                # A program without an update may come without a source in the order.
+                $other = [string]$local[0].Source -cne $sources[$id] -and ($offered -or $sources[$id])
+                if ($other -or ($offered -and -not $target)) { New-Outcome $id 'source' $now $target }
+                elseif ($offered) { New-Outcome $id 'offered' $now $target }
+                elseif (Test-InstalledVersion $local[0] $target) { New-Outcome $id 'current' $now $now }
+                else { New-Outcome $id 'unknown' $now $target }
             }
-            if ($why -and -not $refusal) { $refusal = $why }
-            New-Outcome $id $state $now $target
         })
-        if ($refusal) { return New-RefusedResult $refusal $first }
+        $refusal = Get-Refusal $outcomes 'PACKAGE_NOT_INSTALLED'
+        if ($refusal) { return $refusal }
     }
     $rows = [Collections.Generic.List[object]]::new()
     $needsReboot = $false
     $failures = 0
-    if ($versions.Count -and -not (Test-WinGetVersionParameter)) { return New-UnclearResult 'The installed Microsoft.WinGet.Client cannot install a chosen version.' }
+    $choosesVersion = ($versions.Count -or $sources.Count) -and (Test-WinGetVersionParameter)
+    if ($versions.Count -and -not $choosesVersion) { return New-UnclearResult 'The installed Microsoft.WinGet.Client cannot install a chosen version.' }
     foreach ($id in $versions.Keys) {
         # One installed program with this ID, from the source of the order, with the ordered version as its newest or as the installed one.
         $version,$source = $versions[$id] -split "`n"
@@ -935,7 +928,7 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
         $status = ''; $why = ''; $now = @(); $update = $null
         $target = Get-TargetVersion $pkg
         # The version comes from the package object of this host, never from the server.
-        $chosen = @{}; if ($versions.ContainsKey($pkg.Id) -or $sources.Count -and (Test-WinGetVersionParameter)) { $chosen.Version = $target }
+        $chosen = @{}; if ($choosesVersion) { $chosen.Version = $target }
         try {
             $update = Update-WinGetPackage -PSCatalogPackage $pkg @chosen -Mode Silent -Scope System -AcceptPackageAgreements -Confirm:$false
             $status = [string](Get-Field $update 'Status')
@@ -963,9 +956,6 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
             return New-UnknownResult $notes $changed $needsReboot
         }
     }
-    $state = if ($failures -and -not $changed.Count) {'failed'} elseif ($notes.Count) {'action'} elseif ($changed.Count) {'installed'} else {'noop'}
-    $message = if ($notes.Count) {$notes -join "`n"} elseif ($changed.Count) {'WinGet reported version changes for system-installed applications.'} else {'No applicable system-wide upgrades were found.'}
-    $code = if ($state -eq 'action' -and $changed.Count -and @($Packages).Count) { 'PARTIAL_RESULT' } else { '' }
     $final = @(foreach ($id in $Packages) {
         $was = @($before | Where-Object { $_.Id -eq $id }); $old = if ($was.Count -eq 1) { [string]$was[0].InstalledVersion } else { '' }
         $done = @($rows | Where-Object { $_.id -eq $id })
@@ -975,7 +965,7 @@ function Update-SystemWinGetPackages($Offer, [string[]]$Packages, [string[]]$Exc
         elseif ($was.Count -eq 1 -and -not $was[0].IsUpdateAvailable) { New-Outcome $id 'unknown' $old }
         else { New-Outcome $id 'unchanged' $old $old }
     })
-    return Add-Evidence (New-Result $state $message ($changed -join "`n") $needsReboot -Code $code) $rows $final
+    return New-JobResult $changed $notes $failures $needsReboot 'WinGet reported version changes for system-installed applications.' 'No applicable system-wide upgrades were found.' $rows $final
 }
 
 function Assert-HomePrivatePath([string]$Path) {

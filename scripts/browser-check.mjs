@@ -11,10 +11,12 @@ import {request} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {navigation} from './browser-navigation.mjs';
+import {reviews} from './browser-reviews.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const origin = 'https://localhost:3000';
-const pages = ['/#overview', '/#hosts', '/#agents', '/#history', '/#guide', '/package-inventory', '/patches', '/vulnerabilities', '/schedules', '/operations', '/reports', '/settings'];
+const pages = ['/#overview', '/#hosts', '/#agents', '/#history', '/#guide', '/package-inventory', '/patches', '/patches?view=hosts', '/vulnerabilities', '/schedules', '/operations', '/operations?tab=jobs', '/reports', '/settings'];
 const work = mkdtempSync(join(tmpdir(), 'pph-browser-'));
 const until = async (what, check, seconds = 20) => {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) {
@@ -41,6 +43,7 @@ async function browser(spki) {
   await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
   const waiting = new Map(), problems = [], requests = [];
   let last = 0;
+  const page = {problems, requests, changes: [], paused: null}; // "paused" gets the requests that a check holds back
   socket.onmessage = ({data}) => {
     const m = JSON.parse(data);
     if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); return; }
@@ -48,7 +51,9 @@ async function browser(spki) {
     if (m.method === 'Runtime.exceptionThrown') problems.push('script error: ' + (p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
     if (m.method === 'Runtime.consoleAPICalled' && ['error', 'assert'].includes(p.type)) problems.push('console: ' + p.args.map(a => a.value ?? a.description).join(' '));
     if (m.method === 'Log.entryAdded' && p.entry.level === 'error' && p.entry.url !== origin + '/favicon.ico') problems.push('browser: ' + p.entry.text + ' ' + (p.entry.url ?? ''));
+    if (m.method === 'Fetch.requestPaused') page.paused(p);
     if (m.method === 'Network.responseReceived') requests.push(p.response.url.replace(origin, ''));
+    if (m.method === 'Network.requestWillBeSent' && !['GET', 'HEAD'].includes(p.request.method)) page.changes.push(p.request.method + ' ' + p.request.url.replace(origin, ''));
     if (m.method === 'Network.requestWillBeSent' && !/^(blob|data):/.test(p.request.url) && !p.request.url.startsWith(origin + '/')) problems.push('request outside the server: ' + p.request.url);
   };
   const send = async (method, params = {}) => {
@@ -68,7 +73,7 @@ async function browser(spki) {
     await send('Page.navigate', {url: origin + path});
     await until(path + ' loads', () => run('location.origin === ' + JSON.stringify(origin) + ' && document.readyState === "complete"').catch(() => false));
   };
-  return {send, run, open, problems, requests};
+  return Object.assign(page, {send, run, open});
 }
 
 async function visit(b, mode) {
@@ -143,7 +148,8 @@ async function main() {
   const code = await b.run(`(async () => { const w = await (await fetch('/api/workspace')).json();
     return (await (await fetch('/api/schedule/runner', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({host: w.data.hosts[0].id, channel: 'linux'})})).json()).token; })()`);
   const {token} = await agent('enroll', {channel: 'linux'}, code);
-  const report = async (source, candidate = '3.0.2') => { const answer = await agent('poll', {agentVersion: '3.4.1', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true, jobIntentV1: true,
+  const contact = {agentVersion: '3.5.0', agentApi: 1, reserveJob: true, jobAttemptsV1: true, jobVersionsV1: true, jobIntentV1: true};
+  const report = async (source, candidate = '3.0.2') => { const answer = await agent('poll', {...contact,
     inventory: {system: {os: 'Ubuntu 24.04 LTS'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [{id: 'openssl', name: 'openssl (amd64)', current: '3.0.1', candidate, source}], total: 1,
       installedPackages: {state: 'ok', total: 1, rows: [{name: 'openssl', installed: '3.0.1'}]}}}, token); assert.equal(answer.inventoryAccepted, true, JSON.stringify(answer)); };
   const dialog = async () => {
@@ -158,7 +164,7 @@ async function main() {
   await report('noble-updates');
   assert.match(await dialog(), /^Updates the selected packages to the latest version that the host allows when the job runs\. The version shown now can change\./, 'the latest allowed version is the default');
   await choose('exact');
-  assert.match(await b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")'), /^This orders exactly the offers shown here.*Action required\.$/);
+  assert.match(await b.run('[...document.querySelectorAll("#patch-latest, #patch-exact, #patch-older")].filter(p => !p.hidden).map(p => p.innerText).join(" ")'), /^This orders exactly the offers shown here.*Blocked\.$/);
   await report('noble-security');
   b.problems.length = 0;
   await submit();
@@ -176,6 +182,18 @@ async function main() {
   await submit();
   await until('the reviewed offer is ordered', () => b.run('/Patch job queued for 1 hosts/.test(document.querySelector("#patch-list-status")?.textContent)'));
   assert.deepEqual(b.problems, []);
+  // The host refuses it before anything changes. The history says so and shows the plan as a plan, as text and not as a page.
+  const job = await until('the job is offered', async () => (await agent('poll', contact, token)).job);
+  assert.equal((await agent('poll', {claim: {id: job.id, reservation: job.reservation}}, token)).accepted, true);
+  await agent('report', {id: job.id, reservation: job.reservation, state: 'action', code: 'PLAN_NOT_USABLE', message: 'x', packageOutput: 'OK: <img src=x onerror=alert(1)>', outcomes: [{id: 'openssl', state: 'unknown'}]}, token);
+  await b.open('/operations?tab=jobs&state=blocked');
+  await until('the job is in the history', () => b.run('/^\\s*Blocked browser · Linux · Installation/.test(document.querySelector("#job-rows summary")?.innerText)'));
+  await b.run('document.querySelector("#job-rows details").open = true');
+  await until('its plan is shown', () => b.run('/Plan of the package manager \\(a simulation, nothing was changed\\)\\s*OK: <img src=x/.test(document.querySelector("#job-rows").innerText)'));
+  await b.run(`(() => { const f = document.querySelector('#jobs form'); f.elements.state.value = 'failed'; f.requestSubmit(); })()`);
+  await until('the filter is used', () => b.run('document.querySelector("#job-note").innerText === "No jobs match."'));
+  assert.deepEqual(b.problems, []);
+  console.log('ok   the history of jobs shows what became of it');
   await b.open('/schedules');
   await until('the schedule names what was approved', () => b.run('/openssl\\s*Latest allowed version/.test(document.querySelector("#schedule-content")?.innerText)'));
   await b.run('document.querySelector("#create").click()');
@@ -185,6 +203,9 @@ async function main() {
   assert.match(await text('latest'), /latest version that the host allows.*3\.4\.1.*false/); assert.match(await text('exact'), /do not change during the run.*false/); assert.match(await text('all'), /whatever the host offers.*true/);
   await b.run('document.querySelector("#schedule-dialog").close()');
   console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
+
+  await reviews({b, until, origin, ca: readFileSync(at('cert.pem')), password, file: join(at('data'), 'patchplan-home.sqlite'), agent, token, log: () => log});
+  await navigation({b, until, origin, file: join(at('data'), 'patchplan-home.sqlite'), agent, login: () => login(password)});
 
   await b.run('localStorage.setItem("patchplan-mode", "demo")');
   await visit(b, 'sample data');

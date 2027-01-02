@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {timeZone} from './timezone.mjs';
 import {completeInventory,inventoryMaxAge,inventoryChangingStates,updateIdentity} from './inventory.mjs';
 import {applicationKey} from './windows-central.mjs';
+import {deviationCodes,jobKind,jobStatus,refusalCodes,reviewableCodes} from './public/model.js';
 
 const day=86400000;
 const civil=new Intl.DateTimeFormat('sv-SE',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -413,13 +414,11 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
        WHERE run_id=? AND host=? AND state='unknown'`).run(restart?'verified':'noop',message,now,job.run_id,runner.host);
     q("INSERT INTO host_agent_event(host,channel,recorded,kind,message) VALUES(?,?,?,'recovery',?)").run(runner.host,runner.channel,now,message);
   }
-  // --- What a host still has open ---------------------------------------------------------------------
+  // --- Jobs and matters to verify -----------------------------------------------------------------------
   //
-  // One rule for the Dashboard, Operations, the host card and the alerts. For every registered channel of a host
-  // and every kind of job (packages of that channel, restart) the newest job that did something decides: a success
-  // settles what came before it. A job that never started (missed, or refused by the server) is a problem of its
-  // own and settles nothing. A cancelled, waiting or running job says nothing about an earlier problem. An unknown
-  // outcome is no part of this: it always needs somebody and stops the host (see rolloutStatuses).
+  // Three things are kept apart (docs/MAINTENANCE.md, "Jobs, updates and verification"). A job keeps its own result
+  // for ever: no later job and no inventory changes or settles it. Which updates a host offers now comes from its
+  // latest complete inventory alone. A matter to verify stays until somebody has done what it asks for.
   //
   // Equal times are decided by the due time of the run and then by the order in which the runs were made.
   // The queries start at the newest rows, in the index ops_jobs, and read only as far back as the answer needs.
@@ -429,9 +428,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   const lanes="WITH lane AS MATERIALIZED (SELECT value->>0 AS host,value->>1 AS channel FROM json_each(?))";
   const laneList=rows=>JSON.stringify(rows.map(r=>[r.host,r.channel]));
   const key=r=>r.host+'|'+r.channel;
-  const did="(q.state IN ('installed','verified','noop') OR q.started IS NOT NULL AND q.state IN ('failed','action'))";
-  const didNot="(q.state='missed' OR q.started IS NULL AND q.state IN ('failed','action'))";
-  const problemStates=['failed','action','missed'];
+  const codeOf=q=>`CASE WHEN json_valid(${q}.report) THEN ${q}.report->>'$.code' END`;
   /** Only the rows of hosts that have ever had a job. The queries below need not ask for the others. */
   const withJobs=rows=>{const hosts=new Set(fixed(`WITH RECURSIVE ${hostSteps} SELECT id FROM step`).all().map(r=>r.id));return rows.filter(r=>hosts.has(r.host));};
   /** The newest job of each lane whatever became of it. One that runs or is not verified comes first. */
@@ -439,54 +436,149 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
     if(!rows.length)return new Map();
     const pick=(states,order)=>`(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
       WHERE q.host=lane.host AND q.channel=lane.channel AND q.state ${states} ${order} LIMIT 1)`;
-    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.started,q.finished,q.run_id,r.action FROM lane
+    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.started,q.finished,q.run_id,r.action,${codeOf('q')} AS code FROM lane
       JOIN schedule_result q ON q.rowid=coalesce(${pick("IN ('unknown','running')",newest.replace('q.finished','coalesce(q.finished,q.started,0)'))},${pick("NOT IN ('waiting','unknown','running')",newest)})
       JOIN schedule_run r ON r.id=q.run_id`).all(laneList(rows)).map(r=>[key(r),r]));
   }
   /** The newest package job of each lane that has started and ended. */
   function latestInstallations(rows){
     if(!rows.length)return new Map();
-    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.finished,q.run_id FROM lane
+    return new Map(fixed(`${lanes} SELECT q.host,q.channel,q.state,q.finished,q.run_id,${codeOf('q')} AS code FROM lane
       JOIN schedule_result q ON q.rowid=(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
         WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished IS NOT NULL AND q.started IS NOT NULL
           AND r.action IN ('linux','winget','windows-update') ${newest} LIMIT 1)`).all(laneList(rows)).map(r=>[key(r),r]));
   }
-  /** The time of the last complete and current inventory that offers nothing, or 0. */
-  const cleanTime=(row,now)=>row?.total===0 && completeInventory(row,now) ? row.received : 0;
-  // Only a boot after the end of a restart job proves it, only a clean inventory after the end of a package job.
-  const settled=(job,boot,clean)=>Boolean(job && problemStates.includes(job.state) && (job.action==='reboot' ? boot ?? 0 : clean() ?? 0)>job.finished);
-  const bootTimes=()=>new Map(fixed('SELECT host,boot FROM host_boot').all().map(r=>[r.host,r.boot]));
-  const rank=job=>problemStates.indexOf(job.state);
-  /** Map of host to its open problems, the most important first: failed, action, missed, then the newest.
-   *  "runners" are the registered channels to look at, "clean" gives the cleanTime of a host and channel.
-   *  "message" is for the Dashboard and the host card only. */
-  function openIssues(runners,clean,{host=null,boots=bootTimes()}={}){
-    const ends=new Set(), open=new Map();
-    const pick=condition=>`(SELECT q.rowid FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-      WHERE q.host=lane.host AND q.channel=lane.channel AND r.action=lane.channel AND ${condition} ${newest} LIMIT 1)`;
-    // What never started matters only when it is not older than the newest job that did something.
-    const jobs=`SELECT id FROM done UNION ALL SELECT ${pick(didNot+' AND q.finished>=lane.at')} FROM done lane`;
-    // A lane has few restarts among many package jobs, so those are found by their runs.
-    const restarts=condition=>`SELECT id FROM (SELECT q.rowid AS id,row_number() OVER (PARTITION BY q.host,q.channel ${newest}) AS place
-      FROM schedule_run r CROSS JOIN schedule_result q ON q.run_id=r.id
-      WHERE r.action='reboot' AND q.finished IS NOT NULL AND ${condition} ${host===null?'':'AND q.host=(SELECT host FROM lane)'}) WHERE place=1`;
-    if(!runners.length)return open;
-    const lane=new Set(runners.map(key));
-    for(const row of fixed(`${lanes}, newest AS MATERIALIZED (SELECT lane.host,lane.channel,${pick(did+' AND q.finished IS NOT NULL')} AS id FROM lane),
-        done AS MATERIALIZED (SELECT newest.*,coalesce(q.finished,0) AS at FROM newest LEFT JOIN schedule_result q ON q.rowid=newest.id)
-      SELECT q.host,q.channel,q.state,q.finished,r.action,${did} AS did,
-        CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message
-      FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-      WHERE q.rowid IN (${jobs} UNION ALL ${restarts(did)} UNION ALL ${restarts(didNot)}) ${newest}`).all(laneList(runners))){
-      const kind=key(row)+'|'+row.action;
-      if(!lane.has(key(row)) || ends.has(kind))continue;
-      if(row.did)ends.add(kind);
-      if(!problemStates.includes(row.state) || settled(row,boots.get(row.host),()=>clean(row.host,row.channel)))continue;
-      if(!open.has(row.host))open.set(row.host,[]);
-      open.get(row.host).push({channel:row.channel,action:row.action,state:row.state,finished:row.finished,message:row.message??''});
+  /** When a job of each lane failed last, if that was in the last seven days, whatever came after it. The index of the
+   *  times is read from the newest one back to the first that failed, and never further than those seven days. */
+  function lastFailures(rows,now){
+    if(!rows.length)return new Map();
+    return new Map(fixed(`${lanes} SELECT lane.host,lane.channel,(SELECT q.finished FROM schedule_result q INDEXED BY ops_jobs
+      WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished>=? AND q.state='failed' ORDER BY q.finished DESC,q.rowid DESC LIMIT 1) AS at FROM lane`).all(laneList(rows),now-7*day).filter(r=>r.at!==null).map(r=>[key(r),r.at]));
+  }
+  const inList=list=>list.map(s=>"'"+s+"'").join(',');
+  // Deviations are few and stay for ever, among any number of other jobs. This index holds only them, so that no page
+  // reads old reports. It is no data of its own: the schema stays 3, and 3.4.3 keeps it up to date without using it.
+  const deviates=q=>`${q}.state='action' AND ${codeOf(q)} IN (${inList(deviationCodes)})`;
+  if(!q("SELECT 1 FROM sqlite_master WHERE type='index' AND name='schedule_verify'").get())
+    db.exec(`CREATE INDEX schedule_verify ON schedule_result(host) WHERE ${deviates('schedule_result')}`.replaceAll('schedule_result.',''));
+  // --- Reviews: an administrator states that one deviation has been checked on the host ---
+  // A review is one row of ops_state for the one result with this run and host, and only for that as it was: with another
+  // channel, state, code or end it is about something else. It is written once and never replaced. The result itself, holds
+  // and jobs know nothing of it. What cannot be read counts for nothing: the deviation stays open and says so.
+  const reviewKey=q=>`'review:v1:'||json_array(${q}.run_id,${q}.host)`;
+  const isReview=q=>`json_type(s.value)='object' AND json_type(s.value,'$.version')='integer' AND s.value->>'$.version'=1
+    AND json_type(s.value,'$.run')='text' AND s.value->>'$.run'=${q}.run_id AND json_type(s.value,'$.host')='text' AND s.value->>'$.host'=${q}.host
+    AND s.value->>'$.channel' IS ${q}.channel AND s.value->>'$.code' IS ${codeOf(q)} AND ${q}.state='action'
+    AND json_type(s.value,'$.finished')='integer' AND s.value->>'$.finished'=${q}.finished AND json_type(s.value,'$.confirmed')='true'
+    AND json_type(s.value,'$.reviewedAt')='integer' AND s.value->>'$.reviewedAt'>0 AND json_type(s.value,'$.reviewedBy')='text' AND s.value->>'$.reviewedBy'<>''
+    AND coalesce(json_type(s.value,'$.comment'),'text')='text'`;
+  const reviewOf=(q,found,fault)=>`(SELECT CASE WHEN typeof(s.value)<>'text' OR NOT json_valid(s.value) THEN ${fault} WHEN ${isReview(q)} THEN ${found} ELSE ${fault} END FROM ops_state s WHERE s.key=${reviewKey(q)})`;
+  /** SQL for 1: reviewed, 2: a review that cannot be used, null: none. */
+  const reviewed=q=>reviewOf(q,1,2);
+  /** SQL for who reviewed the deviation and when, as JSON, or null. Only the details of a single result have the comment. */
+  const reviewText=(q,comment=false)=>`CASE WHEN ${deviates(q)} THEN ${reviewOf(q,`json_object('at',s.value->'$.reviewedAt','by',s.value->>'$.reviewedBy'${comment?",'comment',s.value->>'$.comment'":''})`,`'{"unreadable":true}'`)} END`;
+  const reviewFrom=text=>{if(text===null||text===undefined)return undefined;const {comment,...r}=JSON.parse(text);return comment?{...r,comment}:r;};
+  const id=(v,max=200)=>typeof v==='string'&&v.trim()!==''&&[...v].length<=max&&v.isWellFormed()&&!/\p{Cc}/u.test(v);
+  function reviewComment(raw){
+    if(raw===undefined)return undefined;
+    const v=typeof raw==='string'?raw.replace(/\r\n?/g,'\n').trim():null;
+    // No control characters but line breaks and tabs, and none that turn the direction of the text around it.
+    if(v===null||[...v].length>500||!v.isWellFormed()||/[\u202a-\u202e\u2066-\u2069]|(?![\n\t])\p{Cc}/u.test(v))throw new ErrorType('The comment can have up to 500 characters of plain text.');
+    return v||undefined;
+  }
+  /** Saves one review and its entry in the audit together. "transaction" makes both visible at once or neither. */
+  function review(body,principal,transaction,audit){
+    if(principal?.role!=='admin'||typeof principal.id!=='string'||!principal.id)throw new ErrorType('Administrator session required',403);
+    const fields=['run','host','channel','code','finished','confirmed','comment'];
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k))||![body.run,body.host,body.channel,body.code].every(v=>id(v))||
+      !Number.isSafeInteger(body.finished)||body.finished<=0||body.confirmed!==true)throw new ErrorType('Select one result and confirm that you have checked it on the host.');
+    const {run,host,channel,code,finished}=body,comment=reviewComment(body.comment);
+    try{return transaction(()=>{
+      if(!workspace().hosts.some(h=>h.id===host))throw new ErrorType('Host not found.',404);
+      const row=fixed(`SELECT q.channel,q.state,q.finished,${codeOf('q')} AS code,${reviewed('q')} AS reviewed,${reviewText('q')} AS review FROM schedule_result q WHERE q.run_id=? AND q.host=?`).get(run,host);
+      if(!row)throw new ErrorType('Job result not found.',404);
+      if(row.state!=='action'||row.channel!==channel||row.code!==code||row.finished!==finished)throw new ErrorType('This result has changed since the page was loaded. Nothing was saved. Reload the list.',409);
+      if(!reviewableCodes.includes(code))throw new ErrorType('A result like this one cannot be marked as reviewed.',409);
+      const done=(status,{at,by})=>({status,reviewedAt:at,reviewedBy:by});
+      if(row.reviewed===1)return done('already_reviewed',reviewFrom(row.review));
+      if(row.reviewed!==null)throw new ErrorType('The saved review of this result cannot be read. It is kept as it is, and the result stays open.',409);
+      const now=clock(),value=JSON.stringify({version:1,run,host,channel,code,finished,confirmed:true,reviewedAt:now,reviewedBy:principal.id,comment});
+      q(`INSERT INTO ops_state(key,value) SELECT ${reviewKey('q')},? FROM schedule_result q WHERE q.run_id=? AND q.host=?`).run(value,run,host);
+      if(q(`SELECT ${reviewed('q')} AS r FROM schedule_result q WHERE q.run_id=? AND q.host=?`).get(run,host).r!==1)throw Error('the review was not stored');
+      audit(principal,'REVIEW','/api/schedule/review-deviation',200,JSON.stringify({run,host,channel,code,finished}),now);
+      return done('reviewed',{at:now,by:principal.id});
+    });}catch(error){
+      if(error instanceof ErrorType)throw error;
+      console.error('PPH_REVIEW: a review could not be saved ('+(error.code||'error')+').');
+      throw new ErrorType('The review could not be saved. Reload the list before you try again.',503);
     }
-    for(const list of open.values())list.sort((a,b)=>rank(a)-rank(b)); // stable: the newest first within a state
-    return open;
+  }
+  /** Map of host to what somebody has to verify there, each with the job that it is about: an unknown outcome, which
+   *  stops the host until it is released, and a job that ended with a verification deviation, until an administrator has
+   *  reviewed that one. Nothing else takes one away: neither a later job nor an inventory says anything about it. "host": only that one. */
+  function matters(host=null){
+    const steps=host===null?hostSteps:'step(id) AS (VALUES (?1))', found=new Map();
+    for(const row of fixed(`WITH RECURSIVE ${steps}, deviation(id,review) AS MATERIALIZED (
+        SELECT q.rowid,coalesce(${reviewed('q')},0) FROM schedule_result q INDEXED BY schedule_verify WHERE ${deviates('q')} ${host===null?'':'AND q.host=?1'}),
+      open(id,review) AS MATERIALIZED (SELECT q.rowid,NULL FROM step CROSS JOIN schedule_result q ON q.host=step.id AND q.state='unknown' AND q.channel<>'trivy'
+        UNION ALL SELECT id,review FROM deviation WHERE review<>1)
+      SELECT q.host,q.channel,q.state,q.finished,q.run_id AS run,r.name,r.action,${codeOf('q')} AS code,CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,open.review
+      FROM open CROSS JOIN schedule_result q ON q.rowid=open.id CROSS JOIN schedule_run r ON r.id=q.run_id
+      ORDER BY q.state='unknown' DESC,q.finished DESC,q.rowid DESC`).all(...host===null?[]:[host])){
+      const {host:id,message,review,...rest}=row, deviation=row.state!=='unknown';
+      if(!found.has(id))found.set(id,[]);
+      found.get(id).push({...rest,kind:deviation?'deviation':'unknown',message:message??'',
+        ...deviation&&{reviewable:review===0&&reviewableCodes.includes(row.code)&&Number.isSafeInteger(row.finished)&&row.finished>0,...review>0&&{reviewFault:true}}});
+    }
+    return found;
+  }
+  /** What a page of 3.4.3 that is still open in a browser asks for. It shows an unknown outcome by itself. */
+  const openIssues=list=>(list??[]).filter(m=>m.kind==='deviation').map(({channel,action,state,finished,message})=>({channel,action,state,finished,message}));
+  // --- Jobs that ended badly, as events for the alerts ---
+  // An event is one job of one host that ended in one way at one time. Later jobs and inventories do not touch it.
+  const mailTime=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'short'});
+  const named=rows=>{
+    const names=rows.length?new Map(workspace().hosts.map(h=>[h.id,h.name])):null;
+    return rows.map(({id,finished,...job})=>({id,finished,line:[names.get(job.host)??job.hostname,job.channel,
+      jobKind(job)+' '+jobStatus(job.state,job)[0].toLowerCase(),job.name.replace(/[\x00-\x1f\x7f]/g,' '),mailTime.format(finished)].join(' · ')+
+      (job.state==='unknown'?' · Verify the host before it is released.':'')}));
+  };
+  const eventId="json_array(q.host,q.channel,q.state||'-'||q.finished,q.run_id)";
+  const eventRows=(from,where)=>`SELECT ${eventId} AS id,q.host,q.hostname,q.channel,q.state,q.started,q.finished,r.name,r.action,${codeOf('q')} AS code
+    FROM ${from} JOIN schedule_run r ON r.id=q.run_id WHERE ${where} ORDER BY q.finished,q.rowid`;
+  const events={
+    /** The oldest that ended at or after "from", without the "known" ones. */
+    since:(from,known,limit)=>named(fixed(`WITH RECURSIVE ${hostSteps} ${eventRows(`step CROSS JOIN json_each('["linux","windows-update","winget"]') c CROSS JOIN schedule_result q ON q.host=step.id AND q.channel=c.value AND q.finished>=?`,
+      `q.state IN ('failed','action','unknown') AND ${eventId} NOT IN (SELECT value FROM json_each(?))`)} LIMIT ?`).all(from,JSON.stringify(known),limit)),
+    /** What an alert of 3.4.3 was about. It did not name the job, so several can fit. */
+    of:(host,channel,state,finished)=>named(fixed(eventRows('schedule_result q','q.host=? AND q.channel=? AND q.finished=? AND q.state=?')).all(host,channel,finished,state)),
+    /** Every unknown outcome that nobody has verified yet. */
+    unknown:()=>named(fixed(eventRows('schedule_result q',`q.channel<>'trivy' AND q.finished IS NOT NULL AND q.rowid IN (${resultsIn('unknown')})`)).all()),
+    now:clock
+  };
+  // --- The history of jobs: every result that ended, page by page ---
+  const jobGroups={all:'1',completed:"q.state IN ('installed','verified','noop')",failed:"q.state='failed'",unknown:"q.state='unknown'",cancelled:"q.state='cancelled'",
+    blocked:`(q.state='missed' OR q.state='action' AND (q.started IS NULL OR ${codeOf('q')} IN (${inList(refusalCodes)})))`,
+    review:`(q.state='action' AND q.started IS NOT NULL AND coalesce(${codeOf('q')},'') NOT IN (${inList(refusalCodes)}))`,
+    deviations:`(${deviates('q')})`};
+  const jobPage=50;
+  /** One page, the newest first. "before" is the position that the page before it gave, so a job that ends meanwhile
+   *  moves nothing. Each lane is read only until it has filled the page; a search reads on until it finds enough. */
+  function jobs({host='',channel='',group='all',search='',from=0,to=null,before=''}={}){
+    const channels=['linux','windows-update','winget'], position=/^(\d{1,15}):(\d{1,15})$/.exec(before);
+    if(!Object.hasOwn(jobGroups,group)||channel&&!channels.includes(channel)||before&&!position||![from,to??0].every(Number.isSafeInteger))throw new ErrorType('Select a valid job filter.');
+    const [at,row]=position?position.slice(1).map(Number):[to??Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER];
+    const rows=fixed(`WITH RECURSIVE ${host?'step(id) AS (VALUES (?1))':hostSteps}, lane AS MATERIALIZED (SELECT step.id AS host,c.value AS channel FROM step CROSS JOIN json_each(?2) c WHERE step.id IS NOT NULL),
+        page AS MATERIALIZED (SELECT j.value AS id FROM lane CROSS JOIN json_each((SELECT json_group_array(id) FROM (SELECT q.rowid AS id FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
+          WHERE q.host=lane.host AND q.channel=lane.channel AND q.finished BETWEEN ?3 AND ?4 AND (q.finished<?4 OR q.rowid<=?5) AND ${jobGroups[group]}
+            AND (?6='' OR instr(lower(q.hostname||' '||r.name||' '||r.packages||' '||coalesce(q.report,'')),lower(?6)))
+          ORDER BY q.finished DESC,q.rowid DESC LIMIT ${jobPage+1}))) j)
+      SELECT q.rowid AS position,q.run_id AS run,q.host,q.hostname,q.channel,q.state,q.started,q.finished,r.name,r.action,r.packages,r.intent,${codeOf('q')} AS code,
+        CASE WHEN json_valid(q.report) THEN q.report->>'$.message' END AS message,${reviewText('q')} AS review
+      FROM page JOIN schedule_result q ON q.rowid=page.id JOIN schedule_run r ON r.id=q.run_id ORDER BY q.finished DESC,q.rowid DESC LIMIT ${jobPage+1}`)
+      .all(host,JSON.stringify(channel?[channel]:channels),from,at,row,search);
+    const more=rows[jobPage];
+    return {rows:rows.slice(0,jobPage).map(({position,packages,review,...r})=>({...r,packages:JSON.parse(packages),review:reviewFrom(review)})),next:more?more.finished+':'+more.position:null};
   }
   function health(now=clock()){
     const data=workspace(), config=settings(), byId=new Map(data.hosts.map(h=>[h.id,h]));
@@ -508,24 +600,19 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
         AND q.finished>i.received AND q.state IN (${inventoryChangingStates})) outdated
       FROM runner_inventory i`).all();
     const scans=new Map(inventory.map(r=>[key(r),r]));
-    const worked=withJobs(active), jobs=latestJobs(worked), installs=latestInstallations(worked), boots=bootTimes();
+    const worked=withJobs(active), jobs=latestJobs(worked), installs=latestInstallations(worked), failures=lastFailures(worked,now), open=matters();
     const age=new Map(q(`SELECT host,channel,min(first_seen) oldest,count(*) outstanding,
       sum(first_seen<=? - (CASE WHEN security THEN ? ELSE ? END)*86400000) overdue FROM offer_history WHERE resolved IS NULL GROUP BY host,channel`)
       .all(now,config.securityDays,config.days).map(r=>[key(r),r]));
-    const contact=new Map(active.map(r=>[key(r),r.last_seen]));
-    const clean=(host,channel)=>{const row=scans.get(host+'|'+channel);
-      return cleanTime(row&&{...row,active:contact.get(host+'|'+channel)>=row.received,after_patch:!row.outdated},now);};
-    const open=openIssues(worked.filter(r=>!r.missing),clean,{boots}), done=(r,job)=>settled(job,boots.get(r.host),()=>clean(r.host,r.channel));
     return active.filter(r=>byId.has(r.host)).map(r=>{
-      const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),last=installs.get(key(r)),a=age.get(key(r));
+      const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),last=installs.get(key(r)),a=age.get(key(r)),verify=(open.get(r.host)??[]).filter(m=>m.channel===r.channel);
       const contact=r.missing?'Missing':!r.last_seen?'Never':now-r.last_seen>(data.threshold||48)*3600000?'Offline':'Reporting';
       const scan=row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':row?.scan_error_at?'Failed':!row?.received?'Missing':row.outdated?'Rescan needed':
         now-row.received>inventoryMaxAge?'Stale':row.update_state!=='ok'?row.update_state:row.truncated||row.coverage==='partial'?'Limited':'Current';
       return {id:h.id,name:h.name,team:h.team,system:h.system,group:h.group,channel:r.channel,contact,seen:r.last_seen,scan,truncated:row?.truncated===1,
         received:row?.received,packages:row?.collected,total:row?.expected,coverage:row?.coverage,offers:row?.offers,reported:row?.total,
-        installation:last?.state,installationResolved:done(r,last&&{...last,action:r.channel}),installedAt:last?.finished,
-        job:job?.state||'None',jobAction:job?.action,jobResolved:done(r,job),jobTime:job?.finished||job?.started,jobIsInstallation:Boolean(job&&job.run_id===last?.run_id),
-        openIssues:(open.get(r.host)??[]).filter(issue=>issue.channel===r.channel).map(({state,action,finished})=>({state,action,finished})),scanFailedAt:row?.scan_error_at??undefined,
+        installation:last?.state,installationCode:last?.code??undefined,installedAt:last?.finished,job:job?.state||'None',jobCode:job?.code??undefined,jobStarted:job?.started,jobAction:job?.action,jobTime:job?.finished||job?.started,
+        matters:verify.map(({message,...m})=>m),openIssues:openIssues(verify),failedAt:failures.get(key(r)),scanFailedAt:row?.scan_error_at??undefined,
         overdue:a?.overdue||0,oldest:a?Math.floor((now-a.oldest)/day):null,
         window:windowOpen(h,config.windows,now)};
     });
@@ -542,7 +629,7 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
       SELECT *,count(*) OVER() AS total FROM due WHERE deadline<=? ORDER BY deadline,host,package LIMIT 500`)
       .all(s.securityDays,s.days,clock());
   }
-  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,withJobs,openIssues,cleanTime,settled,latestInstallations,history,save(s){
+  return {overdue,bind,bindLatest,latestOffer,order,candidate,compare,intend,doubt,expected,exact:ofExact,remember,version,settings,permitted,track,observe,health,matters,review,reviewText,reviewFrom,openIssues,jobs,events,latestInstallations,history,save(s){
     if(lockedPolicy)throw new ErrorType('Server policy is deployment-managed. Recreate the container to change it.',403);
     if(!validateSettings(s))throw new ErrorType('Check the policy values, recipients and maintenance days.');
     const current=settings();

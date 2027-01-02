@@ -15,12 +15,14 @@ import {defaults} from '../operations.mjs';
 import {policyDocument} from '../server-lock.mjs';
 
 const hour=3600000,minute=60000;
+// No job has ended. What the alerts make of jobs is tested with a real schedule in job-queue.test.mjs.
+const events={since:()=>[],of:()=>[],unknown:()=>[],now:()=>Date.now()};
 function setup(t,settings={}){
   const root=mkdtempSync(join(tmpdir(),'pph-backup-'));
   const db=openDatabase(join(root,'patchplan-home.sqlite'));
   t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
   const f={root,db,folder:join(root,'backups'),settings:{...defaults,...settings},mails:[],mono:0};
-  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[]}};
+  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,events,health:()=>[]}};
   f.start=()=>f.service=service(db,root,schedule,{notify:async(to,text)=>{f.mails.push(text);return to;}},{monotonic:()=>f.mono});
   f.files=()=>existsSync(f.folder)?readdirSync(f.folder).sort():[];
   f.tick=async ms=>{t.mock.timers.tick(ms);f.mono+=ms;f.service.tick();await f.service.stop();return f.service.status();};
@@ -135,7 +137,7 @@ test('the database refuses every write during a full disk: no unhandled error, o
   const logs=['error','warn'].map(k=>t.mock.method(console,k,()=>{})),unhandled=[];
   const seen=e=>unhandled.push(e);process.on('unhandledRejection',seen);t.after(()=>process.off('unhandledRejection',seen));
   const refuse=new Set(['b@example.org']),sent=[];
-  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[]}};
+  const schedule={rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,events,health:()=>[]}};
   const start=()=>service(f.db,f.root,schedule,{notify:async to=>{const ok=to.filter(r=>!refuse.has(r));sent.push(...ok);return ok;}},{monotonic:()=>f.mono});
   let s=start();
   const tick=async ms=>{
@@ -198,7 +200,7 @@ function mailing(t,f){ // like the server: nobody waits for a tick; each message
   const unhandled=[],seen=e=>unhandled.push(e);process.on('unhandledRejection',seen);t.after(()=>process.off('unhandledRejection',seen));
   const m={refuse:new Set(),sent:[],unhandled,hosts:[],restart:[],fail:{}};
   const reads=(name,value)=>()=>{if(m.fail[name])throw Object.assign(Error('disk I/O error'),{code:'ERR_SQLITE_ERROR'});return value();};
-  const schedule={rebootRequiredHosts:reads('restart',()=>m.restart),ops:{settings:()=>f.settings,health:reads('health',()=>m.hosts)}};
+  const schedule={rebootRequiredHosts:reads('restart',()=>m.restart),ops:{settings:()=>f.settings,events,health:reads('health',()=>m.hosts)}};
   m.start=()=>m.service=service(f.db,f.root,schedule,{notify:async(to,text)=>{
     const ok=to.filter(r=>!m.refuse.has(r));for(const r of ok)m.sent.push(r[0]+': '+text);return ok;
   }},{monotonic:()=>f.mono});
@@ -307,7 +309,7 @@ test('the database comes back while a message is on its way: the earlier alerts 
   f.db.prepare("INSERT INTO ops_state VALUES('backupFailure',?)").run(JSON.stringify({at:old,since:old}));
   f.db.exec('ALTER TABLE ops_state RENAME TO gone');disk.full=true;
   let answer;const sent=[];
-  const s=service(f.db,f.root,{rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,health:()=>[host]}},
+  const s=service(f.db,f.root,{rebootRequiredHosts:()=>[],ops:{settings:()=>f.settings,events,health:()=>[host]}},
     {notify:(to,text)=>{sent.push(text);return new Promise(r=>answer=()=>r(to));}},{monotonic:()=>f.mono});
   const tick=()=>{t.mock.timers.tick(minute);f.mono+=minute;s.tick();};
   tick();
@@ -358,7 +360,7 @@ test('the clock is set back while the service runs: ticks, plan and five-minute 
 
 test('one tick a minute by measured time, however often the server asks and wherever the clock goes',async t=>{
   clock(t);const f=setup(t,{alerts:'ops@example.org'});let asked=0;
-  const s=service(f.db,f.root,{rebootRequiredHosts:()=>{asked++;return [];},ops:{settings:()=>f.settings,health:()=>[]}},{notify:async to=>to},{monotonic:()=>f.mono});
+  const s=service(f.db,f.root,{rebootRequiredHosts:()=>{asked++;return [];},ops:{settings:()=>f.settings,events,health:()=>[]}},{notify:async to=>to},{monotonic:()=>f.mono});
   for(let i=0;i<60;i++){ // ten minutes of the server's ten seconds, with the clock two days back after the first
     s.tick();await s.stop();
     f.mono+=10000;t.mock.timers.setTime(Date.now()+10000-(i===6?48*hour:0));
