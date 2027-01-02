@@ -28,6 +28,15 @@ test('polling is single-flight, adaptive, pauses hidden/editing, and resumes imm
   stop();assert.equal(f.timers.size,0);
 });
 
+test('a page is told when its refresh is paused, fails and works again',async()=>{
+  const f=setup(),states=[];f.doc.dispatchEvent=e=>states.push(e.type+' '+e.detail);
+  let fail=false;
+  const stop=startAutoRefresh(async()=>{if(fail)throw Error('offline');},()=>5000,f.env);
+  f.edit(true);await f.invoke();assert.equal(f.delay(),5000,'it tries again at the usual pace');
+  f.edit(false);await f.invoke();fail=true;await f.invoke();fail=false;await f.invoke();stop();
+  assert.deepEqual(states,['paused','ok','failed','ok'].map(s=>'patchplan-refresh '+s));
+});
+
 test('failures back off to bounded delay and successful request restores normal cadence',async()=>{
   const f=setup();let fail=true;
   const stop=startAutoRefresh(async()=>{if(fail)throw Error('offline');},()=>15000,f.env);
@@ -40,8 +49,12 @@ test('failures back off to bounded delay and successful request restores normal 
 
 test('unchanged markup is not replaced; externally changed DOM is refreshed',()=>{
   let html='',writes=0;
-  const el={get innerHTML(){return html;},set innerHTML(value){html=value;writes++;}};
+  const el={childNodes:[],get innerHTML(){return html;},set innerHTML(value){html=value;writes++;el.childNodes=[{parentNode:el}];}};
   refreshMarkup(el,'<p>Ready</p>');refreshMarkup(el,'<p>Ready</p>');
   assert.equal(writes,1);
-  html='other';refreshMarkup(el,'<p>Ready</p>');assert.equal(writes,2);
+  el.childNodes[0].parentNode=null;el.childNodes=[{parentNode:el}];html='other';refreshMarkup(el,'<p>Ready</p>');assert.equal(writes,2);
+  // The page adds tools to a table and sorts it. That is not a change of the data.
+  html='<details>Table options</details><p>Ready</p>';el.childNodes.unshift({parentNode:el});
+  refreshMarkup(el,'<p>Ready</p>');assert.equal(writes,2);
+  refreshMarkup(el,'<p>Changed</p>');assert.equal(writes,3);
 });

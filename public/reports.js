@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.5.0';
+import {refreshed,change,keepOption,stale} from './workspace.js?v=3.5.1';
 import { timeZone } from '/workspace-timezone.js';
 import { isDemoMode } from './model.js';
 
@@ -16,11 +16,13 @@ const states = {sending:['Sending','blue'],sent:['Accepted by SMTP','green'],par
 const dialog = $('#report-dialog');
 const output = $('#report-content');
 const message = text=>{$('#report-message').textContent=text;};
-let data, submitAction;
+let data, submitAction, sequence=0, loadedAt=0;
+/** Reading again failed. What was done before that is said first, because it stands. */
+const readFailed=(error,done='')=>message([done,stale('the reports',loadedAt),error.message].filter(Boolean).join(' '));
 
 async function request(path='',body) {
-  const options=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
-  const response=await fetch(reportApi+path,options);
+  if (body) return change(reportApi+path,body);
+  const response=await fetch(reportApi+path);
   const payload=await response.json();
   if (!response.ok) throw new Error(payload.message || 'The request failed.');
   return payload;
@@ -56,8 +58,12 @@ function renderDemoReports() {
 }
 
 async function refresh() {
-  data=await request();
-    refreshed();
+  const mine=++sequence;
+  let next;
+  try { next=await request(); } catch(error) { if (mine===sequence) throw error; return; }
+  if (mine!==sequence) return;
+  data=next;
+  loadedAt=Date.now();refreshed(loadedAt);
   $('#new-report').hidden=!(demo || data.canManage);
   if (demo) { renderDemoReports(); return; }
   const summary=data.smtp.configured ? 'Reports are sent from '+data.smtp.name+' <'+data.smtp.from+'> ('+data.smtp.mode.toUpperCase()+').' :
@@ -99,7 +105,7 @@ function reportFields(report) {
     const os=report.kind==='winget'?'Windows':report.kind==='vulnerabilities'?'Linux':report.scope.os;
     const choices=key==='distribution' ? distributionChoices(os) : data.options[key] ?? [];
     const values=[...new Set([...choices,report.scope[key]].filter(Boolean))];
-    return field(label,select(key,[['All',''],...values.map(v=>[v,v])],report.scope[key]||''));
+    return field(label,select(key,[['All',''],...values.map(v=>[choices.includes(v)?v:v+' (not in current list)',v])],report.scope[key]||''));
   }).join('');
   const hostNames=new Map((data.options.hosts??[]).map(host=>[host.id,host.name]));
   const selected=new Set(report.scope.hosts??[]);
@@ -120,10 +126,9 @@ function syncReportFields(resetDistribution = false) {
   fields.os.closest('label').hidden=vulnerability || fields.kind.value==='winget';
   if (resetDistribution) {
     const os=vulnerability?'Linux':fields.kind.value==='winget'?'Windows':fields.os.value;
-    const choices=distributionChoices(os);
     const previous=fields.distribution.value;
-    fields.distribution.replaceChildren(new Option('All',''),...choices.map(value=>new Option(value,value)));
-    fields.distribution.value=choices.includes(previous)?previous:'';
+    fields.distribution.replaceChildren(new Option('All',''),...distributionChoices(os).map(value=>new Option(value,value)));
+    keepOption(fields.distribution,previous); // a distribution that does not fit gives no hosts, never all of them
   }
   const hostById=new Map((data.options.hosts??[]).map(host=>[host.id,host]));
   const os=vulnerability?'Linux':fields.kind.value==='winget'?'Windows':fields.os.value;
@@ -144,7 +149,7 @@ function syncReportFields(resetDistribution = false) {
       (checkbox.checked && !matches?' · Excluded by current scope':'');
   }
   dialog.querySelector('#report-host-count').textContent=selected?
-    included+' of '+selected+' selected hosts included':matching+' hosts in scope · Search only filters this list';
+    included+' of '+selected+' selected hosts included':matching+' hosts in scope · Search only filters this list'+(matching?'':'. Choose another scope, or All, to include hosts.');
 
 }
 function selectedScope(form) {
@@ -193,24 +198,30 @@ function deliveryFields() {
   form.elements.wall.required=scheduled;
 }
 $('#new-report').addEventListener('click',()=>edit());
-$('#reload').addEventListener('click',()=>refresh().catch(error=>message(error.message)));
+$('#reload').addEventListener('click',()=>refresh().then(()=>message('')).catch(error=>readFailed(error)));
 dialog.addEventListener('change',event=>{if(event.target.name!=='cadence') syncReportFields(['kind','os'].includes(event.target.name)); if(event.target.name==='cadence') deliveryFields();});
-dialog.addEventListener('click',event=>{if(event.target.closest('[data-close]')&&!dialog.querySelector('[type=submit]').disabled)dialog.close();});
-dialog.addEventListener('cancel',event=>{if(dialog.querySelector('[type=submit]').disabled)event.preventDefault();});
+dialog.addEventListener('click',event=>{if(event.target.closest('[data-close]')&&!dialog.querySelector('form').inert)dialog.close();});
+dialog.addEventListener('cancel',event=>{if(dialog.querySelector('form')?.inert)event.preventDefault();});
 dialog.addEventListener('submit',async event=>{
   event.preventDefault();
   const button=event.submitter;
   if (!button||button.disabled) return;
-  button.disabled=true;
+  const form=event.target;
+  button.disabled=form.inert=true;
+  let sent=true;
   const formError=dialog.querySelector('.form-error');
   formError.textContent='';
   try {
     const result=await submitAction(new FormData(event.target));
     dialog.close();
     message(result);
-    await refresh().catch(error=>message(error.message));
-  } catch (error) { formError.textContent=error.message; }
-  finally {button.disabled=false;}
+    await refresh().catch(error=>readFailed(error,result));
+  } catch (error) {
+    // Nobody knows whether it was carried out. A second try could send or save it twice, so the form has to be opened anew.
+    sent=!error.unknown;
+    formError.textContent=error.message;
+  }
+  finally {form.inert=false;button.disabled=!sent;if(dialog.open)form.querySelector('[data-close]')?.focus();}
 });
 output.addEventListener('click',event=>{
   const button=event.target.closest('button');
@@ -232,6 +243,6 @@ if (demo) {
     location.reload();
   });
 }
-refresh().catch(error=>message(error.message));
+refresh().catch(error=>readFailed(error));
 
 dialog.addEventListener('input',event=>{if(event.target.name==='hostSearch') syncReportFields();});

@@ -1,9 +1,9 @@
-import {refreshed} from './workspace.js?v=3.5.0';
-import {isDemoMode,jobKind,jobStatus,healthRows,hostCount,intentLabel,inventoryLabel,limitedInventory,matterLabel,matterLink,matterNote,reviewChecks,noOutput,outputTitle,packageLines} from './model.js?v=3.5.0';
+import {refreshed,change,keepOption,stale} from './workspace.js?v=3.5.1';
+import {contactLabel,isDemoMode,jobKind,jobStatus,healthRows,hostCount,intentLabel,inventoryLabel,limitedInventory,matterLabel,matterLink,matterNote,reviewChecks,noOutput,outputTitle,packageLines} from './model.js?v=3.5.1';
 const $=id=>document.getElementById(id);
 const esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 import {timeZone} from '/workspace-timezone.js';
-import {operationsTabs} from './workspace.js?v=3.5.0';
+import {operationsTabs} from './workspace.js?v=3.5.1';
 const params=new URLSearchParams(location.search);
 const settings=location.pathname==='/settings';
 const tab=settings?params.get('tab')||'general':['attention','restart','overdue','jobs'].find(k=>k===params.get('tab'))||'health';
@@ -18,10 +18,12 @@ function statusCell(state){
 const table=(cols,rows,statusColumns=[])=>'<div class="table-wrap"><table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+
   '</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map((v,i)=>'<td>'+(statusColumns.includes(i)?statusCell(v):esc(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'+
   (!rows.length?'<p class="empty">No matching records</p>':'');
-let data,seq=0;
+let data,seq=0,loadedAt=0;
 const error=e=>$('notice').textContent=e.message;
+const readFailed=e=>$('notice').textContent=stale(settings?'the settings':'the state of the hosts',loadedAt)+' '+e.message;
 async function api(body,query=''){
-  const r=await fetch('/api/schedule/operations'+query,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:undefined);
+  if(body)return change('/api/schedule/operations'+query,body);
+  const r=await fetch('/api/schedule/operations'+query);
   const v=await r.json();
   if(!r.ok)throw Error(v.message||'Operation failed');
   return v;
@@ -53,8 +55,8 @@ function draw(){
     return;
   }
   if(scope==='To verify'&&data.health.every(r=>r.matters)){drawMatters(rows);return;}
-  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','To verify','Last job','Job time','Last installation','Finished','Restart','Oldest offer','Overdue','Window'],
-    rows.map(r=>[r.name,r.channel,r.contact,stamp(r.seen),inventoryLabel(r),stamp(r.received),ratio(r.packages,r.total)+' · '+(r.coverage||'unknown'),
+  $('rows').innerHTML=table(['Host','Channel','Contact','Last contact','Inventory','Last report','Packages / total','Offers / total','To verify','Latest job','Job time','Latest finished installation','Finished','Restart','Oldest offer','Overdue','Window'],
+    rows.map(r=>[r.name,r.channel,contactLabel(r)+(r.uninstalledAt?' · '+stamp(r.uninstalledAt):''),stamp(r.seen),inventoryLabel(r),stamp(r.received),ratio(r.packages,r.total)+' · '+(r.coverage||'unknown'),
     ratio(r.offers,r.reported),{host:r.id,matters:r.matters??[]},{state:r.job,code:r.jobCode,started:r.jobStarted},stamp(r.jobTime),{state:r.installation,code:r.installationCode},stamp(r.installedAt),boot.has(r.id)?'Required':'—',r.oldest==null?'—':r.oldest+' d',r.oldest==null?'—':r.overdue,r.window?'Open':'Closed']),[8,9,11]);
   $('rows').querySelectorAll('tbody tr').forEach((tr,i)=>{
     const a=document.createElement('a');a.textContent=rows[i].name;a.href='/?host='+encodeURIComponent(rows[i].id)+'#hosts';
@@ -142,8 +144,13 @@ function policy(){
     const notice=document.createElement('p');notice.className='muted';notice.textContent='Deployment-managed policy. Edit the read-only policy source and recreate the workspace to change settings.';form.prepend(notice);
   }
   $('backup').onclick=async()=>{
+    const button=$('backup');
+    button.disabled=true;$('notice').textContent='Backup in progress…';
     try{await api({backup:true});$('notice').textContent='Backup verified. Refresh to see the timestamp.';}catch(e){error(e);}
+    finally{button.disabled=false;}
   };
+  // Enter in the fields of an exception is for the exception. It must not save the policies.
+  $('exceptions').onkeydown=e=>{if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();$('ex-add')?.click();}};
 }
 $('policy').onsubmit=e=>{
   e.preventDefault();
@@ -155,7 +162,9 @@ $('policy').onsubmit=e=>{
     if(r.days)r.days=r.days.split(',').map(Number);
     return r;
   });
-  load(s).catch(error);
+  const form=e.target;
+  form.inert=true;
+  load(s,'Policies saved.').catch(error).finally(()=>{form.inert=false;});
 };
 // Visible on Operations and Settings as long as nobody would be told about a problem.
 function deliveryWarning(){
@@ -168,13 +177,15 @@ function deliveryWarning(){
     data.status.mailError&&data.policy.alerts?'An email alert has not reached every recipient, or the state of the hosts could not be read. See Settings, Notifications.':'',
     data.policy.backupHours===0?'Automatic backups are switched off.':''].filter(Boolean).join(' ');
 }
-async function load(body){
-  const mine=++seq,next=await api(body);
+async function load(body,done=''){
+  const mine=++seq;
+  let next;
+  try{next=await api(body);}catch(e){if(mine===seq)throw e;return;}
   if(mine!==seq)return; // an answer from before a later request or a review
   data=next;
   $('warnings').textContent=deliveryWarning();
-    refreshed();
-  $('notice').textContent=body?'Policies saved.':'';
+  loadedAt=Date.now();refreshed(loadedAt);
+  $('notice').textContent=done;
   $('subtitle').textContent='Overdue from first offer · Security '+data.policy.securityDays+' days · Other '+data.policy.days+' days. Check inventory freshness before acting.';
   if(settings){dirty=false;setupSettings();return;}
   $('tabs').innerHTML=operationsTabs(tab);
@@ -184,7 +195,7 @@ async function load(body){
     const select=$(k),previous=select.value;
     select.length=1;
     for(const v of [...new Set(data.health.map(r=>r[k]).filter(Boolean))].sort())select.add(new Option(v,v));
-    select.value=previous;
+    keepOption(select,previous);
     select.onchange=draw;
   }
   let picker=$('health-host');
@@ -203,7 +214,7 @@ async function load(body){
   if(hostId&&!names.has(hostId))names.set(hostId,'Unavailable host');
   for(const [id,name] of names)picker.add(new Option(name,id));
   picker.value=hostId;
-  if(history.state?.op)document.querySelectorAll('#health input,#health select').forEach((el,i)=>el.value=history.state.op[i]||'');
+  if(history.state?.op)document.querySelectorAll('#health input,#health select').forEach((el,i)=>el.tagName==='SELECT'&&el.id!=='scope'?keepOption(el,history.state.op[i]||'',el.id==='health-host'?'Unavailable host':''):el.value=history.state.op[i]||'');
   if(tab==='overdue')data.due=(await api(null,'?overdue=1')).rows;
   $('cards').replaceChildren();
   for(const name of ['Healthy','Needs attention','To verify','Failed','Restart required','Overdue','Not reporting']){
@@ -232,7 +243,8 @@ function drawMatters(rows){
   const all=rows.flatMap(r=>r.matters.map(m=>({...m,host:r.id,hostname:r.name}))),box=$('rows');
   const stopped=new Set(data.health.filter(r=>r.matters.some(m=>m.kind==='unknown')).map(r=>r.id));
   $('count').textContent=all.length+(all.length===1?' result':' results')+' to verify · '+hostCount(rows)+(hostCount(rows)===1?' host':' hosts');
-  const at=all.findIndex(m=>m.run===wanted);
+  const wantedHost=new URL(location.href).searchParams.get('host'), asked=m=>m.run===wanted&&(!wantedHost||m.host===wantedHost);
+  const at=all.findIndex(asked);
   if(at>=shownMatters)shownMatters=at+1;
   box.replaceChildren(...all.slice(0,shownMatters).map(m=>matterEntry(m,stopped.has(m.host))));
   if(!all.length)box.innerHTML='<p class="empty">Nothing to verify'+(data.health.some(r=>r.matters.length)?' with these filters':'')+'. This says nothing about updates, restarts or contact: see the other views.</p>';
@@ -241,14 +253,31 @@ function drawMatters(rows){
     more.onclick=()=>{shownMatters+=50;draw();};box.append(more);
   }
   if(wanted){ // opened from a link to one result: only once, and then the list is like any other
-    const entry=[...box.children].find(e=>e.dataset.run===wanted),run=wanted,host=new URL(location.href).searchParams.get('host');wanted=null;
+    const entry=[...box.children].find(e=>asked({run:e.dataset.run,host:e.dataset.host})),run=wanted,host=wantedHost;
+    const open=data.health.flatMap(r=>r.matters.map(m=>({...m,host:r.id}))).find(asked);wanted=null;
     const u=new URL(location.href);u.searchParams.delete('run');history.replaceState(history.state,'',u);
     if(entry){entry.classList.add('wanted');entry.scrollIntoView({block:'center'});entry.focus();}
-    else{
+    else if(open){
+      const a=document.createElement('a');a.href=matterLink(open.host,open);a.textContent='Clear the filters';
+      $('notice').replaceChildren('That result is open, and the current filters do not show it. ',a,' to see it.');$('notice').dataset.run=run;
+    }else{
       const a=document.createElement('a');a.href='/operations?'+new URLSearchParams({tab:'jobs',state:'deviations',...host&&{host}});a.textContent='Job history';
-      $('notice').replaceChildren('That result is not on the list any more. Its review, if there is one, is shown in ',a,'.');$('notice').dataset.run=run;
+      const fate=document.createElement('span');
+      $('notice').replaceChildren('That result is not on the list any more. ',fate,' See also ',a,'.');$('notice').dataset.run=run;
+      whatBecame(run,host).then(parts=>fate.replaceChildren(...parts));
     }
   }
+}
+const resultLink=(host,run)=>'/schedules?'+new URLSearchParams({host,run});
+/** What the server knows about a result that is not open: who reviewed it, or that nothing is known. Never a guess. */
+async function whatBecame(run,host){
+  try{
+    const r=await fetch('/api/schedule/result?'+new URLSearchParams({id:run,...host&&{host}})),v=await r.json(),found=v.rows?.[0];
+    if(!r.ok)throw Error();
+    if(!found)return ['It was not found. It may have been removed with its history.'];
+    const a=document.createElement('a');a.href=resultLink(found.host,run);a.textContent='Open the result';
+    return [found.review&&!found.review.unreadable?reviewLine(found.review)+'. ':'It does not have to be verified now. ',a,'.'];
+  }catch{return ['Its state could not be loaded.'];}
 }
 function matterEntry(m,stopped){
   const entry=document.createElement('article'),unknown=m.kind==='unknown',zone=m.finished?matterZone.format(m.finished)+' ('+timeZone+')':'not recorded';
@@ -259,7 +288,7 @@ function matterEntry(m,stopped){
     (stopped&&!unknown?'<p class="muted">Another job of this host has an unknown outcome. The host takes no new job until that one is released. A review of this result does not change that.</p>':'');
   const details=document.createElement('details'),actions=document.createElement('div');actions.className='actions';
   details.innerHTML='<summary>Result of the job</summary><div>Loading…</div>';resultDetails(details,{run:m.run,host:m.host,action:m.action,started:1});
-  if(unknown){const a=document.createElement('a');a.className='button';a.href='/schedules?'+new URLSearchParams({host:m.host});a.textContent='View host results in Schedules';actions.append(a);}
+  if(unknown){const a=document.createElement('a');a.className='button';a.href=resultLink(m.host,m.run);a.textContent='View host results in Schedules';actions.append(a);}
   else if(data.canReview===true&&m.reviewable===true){
     const b=document.createElement('button');b.type='button';b.className='button';b.textContent='Mark as reviewed';b.setAttribute('aria-label','Mark as reviewed: '+m.hostname+', '+channelText(m.channel)+', '+m.name);
     b.onclick=()=>reviewDialog(m,stopped);actions.append(b);
@@ -347,9 +376,15 @@ async function jobHistory(hosts){
     if(values.from)ask.set('from',midnight(values.from,0));
     if(values.to)ask.set('to',midnight(values.to,1)-1);
     if(before)ask.set('before',before);
-    const r=await fetch('/api/schedule/jobs?'+ask),v=await r.json();
+    let r,v;
+    try{r=await fetch('/api/schedule/jobs?'+ask);v=await r.json();if(!r.ok)throw Error(v.message||'The server did not accept the request.');}
+    catch(e){
+      if(mine!==jobSeq)return;
+      // The rows of an earlier question would answer this one wrongly. Older rows that did not come leave the rest as it is.
+      if(!before){list.replaceChildren();more.hidden=true;$('job-note').textContent='The job history could not be loaded.';}
+      throw e;
+    }
     if(mine!==jobSeq)return;
-    if(!r.ok)throw Error(v.message||'Could not load the job history');
     if(!before)list.replaceChildren();
     for(const job of v.rows)list.append(jobRow(job));
     $('job-note').textContent=list.children.length?list.children.length+(list.children.length===1?' job':' jobs')+(v.next?' · older ones follow':''):'No jobs match.';
@@ -374,7 +409,7 @@ function resultDetails(row,job){
       const r=await fetch('/api/schedule/result?'+new URLSearchParams({id:job.run,host:job.host})),v=await r.json(),found=v.rows?.[0];
       if(!r.ok||!found)throw Error('The result could not be loaded.');
       const report=found.report??{},part=(title,text)=>text?'<b>'+esc(title)+'</b><pre>'+esc(text)+'</pre>':'';
-      row.lastElementChild.innerHTML='<p>'+esc('Started '+stamp(found.started)+' · Ended '+stamp(found.finished))+'</p>'+part(report.code||'Result',report.message||'No details were recorded.')+
+      row.lastElementChild.innerHTML='<p>'+esc((found.started?'Started '+stamp(found.started):'Not started')+' · Ended '+stamp(found.finished))+' · <a href="'+esc(resultLink(job.host,job.run))+'">Open in Schedules</a></p>'+part(report.code||'Result',report.message||'No details were recorded.')+
         part('Released by an administrator',report.operatorNote&&(report.operatorNote+' '+(report.operatorAttestation?.note??'')))+
         part('Review by an administrator. It says nothing about the packages and changes nothing above',found.review&&[reviewLine(found.review),found.review.comment].filter(Boolean).join('\n'))+part('Selected packages',packageLines(report).join('\n'))+part('Package changes',report.installed)+
         (job.action==='reboot'||!job.started?'':report.packageOutput?part(outputTitle(report),report.packageOutput):'<p>'+esc(noOutput(report))+'</p>');
@@ -397,10 +432,11 @@ async function exceptions(){
     if(!Number.isInteger(days)||days<1||days>365||!pkg||!group||!reason){$('notice').textContent='Enter the package ID, group, reason and duration.';return;}
     if(!confirm('Defer '+pkg+' for '+group+' for '+days+' days? This replaces any matching exception.'))return;
     try{
-      const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel,package:pkg,group,reason,expires:Date.now()+days*86400000})});
-      if(!response.ok)throw Error((await response.json()).message||'Could not save exception');
-      $('notice').textContent='Exception saved.';await exceptions();
+      $('ex-add').disabled=true;
+      await change(url,{channel,package:pkg,group,reason,expires:Date.now()+days*86400000});
+      $('notice').textContent='Exception saved.';await exceptions().catch(()=>{$('notice').textContent='Exception saved. The list could not be loaded again.';});
     }catch(e){error(e);}
+    finally{$('ex-add').disabled=false;}
   };
   for(const item of v.rows){
     const row=document.createElement('p');
@@ -409,10 +445,10 @@ async function exceptions(){
     b.onclick=async()=>{
       if(!confirm('End this package exception?'))return;
       try{
-        const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel:item.channel,group:item.host_group,package:item.package,remove:true})});
-        if(!r.ok)throw Error('Could not end exception');
-        await exceptions();
-      }catch(e){error(e);}
+        b.disabled=true;
+        await change(url,{channel:item.channel,group:item.host_group,package:item.package,remove:true});
+        $('notice').textContent='Exception ended.';await exceptions().catch(()=>{$('notice').textContent='Exception ended. The list could not be loaded again.';});
+      }catch(e){b.disabled=false;error(e);}
     };
     row.append(b);box.append(row);
   }
@@ -422,18 +458,12 @@ $('policy').addEventListener('invalid',e=>{const key=e.target.closest('section[d
 $('policy').addEventListener('input',e=>{if(!e.target.closest('#exceptions,#smtp-test'))dirty=true;});
 $('policy').addEventListener('click',e=>{if(e.target.type==='button'&&e.target.id!=='backup'&&!e.target.closest('#exceptions,#smtp-test'))dirty=true;});
 window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue=true;}});
-function setupSettings(){
-  $('health').hidden=true;
-  $('subtitle').textContent='Workspace configuration · '+data.timeZone;
-  $('general').innerHTML='<h2>General</h2><p>Patchplan '+esc(data.version)+' · '+esc(data.mode)+' mode</p><p>Time zone · '+esc(data.timeZone)+' · PATCHPLAN_TIMEZONE in Docker Compose</p><p>Date format · DD/MM/YYYY · 24-hour clock</p>';
-  const lock=data.serverLock;
-  if(lock){
-    $('general').insertAdjacentHTML('beforeend','<h2>Server protection</h2><p>Server policy · Read-only deployment configuration</p><p>Sign-in · '+(lock.secondFactor?'Password and authentication code':'Password only')+'</p><p>Container startup checks · '+(lock.container?'Passed':'Outside verified container')+'</p><p>Contact threshold · '+esc(lock.contactThreshold)+' hours</p><p>DNS certificate enrollment · '+(lock.dnsEnrollment?'Enabled':'Disabled')+'</p><p class="muted">Policy SHA-256 · '+esc(lock.policySHA256)+'</p><p>Changes require deployment access and a container recreation. This view is diagnostic and cannot attest a compromised process.</p>');
-  }
-  const items={general:'General',agents:'Agents',patch:'Patch policies',windows:'Maintenance windows',notifications:'Notifications',integrations:'Integrations',backup:'Backup'};
+const integrationDone={suspend:'Integration suspended.',resume:'Exports enabled.',test:'Test event queued. Its delivery shows in the counters after Refresh.',retry:'Failed deliveries queued again.'};
+function drawIntegrations(){
+  const hidden=$('integrations')?.hidden;
   $('integrations')?.remove();
   const panel=document.createElement('section');
-  panel.id='integrations';$('general').after(panel);
+  panel.id='integrations';$('general').after(panel);if(hidden!==undefined)panel.hidden=hidden;
   const x=data.integrations||{},on=x.state==='Enabled';
   panel.innerHTML='<h2>Integrations</h2><p>'+esc(x.state)+'</p>';
   if(x.state==='Disabled')panel.innerHTML+='<p>Enable the optional Compose integration service and configure an approved host list first.</p>';
@@ -445,7 +475,13 @@ function setupSettings(){
     for(const [action,label] of on?[['suspend','Suspend all'],['test','Send test event'],['retry','Retry failed']]:[['resume','Enable exports']]){
       if(!x.push&&['test','retry'].includes(action))continue;
       const btn=document.createElement('button');btn.className='button';btn.type='button';btn.textContent=label;
-      btn.onclick=()=>{if(action==='suspend'||confirm(label+' for the configured integration?'))load({integrationAction:action}).catch(error)};
+      btn.onclick=async()=>{
+        if(action!=='suspend'&&!confirm(label+' for the configured integration?'))return;
+        panel.inert=true;
+        // Only this panel is drawn anew. What is typed and not saved in the policies stays, with the revision that it was read with.
+        try{const next=await api({integrationAction:action});data.integrations=next.integrations;drawIntegrations();$('notice').textContent=integrationDone[action];}
+        catch(e){panel.inert=false;error(e);}
+      };
       panel.append(btn,document.createTextNode(" "));
     }
   }
@@ -455,6 +491,19 @@ function setupSettings(){
     details.innerHTML='<summary>Host IDs for policy.json</summary><pre></pre>';
     details.querySelector('pre').textContent=Array.from(ids,([id,name])=>name+'   '+id).join('\n');
     panel.append(details);
+  }
+}
+function setupSettings(){
+  $('health').hidden=true;
+  $('subtitle').textContent='Workspace configuration · '+data.timeZone;
+  $('general').innerHTML='<h2>General</h2><p>Patchplan '+esc(data.version)+' · '+esc(data.mode)+' mode</p><p>Time zone · '+esc(data.timeZone)+' · PATCHPLAN_TIMEZONE in Docker Compose</p><p>Date format · DD/MM/YYYY · 24-hour clock</p>';
+  const lock=data.serverLock;
+  if(lock){
+    $('general').insertAdjacentHTML('beforeend','<h2>Server protection</h2><p>Server policy · Read-only deployment configuration</p><p>Sign-in · '+(lock.secondFactor?'Password and authentication code':'Password only')+'</p><p>Container startup checks · '+(lock.container?'Passed':'Outside verified container')+'</p><p>Contact threshold · '+esc(lock.contactThreshold)+' hours</p><p>DNS certificate enrollment · '+(lock.dnsEnrollment?'Enabled':'Disabled')+'</p><p class="muted">Policy SHA-256 · '+esc(lock.policySHA256)+'</p><p>Changes require deployment access and a container recreation. This view is diagnostic and cannot attest a compromised process.</p>');
+  }
+  const items={general:'General',agents:'Agents',patch:'Patch policies',windows:'Maintenance windows',notifications:'Notifications',integrations:'Integrations',backup:'Backup'};
+  drawIntegrations();
+  if(data.status){
     policy();
   }
   else {$('notice').textContent='Administrator access is required to change settings.';selected='general';}
@@ -466,7 +515,7 @@ function setupSettings(){
   }
   function choose(k){
     selected=k;
-    $('general').hidden=k!=='general';$('policy').hidden=k==='general'||k==='integrations';panel.hidden=k!=='integrations';
+    $('general').hidden=k!=='general';$('policy').hidden=k==='general'||k==='integrations';$('integrations').hidden=k!=='integrations';
     for(const node of $('policy').querySelectorAll('section[data-section]'))node.hidden=node.dataset.section!==k;
     for(const b of $('tabs').children){b.classList.toggle('primary',b.dataset.section===k);b.setAttribute('aria-pressed',String(b.dataset.section===k));}
     history.replaceState(null,'','?tab='+k);
@@ -481,6 +530,6 @@ if(isDemoMode()){
   $('ops').hidden=$('refresh').hidden=true;
 }else{
   $('term').oninput=$('scope').onchange=draw;
-  $('refresh').onclick=()=>{if(!settings||!dirty||confirm('Discard unsaved policy changes?'))load().catch(error);};
-  load().catch(error);
+  $('refresh').onclick=()=>{if(!settings||!dirty||confirm('Discard unsaved policy changes?'))load().catch(readFailed);};
+  load().catch(readFailed);
 }

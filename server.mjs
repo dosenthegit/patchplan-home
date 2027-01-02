@@ -282,7 +282,10 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
           WHERE w.id=1 AND h.value->>'os'='Linux' AND (?='' OR f.value->>'severity'=?)
           AND (?='' OR instr(upper(f.value->>'id'),?) OR instr(upper(f.value->>'package'),?)))
           SELECT *,count(*) OVER() total FROM findings ORDER BY hostname,cve LIMIT 200`).all(severity,severity,term,term,term);
-        return respond(res,{rows,total:rows[0]?.total||0});
+        // Without a usable scan of any host "no findings" would be a guess.
+        const reports=db.prepare(`SELECT count(*) n FROM rollout_workspace w,json_each(w.payload,'$.hosts') h JOIN trivy_scan s ON s.host=h.value->>'id'
+          WHERE w.id=1 AND h.value->>'os'='Linux' AND s.result->>'status' IN ('completed','partial')`).get().n;
+        return respond(res,{rows,total:rows[0]?.total||0,reports});
       }
       if(url.pathname==='/api/schedule/sbom'){
         if(req.method!=='POST')return fail(res,405,'Method not allowed.');
@@ -319,6 +322,7 @@ const server = transport.create({ ...transport.options, headersTimeout:15_000, r
       const result = isReport ? await reporting.api(url.pathname,req.method,payload,url.searchParams) :
         schedule.api(url.pathname,req.method,payload,req.headers.authorization,url.searchParams,fingerprint,origin.startsWith('https://'),principal,certificate);
       if(url.pathname==='/api/schedule/package-inventory' && req.method==='GET')result.canExport=principal?.role==='admin';
+      if (['/api/schedule/patches','/api/schedule/patches/hosts'].includes(url.pathname) && req.method==='GET') result.canSchedule=principal?.role==='admin';
       if (url.pathname==='/api/schedule/exceptions' && req.method==='GET') result.canManage=principal?.role==='admin';
       if (url.pathname==='/api/schedule/vulnerabilities' && req.method==='GET') result.canScan = principal?.role==='admin';
       if (url.pathname==='/api/schedule' && req.method==='GET') result.canSchedule = principal?.role==='admin';

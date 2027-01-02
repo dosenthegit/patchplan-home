@@ -389,6 +389,10 @@ dialog footer .host-delete-control { margin-inline-end:auto; }
 
 
 .refresh-time{display:block;color:var(--muted);margin:5px 0}
+/* In the corner, so that it is seen wherever the page is scrolled to. It takes no clicks from what is under it. */
+.refresh-state{position:fixed;right:16px;bottom:16px;z-index:5;max-width:min(360px,calc(100vw - 32px));padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);box-shadow:0 2px 10px #0003;pointer-events:none}
+.refresh-state:empty{display:none}
+#session-ended{margin:16px}
 .active-filter-count{color:var(--accent);font-weight:650}
 #ops .filter-bar{padding-inline:0}
 #ops .filter-bar>input{flex:1 1 220px;min-width:0}

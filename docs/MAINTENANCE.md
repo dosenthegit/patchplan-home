@@ -47,6 +47,16 @@ Restore a snapshot: README, *Restore a backup*.
 
 Never delete the journal, the hold or the Guard state of a host for this. An agent that still has a result for a job the older server does not know gets the answer 404 and archives it as evidence.
 
+### From 3.5.0 to 3.5.1
+
+Only the server changes. Agents, their packages, Guard, protocol and database schema are those of 3.5.0, and nothing is written to the database because of the upgrade. Follow [the steps above](#upgrade-the-server). Nothing has to be done on the hosts. Reload pages that are still open.
+
+*Operations* can show more under *To verify* right after the upgrade: deviations of a channel whose agent was removed. They were open before and were not shown. Check them on the host and [mark them as reviewed](#mark-a-deviation-as-reviewed). *Package inventory* can name more hosts as incomplete, for the same reason.
+
+Programs that read the integration service can see two more values: `contact` is `Uninstalled` and `scan` is `Historical` for a channel whose agent has confirmed its removal. Before, the channel was `Missing`, or not listed although it had an open deviation. Its inventory is `incomplete`.
+
+**Back to 3.5.0** with the same volume works: put its image reference back and start.
+
 ### From 3.4.3 to 3.5.0
 
 The server and both agents change. Database schema, agent protocol and Guard are the same. Upgrade the server first as [above](#upgrade-the-server), then the hosts when it suits you: agents of 3.4.1 and 3.3.0 work on. Upgrade Alpine hosts early, because the corrections for APK are in the agent. If you come from an older release, read the sections below too.
@@ -165,7 +175,7 @@ Three questions, three places. None of them answers another one.
 | What has to be checked on a host? | *Operations*, *To verify*; the host card | Unknown outcomes, and jobs that ended with `LOCAL_POLICY_CHANGED` or `SOURCE_NOT_CONFIRMED` | See below |
 
 - **Unknown outcome.** The host takes no new job. Check it, request an inventory and release the job in *View host results*: that needs a complete inventory from after the job, your confirmation and a note on what you checked. The release is recorded with the earlier state and changes no hold on the host; that one is released locally.
-- **Verification deviation.** The package manager has run, and a rule of the host may not hold any more, or the source of a package is not confirmed. Look at the job and check what it names. Other jobs go on. It stays on the list, and the host is not counted as *Healthy*, until you have [marked it as reviewed](#mark-a-deviation-as-reviewed).
+- **Verification deviation.** The package manager has run, and a rule of the host may not hold any more, or the source of a package is not confirmed. Look at the job and check what it names. Other jobs go on. It stays on the list, and the host is not counted as *Healthy*, until you have [marked it as reviewed](#mark-a-deviation-as-reviewed). The removal of the agent, a new one and a new inventory do not change that.
 - **A pending restart** ends with a boot of the host after the job that needed it. Neither an inventory nor a failed restart job is one.
 - A job that was refused before anything changed (*Blocked*) needs nothing on the host. The update is still offered, and the next job can start.
 
@@ -174,8 +184,17 @@ Three questions, three places. None of them answers another one.
 - **One host:** *Patches*, the tab *Hosts and installed packages*, *Details*. It shows the installed packages, the sources and the updates of one channel, and for Windows a choice between Windows Update and WinGet. *Return to all hosts and packages* goes to the whole list; Back of the browser goes to the list as it was filtered.
 - **One package on all hosts:** *Package inventory*. It searches the same inventories and orders nothing.
 - **Updates to order:** the tab *Patches*. *Reported updates* are offered by the package manager. *Repository version differences* are only shown: the host does not offer them, so they cannot be ordered.
-- A link to a host that was deleted says *Unavailable host* and shows no other one. Choose another host, or all of them, yourself.
+- After a confirmed removal of an agent its last packages stay as history. Nothing can be ordered or scanned there until a new agent is enrolled.
+- A link to a host that was deleted says *Unavailable host* or *Host not found* and shows no other one. Choose another host, or all of them, yourself.
 - After a new sign-in you are back on the page with its filters. For the pages behind `#`, such as *Host inventory*, the browser does not send that part, so the Dashboard opens instead.
+
+### What a page says about its own data
+
+- *Last refreshed* is the time of the last answer, in the time zone of the server. *Auto-refresh is paused*: a field, a menu or a dialog is in use. Leave it or choose *Refresh*. *Auto-refresh failed*: what you see is from the time shown, and Patchplan tries again.
+- A dash is not zero: the number could not be read or was never reported. *No findings* and *No updates* are said only of hosts with a usable report.
+- *(not in current list)* next to a filter or a field of a schedule: no host has this value now. It is kept, so the result is empty. Choose another value, or all of them, yourself.
+- *It is not known whether the request was carried out*: the connection was lost after you sent it. Look at the schedules, the history or the deliveries first. An order from *Patches* or *Install all updates* can be sent again from the same dialog and is carried out once. For everything else, open the form anew.
+- Healthy and *Needs attention* do not add up to all hosts. Ordinary updates, overdue ones and pending restarts have counters of their own.
 
 ### Mark a deviation as reviewed
 
@@ -197,7 +216,7 @@ What it does not do: it changes no result, hold, job, schedule, retry, pilot, pe
 
 How it is stored: one row of the table `ops_state` for each review, next to the state of alerts and backups. The key is `review:v1:` and the JSON array of run ID and host ID. The value is JSON with `version` (1), `run`, `host`, `channel`, `code`, `finished`, `confirmed` (true), `reviewedAt` (milliseconds, UTC), `reviewedBy` and, if given, `comment`. It counts only while the result still has the same channel, code and end. The row and its audit entry are written in one transaction. The schema stays 3.
 
-A backup has the reviews of its moment. After a restore of an older one, results that were reviewed later are open again. 3.4.3 does not know reviews: it ignores and keeps them, and they count again after the return to 3.5.0. It has no list *To verify*, so look at that list before you go back.
+A backup has the reviews of its moment. After a restore of an older one, results that were reviewed later are open again. 3.4.3 does not know reviews: it ignores and keeps them, and they count again after the return to 3.5.0 or later. It has no list *To verify*, so look at that list before you go back.
 
 The queue: an order *now* may start within one hour. Jobs of one host run one after the other, at least 65 seconds apart in one channel, so about thirty of them fit into that hour; the rest ends as *start window missed*. Put many packages into one job.
 

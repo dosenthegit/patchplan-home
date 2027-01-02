@@ -1,8 +1,8 @@
-import {refreshed} from './workspace.js?v=3.5.0';
+import {refreshed,change,stale as staleNote} from './workspace.js?v=3.5.1';
 import { timeZone } from '/workspace-timezone.js';
 import { canRefreshInBackground, startAutoRefresh } from './auto-refresh.js';
 import { isDemoMode } from './model.js';
-import { showPatchManagement, refreshPatchRows } from './patchhantering.js?v=3.5.0';
+import { showPatchManagement, refreshPatchRows } from './patchhantering.js?v=3.5.1';
 
 const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -21,7 +21,7 @@ const stale = (stamp, state, current) => current - stamp > (state === 'error' ? 
 // The filters of the host list belong to this entry of the browser's history: Back finds them again, a new link does not.
 const filter = {query:'',os:'',distribution:'',site:'',env:'',group:'',team:'',system:'',state:initialStatus(params),page:0,...(!activeHost && showHosts && history.state?.hosts)};
 let installingAll = false;
-let info = null, loadId = 0, channel = '';
+let info = null, loadId = 0, loadedAt = 0, failed = false, channel = '';
 let repoSelection = null, repoQuery = '', repoPage = 0;
 let installedQuery = '', installedFilter = '', installedPage = 0;
 const comparisons = {
@@ -41,7 +41,7 @@ function table(headers, rows) {
 }
 const cells = (values,rowClass='') => '<tr'+(rowClass?' class="'+rowClass+'"':'')+'>'+values.map(value=>'<td>'+value+'</td>').join('')+'</tr>';
 const status = state => tag(statusLabel[state] ?? 'No inventory',state==='ok'?'green':state==='error'?'red':state==='partial'?'amber':'neutral');
-const options = (label, values, active) => [[label,''],...values.map(v=>[v,v])].map(([caption, value])=>
+const options = (label, values, active) => [[label,''],...values.map(v=>[v,v]),...(active&&!values.includes(active)?[[active+' (not in current list)',active]]:[])].map(([caption, value])=>
   '<option value="'+escape(value)+'" '+(value===active?'selected':'')+'>'+escape(caption)+'</option>').join('');
 const pager = (current,max,mode) => '<div class="table-foot"><span>Page '+(current+1)+' of '+max+'</span><div class="actions">'+
   button('Previous',mode,current-1,current<=0)+button('Next',mode,current+1,current+1>=max)+'</div></div>';
@@ -60,7 +60,7 @@ function renderOverview() {
   const byHost = Map.groupBy(snapshots,snap=>snap.host);
   const fields = [['Operating system','os'],['Distribution','distribution'],['Site','site'],['Environment','env'],['Host group','group'],['Team','team'],['System','system']];
   const menus = fields.map(([label,key])=>'<select aria-label="'+label+'" data-filter="'+key+'">'+
-    options(label,[...new Set([...hosts.filter(host=>key!=='distribution'||!filter.os||host.os===filter.os).map(host=>host[key]),filter[key]].filter(Boolean))].sort(sortText),filter[key])+'</select>').join('');
+    options(label,[...new Set([...hosts.filter(host=>key!=='distribution'||!filter.os||host.os===filter.os).map(host=>host[key])].filter(Boolean))].sort(sortText),filter[key])+'</select>').join('');
   const toolbar = '<div class="filter-bar schedule-filters"><label class="search"><input type="search" id="inventory-query" aria-label="Search hosts" placeholder="Search hosts…" value="'+escape(filter.query)+'"></label>'+
     '<div class="filter-controls">'+menus+'<select aria-label="Patch status" data-filter="state">'+
     options('Patch status',['Incomplete inventory','Updates available','No updates reported','No report','Stale report','Partial results or errors','Unsupported'],filter.state)+'</select>'+'</div></div>';
@@ -73,9 +73,12 @@ function renderHostRows(byHost = Map.groupBy(info.snapshots,s=>s.host), serverTi
   const matches = info.hosts.filter(host=>{
     const snapshots = byHost.get(host.id) ?? [];
     const state = inventoryState(snapshots,info.coverage?.[host.id],serverTime);
-    const hasUpdates = snapshots.some(scan=>['ok','partial'].includes(scan.update_state) && scan.total>0 && scan.active!==0 && scan.after_patch!==0 && !scan.scanError && !stale(scan.received,scan.update_state,serverTime));
+    // The server's word, so that this list holds the hosts that the Overview counts. The sample data has none.
+    const coverage = info.coverage?.[host.id];
+    const hasUpdates = coverage ? coverage.status==='pending' : snapshots.some(scan=>['ok','partial'].includes(scan.update_state) && scan.total>0 && scan.active!==0 && scan.after_patch!==0 && !scan.scanError && !stale(scan.received,scan.update_state,serverTime));
     const matchStatus = filter.state==='Incomplete inventory' ? info.coverage?.[host.id]?.complete===false :
-      filter.state==='Updates available' ? hasUpdates : filter.state===state;
+      filter.state==='Updates available' ? hasUpdates :
+      filter.state==='No updates reported' && coverage ? coverage.status==='clear' : filter.state===state;
     return (!filter.state||matchStatus)&&['os','distribution','site','env','group','team','system'].every(key=>!filter[key]||filter[key]===host[key])&&
       (!search||[host.name,host.site,host.env,host.group].join(' ').toLocaleLowerCase('en').includes(search));
   }).sort((a,b)=>sortText(a.name,b.name));
@@ -86,7 +89,7 @@ function renderHostRows(byHost = Map.groupBy(info.snapshots,s=>s.host), serverTi
     const snaps=byHost.get(host.id) ?? [];
     const detail = snaps.filter(snap=>snap.received).map(snap=>escape(channelName[snap.channel])+': '+
       (['ok','partial'].includes(snap.update_state)?count(snap.total)+(snap.update_state==='partial'?' identified':''):escape(statusLabel[snap.update_state]))+
-      (snap.scanError || !snap.after_patch ? ' '+tag('From previous report','amber') :
+      (snap.active===0 ? ' '+tag('Historical','amber') : snap.scanError || !snap.after_patch ? ' '+tag('From previous report','amber') :
         stale(snap.received,snap.update_state,serverTime)?' '+tag('Stale report','amber'):'')).join('<br>');
     const issues = info.coverage?.[host.id]?.issues ?? [];
     const coverageNotes = issues.map(issue=>'<small>'+escape(channelName[issue.channel] ?? issue.channel)+
@@ -98,14 +101,32 @@ function renderHostRows(byHost = Map.groupBy(info.snapshots,s=>s.host), serverTi
     ]);
   }).join('');
   $('#inventory-table').innerHTML=rows?table(['Host','OS','Site / environment','Host group','Available patches','Last scan'],rows)+pager(filter.page,max,'host-page'):
-    empty(info.hosts.length?'No hosts match the filters.':'Add a host and register a current Patchplan agent.');
+    empty(info.hosts.length?'No hosts match the filters. Clear or change them to see other hosts.':'Add a host and register a current Patchplan agent.');
 }
 
 function renderDetail() {
   const {host,snapshots,serverTime}=info;
-  const channels = snapshots.map(snap=>snap.channel);
+  // What is registered, what has reported once, and what the host has to have. A channel without a report is shown as such.
+  const required = host.os==='Linux' ? 'linux' : 'windows-update';
+  const channels = demo ? snapshots.map(snap=>snap.channel) : [...new Set([...snapshots.filter(snap=>snap.received).map(snap=>snap.channel),
+    ...(info.channels ?? []).map(item=>item.id),required])];
   if (!channels.includes(channel)) channel=channels[0] ?? '';
+  const registered = demo || (info.channels ?? []).some(item=>item.id===channel);
   const shown = snapshots.find(snap=>snap.channel===channel);
+  const channelControl = '<label class="field"><span>Agent channel</span><select id="inventory-channel">'+channels.map(key=>
+    '<option value="'+escape(key)+'" '+(key===channel?'selected':'')+'>'+escape(channelName[key]??key)+'</option>').join('')+'</select></label>';
+  const mayScan = info.canRequestScan && registered;
+  const scanButton = mayScan ? button(shown?.scanRequested?'Queue inventory scan again':'Queue inventory scan','request-scan',channel) : '';
+  if (!demo && !shown?.received) {
+    const text = !registered ? 'No inventory received. No agent is registered for '+channelName[channel]+'. Enroll it in Agent management to get updates and system details.' :
+      shown?.scanError ? 'The first inventory scan failed · '+fmt(shown.scanErrorAt)+' · '+shown.scanError :
+      shown?.scanStartedAt!=null ? 'The first inventory scan started at '+fmt(shown.scanStartedAt)+'. Awaiting the report.' :
+      shown?.scanRequested!=null ? 'The first inventory scan is queued since '+fmt(shown.scanRequested)+'. The agent runs it at its next contact.' :
+      'The agent is registered and has not sent an inventory yet. Updates and system details appear after the first scan.';
+    $('#inventory-content').innerHTML = panel(host.name,[host.os,host.site,host.env,host.group].filter(Boolean).join(' · '),
+      '<div class="inventory-meta">'+channelControl+scanButton+tag(registered?'Awaiting inventory':'Missing agent','amber')+'</div>'+empty(text));
+    return;
+  }
   if (!shown) {
     $('#inventory-content').innerHTML = panel(host.name,'No inventory received',empty(demo?'This sample host has no agent report.':'Updates and system details appear after the first scan. Update the agent if it is running an older version.'));
     return;
@@ -119,8 +140,6 @@ function renderDetail() {
     ['RAM',storage(system.ram)],['System disk',system.diskTotal?display(system.diskName)+' · '+(system.diskFree?storage(system.diskFree):'0 GiB')+' free of '+storage(system.diskTotal):'—'],
     ['Last boot',fmt(system.boot)],['IP addresses',display((system.ips ?? []).join(', '))]
   ];
-  const channelControl = '<label class="field"><span>Agent channel</span><select id="inventory-channel">'+channels.map(key=>
-    '<option value="'+escape(key)+'" '+(key===channel?'selected':'')+'>'+escape(channelName[key]??key)+'</option>').join('')+'</select></label>';
   const scanNotes=[...(shown.notes ?? [])];
   if (shown.scanRequested!=null || shown.scanOfferedAt!=null) scanNotes.unshift(
     (shown.scanRequested!=null?'Inventory scan queued since '+fmt(shown.scanRequested)+'. ':'')+
@@ -139,11 +158,11 @@ function renderDetail() {
     '<div class="inventory-meta">'+channelControl+'<div><b>Last scan</b><p>'+rowTime(shown)+'</p></div>'+
     (!demo && info.canRequestScan && info.rebootRequired ?
       '<a class="button reboot-warning" href="/schedules?reboot='+encodeURIComponent(host.id)+'">Restart host</a>' : '')+
-    (info.canRequestScan ? button(shown.scanRequested?'Queue inventory scan again':'Queue inventory scan','request-scan',channel) : '')+
-    (!demo && info.canRequestScan && Object.hasOwn(channelName,channel) ?
+    scanButton+
+    (!demo && info.canRequestScan && (info.channels ?? []).some(item=>item.current && item.offers) ?
       button('Install all updates on this host','install-all',channel,installingAll) : '')+
     '<a class="button" href="/patches?'+new URLSearchParams({target:host.id,channel}).toString().replaceAll('&','&amp;')+'">View reported patches</a>'+
-    (shown.scanError?tag('Scan failed','red'):shown.updateState==='ok'&&current?
+    (!registered?tag('Historical · agent not registered','amber'):shown.scanError?tag('Scan failed','red'):shown.updateState==='ok'&&current?
       tag(count(shown.total)+' updates reported',shown.total?'amber':'green'):
       shown.total>0?tag('Updates reported · '+(shown.updateState==='partial'?'partial inventory':'previous report'),'amber'):
       shown.updateState==='ok'?tag('Current inventory required','amber'):status(shown.updateState))+(shown.truncated?tag('Limited report','amber'):'')+
@@ -166,10 +185,12 @@ function installedData(snapshot) {
 
 const noUpgradeOffered = {label:'No upgrade offered',tone:'green'};
 
+/** Whether the server counts the last report of this channel as current: registered, complete, and not older than a job or 12 hours. */
+const isCurrent = (snapshot, serverTime) => demo ? snapshot.updateState==='ok' && !snapshot.truncated && !stale(snapshot.received,snapshot.updateState,serverTime) :
+  Boolean(info.channels?.some(item=>item.id===snapshot.channel && item.current));
 function hasClearWinGetScan(snapshot, serverTime) {
-  return snapshot.channel==='winget' && snapshot.updateState==='ok' &&
-    snapshot.total===0 && snapshot.updates.length===0 &&
-    !stale(snapshot.received,snapshot.updateState,serverTime);
+  return snapshot.channel==='winget' && isCurrent(snapshot,serverTime) && snapshot.updateState==='ok' &&
+    snapshot.total===0 && snapshot.updates.length===0;
 }
 
 function installedComparison(row, clearWinGetScan) {
@@ -196,7 +217,8 @@ function installedPanel(snapshot) {
     '<p class="inventory-notes">'+count(data.rows.length)+' of '+count(data.total)+' packages have names and versions in the report.</p>' : '';
   const pending = !snapshot.packageComparison ?
     '<p class="inventory-notes">Update the agent to collect the latest available versions from the source.</p>' : '';
-  return panel(title,note,filters+partial+pending+'<div id="installed-rows"></div>');
+  const old = isCurrent(snapshot,info.serverTime) ? '' : '<p class="inventory-notes">From the report of '+rowTime(snapshot)+'. It is not a current, complete inventory, so what the sources offer now can be something else.</p>';
+  return panel(title,note,old+filters+partial+pending+'<div id="installed-rows"></div>');
 }
 
 function renderInstalledRows() {
@@ -211,6 +233,7 @@ function renderInstalledRows() {
   }
   const query=installedQuery.toLocaleLowerCase('en').trim();
   const clearWinGetScan=hasClearWinGetScan(snapshot,info.serverTime);
+  const live=isCurrent(snapshot,info.serverTime);
   const match=record=>installedComparison(record,clearWinGetScan);
   const order={different:0,current:1,noUpgrade:1,unknown:2};
   const rows=data.rows.filter(row=>(!installedFilter||match(row)===installedFilter)&&
@@ -220,7 +243,7 @@ function renderInstalledRows() {
   installedPage=Math.min(installedPage,max-1);
   const html=rows.slice(installedPage*size,(installedPage+1)*size).map(row=>{
     const key=match(row);
-    const {label,tone}=key==='noUpgrade'?noUpgradeOffered:comparisons[key];
+    const {label,tone:color}=key==='noUpgrade'?noUpgradeOffered:comparisons[key], tone=color==='green'&&!live?'neutral':color;
     const ids = [row.id,row.name].filter(Boolean);
     const offer = (snapshot.updates ?? []).find(update=>ids.includes(update.id) || ids.includes(update.name)) ??
       (snapshot.updates ?? []).find(update=>update.current===row.installed &&
@@ -304,20 +327,29 @@ async function load(background = false) {
   try {
     const response=await fetch((demo?'/api/demo/inventory':'/api/schedule/inventory')+(activeHost?'?host='+encodeURIComponent(activeHost):''));
     const body=await response.json();
-    if (response.status===404 && !background) info=null; // the host was deleted: what was shown of it is no longer true
+    if (loadId!==current) return; // a later request answers for what the page shows now
+    if (response.status===404 && activeHost) {
+      // The host was deleted. What was shown of it is no longer true, and nothing can be done with it.
+      info=null; loadedAt=Date.now(); refreshed(loadedAt);
+      if ($('#install-dialog').open) $('#install-dialog').close();
+      $('#inventory-alert').textContent='Host not found. It no longer exists in the workspace.';
+      $('#inventory-content').innerHTML='<section class="panel space-top">'+empty('Nothing is shown for a host that was removed.')+'<div class="actions"><a class="button" href="/patches?view=hosts">All hosts</a></div></section>';
+      return;
+    }
     if (!response.ok) throw new Error(body.message || 'Could not load inventory.');
-    if (loadId!==current || background && !canRefreshInBackground()) return;
-    if(background&&info&&JSON.stringify({...info,serverTime:0})===JSON.stringify({...body,serverTime:0})){refreshed();return;}
-    info=body;
-    refreshed();
+    if (background && !canRefreshInBackground()) return;
+    loadedAt=Date.now(); refreshed(loadedAt);
+    if(background&&info&&JSON.stringify({...info,serverTime:0})===JSON.stringify({...body,serverTime:0})){info.serverTime=body.serverTime;if(failed)$('#inventory-alert').textContent='';failed=false;return;}
+    info=body;failed=false;
     if (activeHost) renderDetail();
     else if (showHosts) renderOverview();
     else showPatchManagement($('#inventory-content'),info.hosts);
     $('#inventory-alert').textContent='';
   } catch (error) {
-    if (background) throw error;
     if (loadId!==current) return;
-    $('#inventory-alert').textContent=(error.message || 'Could not load inventory.')+(info?' The page still shows what was loaded earlier.':'');
+    failed=true;
+    $('#inventory-alert').textContent=background?staleNote('the inventory',loadedAt):(error.message || 'Could not load inventory.')+(info?' The page still shows what was loaded earlier.':'');
+    if (background) throw error;
     if (!info) $('#inventory-content').innerHTML='<section class="panel space-top">'+empty('Nothing is known here until Refresh succeeds.')+'</section>';
   }
 }
@@ -327,6 +359,7 @@ document.addEventListener('click',event=>{
   if (control.dataset.action==='install-all') {
     if (installingAll) return;
     const host=info.host, modal=$('#install-dialog'), channels=info.channels ?? [];
+    let sent=null;
     modal.innerHTML='<form><header class="dialog-head"><h2>Install updates · '+escape(host.name)+'</h2></header><div class="dialog-body">'+
       channels.map(c=>'<label class="picker-row"><input type="checkbox" name="channel" value="'+escape(c.id)+'" '+(c.current && c.offers?'checked':'disabled')+'>'+escape(channelName[c.id])+' · '+(c.current?count(c.offers)+' updates':'Current complete scan required')+'</label>').join('')+
       '<p class="form-error" role="alert"></p></div><footer><button type="button" class="button">Cancel</button><button class="button primary">Queue updates</button></footer></form>';
@@ -334,25 +367,27 @@ document.addEventListener('click',event=>{
     form.querySelector('[type=button]').onclick=()=>modal.close();
     form.onsubmit=async event=>{
       event.preventDefault();
-      const selected=new FormData(form).getAll('channel');
+      const selected=sent ?? new FormData(form).getAll('channel');
       if (!selected.length || installingAll) return;
       installingAll=true; form.inert=true;
       try {
-        const response=await fetch('/api/schedule/install-all',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:host.id,channels:selected,confirmed:true,requestId})});
-        if (!response.ok) throw new Error((await response.json()).message);
+        await change('/api/schedule/install-all',{host:host.id,channels:selected,confirmed:true,requestId});
         location.assign('/schedules');
-      } catch(error) {form.querySelector('[role=alert]').textContent=error.message;}
+      } catch(error) {
+        form.querySelector('[role=alert]').textContent=error.message;
+        // The same order with the same ID is carried out once, so only that one can be sent again.
+        if(error.unknown){sent=selected;for(const box of form.querySelectorAll('[name=channel]'))box.disabled=true;form.querySelector('.primary').textContent='Send the same order again';}
+      }
       finally {installingAll=false; form.inert=false;}
     };
+    modal.oncancel=event=>{if(installingAll)event.preventDefault();};
     modal.showModal();
   }
   if (control.dataset.action==='request-scan') {
-    const requested=control.value, again=info.snapshots.find(snap=>snap.channel===requested)?.scanRequested;
+    const requested=control.value;
     control.disabled=true;
-    fetch('/api/schedule/inventory/rescan',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({host:activeHost,channel:requested})}).then(async response=>{
-      if (!response.ok) throw new Error((await response.json()).message || 'Could not queue an inventory scan.');
+    change('/api/schedule/inventory/rescan',{host:activeHost,channel:requested}).then(async answer=>{
+      const again=answer.requeued?.includes(requested);
       await load();
       // What load() says stands behind it: the request is saved, also when the page could not be read again.
       $('#inventory-alert').prepend((again?'Inventory scan request refreshed for ':'Inventory scan queued for ')+channelName[requested]+'. The agent will run it on its next contact. ');
@@ -387,8 +422,10 @@ document.addEventListener('change',event=>{
     filter[key]=input.value;
     filter.page=0;
     if (key==='os') {
-      if (!info.hosts.some(host=>(!filter.os || host.os===filter.os) && host.distribution===filter.distribution)) filter.distribution='';
+      const cleared=filter.distribution && !info.hosts.some(host=>(!filter.os || host.os===filter.os) && host.distribution===filter.distribution) ? filter.distribution : '';
+      if (cleared) filter.distribution='';
       renderOverview();
+      $('#inventory-alert').textContent=cleared?'The distribution filter ('+cleared+') was cleared, because it does not belong to the chosen system.':'';
       $('[data-filter="os"]').focus();
     } else renderHostRows(); }
   if (input.id==='inventory-channel') { channel=input.value; repoSelection=null; installedQuery=''; installedFilter=''; installedPage=0; renderDetail(); $('#inventory-channel').focus(); }
