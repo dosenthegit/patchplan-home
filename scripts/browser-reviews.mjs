@@ -96,6 +96,8 @@ export async function reviews({b, until, origin, ca, password, file, agent, toke
   await submit(); assert.match(await failure(), /Confirm/); await fill('text of the first', true); await b.run('document.querySelector("#review-dialog [data-cancel]").click()'); assert.equal(await shown(), false); await until('the focus goes back', async () => await active() === 'Mark as reviewed|' + summer.run);
   await press(winter); assert.deepEqual(await b.run('[document.querySelector("#review-dialog [name=comment]").value, document.querySelector("#review-dialog [name=confirmed]").checked]'), ['', false]); await key('Escape'); await until('Escape closes it', async () => !await shown()); await until('the focus goes back', async () => await active() === 'Mark as reviewed|' + winter.run);
   await press(winter); await fill('x'.repeat(501)); await submit(); assert.match(await failure(), /up to 500/); await key('Escape'); assert.equal(posts(), sent); assert.equal(saved().length, 1);
+  // Opened again at once: the word of the browser that the first one has closed comes after that, and must not empty the second.
+  await press(winter); await b.run(`document.querySelector('#review-dialog [data-cancel]').click(); document.querySelector('.matter[data-run="${winter.run}"] .actions button').click()`); await sleep(200); assert.ok(await b.run('!!document.querySelector("#review-dialog[open] form")'), 'the second dialog is whole'); await key('Escape'); await until('Escape closes it', async () => !await shown());
   ok('VC01 VC02 VC11 To verify names everything as text; Cancel and Escape send and keep nothing');
 
   // VC03: with the keyboard alone, on a small screen.

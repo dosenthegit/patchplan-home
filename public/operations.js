@@ -6,7 +6,7 @@ import {timeZone} from '/workspace-timezone.js';
 import {operationsTabs} from './workspace.js?v=3.5.0';
 const params=new URLSearchParams(location.search);
 const settings=location.pathname==='/settings';
-const tab=params.get('tab')||(settings?'general':'health');
+const tab=settings?params.get('tab')||'general':['attention','restart','overdue','jobs'].find(k=>k===params.get('tab'))||'health';
 const dt=new Intl.DateTimeFormat('en-GB',{timeZone,dateStyle:'short',timeStyle:'short'});
 const stamp=v=>v?dt.format(v):'—';
 const ratio=(a,b)=>a==null?'—':a+' / '+(b??'?');
@@ -287,7 +287,7 @@ function reviewDialog(m,stopped){
   cancel.onclick=()=>dialog.close();
   // A browser can close a dialog although "cancel" was refused, so the key is stopped too, and what comes later is said on the page.
   dialog.oncancel=e=>{if(busy)e.preventDefault();};dialog.onkeydown=e=>{if(busy&&e.key==='Escape')e.preventDefault();};
-  dialog.onclose=()=>{if(closed)return;closed=true;if(!busy)dialog.replaceChildren();(opener()?.querySelector('.actions button')??opener()??$('count')).focus();};
+  dialog.onclose=()=>{if(closed||dialog.open)return;closed=true;if(!busy)dialog.replaceChildren();(opener()?.querySelector('.actions button')??opener()??$('count')).focus();};
   // After an answer that did not come nobody knows whether the review was saved. The server is asked before anything is sent again.
   async function look(reason){
     try{await load();}catch{unsure=true;lock(false);say(reason+' It is not known whether the review was saved. Nothing is sent again before that is clear.');return;}
@@ -330,7 +330,7 @@ async function jobHistory(hosts){
   const box=$('jobs');
   $('health').hidden=true;$('cards').hidden=true;box.hidden=false;
   $('subtitle').textContent='What became of every job. Which updates a host offers now is on Health and in Patches.';
-  const choice=(name,label,list,value)=>'<select name="'+name+'" aria-label="'+label+'">'+list.map(([v,t])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select>';
+  const choice=(name,label,list,value)=>'<select name="'+name+'" aria-label="'+label+'">'+[...list,...value&&!list.some(([v])=>v===value)?[[value,'Unavailable '+label.toLowerCase()]]:[]].map(([v,t])=>'<option value="'+esc(v)+'"'+(v===value?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select>';
   const query=new URLSearchParams(location.search);
   if(!box.querySelector('form')){
     const wanted=k=>query.get(k)||'';
@@ -468,7 +468,7 @@ function setupSettings(){
     selected=k;
     $('general').hidden=k!=='general';$('policy').hidden=k==='general'||k==='integrations';panel.hidden=k!=='integrations';
     for(const node of $('policy').querySelectorAll('section[data-section]'))node.hidden=node.dataset.section!==k;
-    for(const b of $('tabs').children)b.classList.toggle('primary',b.dataset.section===k);
+    for(const b of $('tabs').children){b.classList.toggle('primary',b.dataset.section===k);b.setAttribute('aria-pressed',String(b.dataset.section===k));}
     history.replaceState(null,'','?tab='+k);
   }
   $('policy').choose=choose;

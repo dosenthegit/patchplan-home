@@ -169,6 +169,14 @@ Three questions, three places. None of them answers another one.
 - **A pending restart** ends with a boot of the host after the job that needed it. Neither an inventory nor a failed restart job is one.
 - A job that was refused before anything changed (*Blocked*) needs nothing on the host. The update is still offered, and the next job can start.
 
+### Find the packages of a host
+
+- **One host:** *Patches*, the tab *Hosts and installed packages*, *Details*. It shows the installed packages, the sources and the updates of one channel, and for Windows a choice between Windows Update and WinGet. *Return to all hosts and packages* goes to the whole list; Back of the browser goes to the list as it was filtered.
+- **One package on all hosts:** *Package inventory*. It searches the same inventories and orders nothing.
+- **Updates to order:** the tab *Patches*. *Reported updates* are offered by the package manager. *Repository version differences* are only shown: the host does not offer them, so they cannot be ordered.
+- A link to a host that was deleted says *Unavailable host* and shows no other one. Choose another host, or all of them, yourself.
+- After a new sign-in you are back on the page with its filters. For the pages behind `#`, such as *Host inventory*, the browser does not send that part, so the Dashboard opens instead.
+
 ### Mark a deviation as reviewed
 
 Open *Operations*, *To verify*. The list names each result with its host, channel, job, IDs, time and code. The card of a host links to it. *Mark as reviewed* is there for `LOCAL_POLICY_CHANGED` and `SOURCE_NOT_CONFIRMED`, and for nothing else.

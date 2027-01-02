@@ -68,6 +68,7 @@ function options(hosts) {
       [...new Set(hosts.map(h=>h[key]).filter(Boolean))].sort().map(v=>[v,v]);
     select.replaceChildren(new Option(labels[key],''));
     for(const [value,label] of values) select.add(new Option(label,value));
+    if(key==='host'&&query.get(key)&&!values.some(([v])=>v===query.get(key))) select.add(new Option('Unavailable host',query.get(key)));
     select.value=query.get(key)||'';
   }
 }

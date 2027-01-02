@@ -175,7 +175,9 @@ const values = (items, key) => [...new Set(items.map(item => item[key]).filter(B
 const emptyState = (glyph, title, note, action = '') => '<div class="empty">'+icon(glyph,26)+'<strong>'+esc(title)+'</strong><p>'+esc(note)+'</p>'+action+'</div>';
 const panelTitle = (title, text = '', action = '') => '<div class="panel-head"><div><h2>'+esc(title)+'</h2>'+(text?'<p>'+esc(text)+'</p>':'')+'</div>'+action+'</div>';
 function go(route, preset = {}) {
-  if(route!==view)history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},'');
+  // An address with more than the page, such as one host, is another one than the plain page of the menu.
+  const moves=location.hash !== '#'+route || location.search!=='';
+  if(moves||route!==view)history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},'');
   view = route;
   filters = preset;
   hostPage = 1;
@@ -183,7 +185,7 @@ function go(route, preset = {}) {
   groupBy = '';
   historyPage = 1;
   document.body.classList.remove('menu-open');
-  if (location.hash !== '#'+route) history.pushState(null,'','/#'+route);
+  if (moves) history.pushState(null,'','/#'+route);
   render();
   window.scrollTo(0,0);
   if ((demo || liveReady) && route === 'agents') updateContacts();
@@ -1227,16 +1229,31 @@ dialog.addEventListener('submit',async event=>{
   } finally { submit.disabled=false; }
 });
 dialog.addEventListener('cancel',event=>{if(busy) event.preventDefault();});
-dialog.addEventListener('close',()=>{if(!dialog.open){dialog.replaceChildren();onSubmit=null;} if(history.state?.card)history.replaceState({...history.state,card:null},'');if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});});
+let leaving=false;
+dialog.addEventListener('close',()=>{
+  if(!dialog.open){dialog.replaceChildren();onSubmit=null;}
+  if(leaving){leaving=false;return;} // closed by Back or Forward: the address is already that of another page
+  if(history.state?.card)history.replaceState({...history.state,card:null},'');
+  // The address may name what has just been closed. Then a reload would open it again.
+  const p=new URLSearchParams(location.search);
+  if(view==='hosts'&&p.has('host')||p.has('threshold'))history.replaceState(history.state,'','/#'+view);
+  if(returnFocus?.isConnected)returnFocus.focus();else $('#content').focus({preventScroll:true});
+});
 function restoreView(){
   view=currentRoute();
   ({filters,hostPage,groupBy,searchQuery,historyPage}=history.state?.selection||{filters:{},hostPage:1,groupBy:'',searchQuery:'',historyPage:1});
   render();
 }
-window.addEventListener('popstate',()=>{restoreView();load();});
+window.addEventListener('popstate',()=>{
+  if(dialog.open&&!busy){leaving=true;dialog.close();} // it belongs to the page that was left
+  restoreView();
+  load().then(openFromAddress);
+});
 window.addEventListener('pagehide',()=>history.replaceState({...history.state,selection:{filters,hostPage,groupBy,searchQuery,historyPage}},''));
 restoreView();
-load().then(()=>{
+load().then(openFromAddress);
+function openFromAddress(){
+  if(dialog.open)return;
   const p=new URLSearchParams(location.search),h=data().hosts.find(h=>h.id===p.get('host'));
   if(view==='agents'&&p.has('host')&&!history.state?.selection){filters={host:p.get('host')};render();}
   const card=data().hosts.find(x=>x.id===history.state?.card);
@@ -1245,7 +1262,7 @@ load().then(()=>{
     hostForm(card||h);
   }
   if(p.has('threshold')&&securityInfo?.role==='admin')thresholdForm();
-});
+}
 
 function assignmentField(key,label,value,required=false,bulk=false) {
   const list='choices-'+key;

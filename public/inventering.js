@@ -8,8 +8,8 @@ const $ = selector => document.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const params = new URLSearchParams(location.search);
 const demo = isDemoMode();
-const hostsView = params => params.get('view')==='hosts' || params.get('vy')==='hostar';
-let showHosts = hostsView(params);
+// What the page shows comes from its address alone. Every other view is an ordinary link, so nothing of this one is left there.
+const activeHost = params.get('host') ?? '', showHosts = params.get('view')==='hosts' || params.get('vy')==='hostar';
 const initialStatus = query => ({clear:'No updates reported',pending:'Updates available',incomplete:'Incomplete inventory'})[query.get('status')] ?? '';
 const channelName = { linux:'Linux', 'windows-update':'Windows Update', winget:'WinGet' };
 const statusLabel = {ok:'Completed',partial:'Partial results',error:'Inventory scan failed',unsupported:'Unsupported'};
@@ -18,9 +18,10 @@ const sortText = (a,b) => a.localeCompare(b,'en');
 const count = n => new Intl.NumberFormat('en-GB').format(n);
 const fmt = value => value ? date.format(value) : '—';
 const stale = (stamp, state, current) => current - stamp > (state === 'error' ? 3 : 12)*3600000;
-const filter = {query:'',os:'',distribution:'',site:'',env:'',group:'',team:'',system:'',state:initialStatus(params),page:0};
+// The filters of the host list belong to this entry of the browser's history: Back finds them again, a new link does not.
+const filter = {query:'',os:'',distribution:'',site:'',env:'',group:'',team:'',system:'',state:initialStatus(params),page:0,...(!activeHost && showHosts && history.state?.hosts)};
 let installingAll = false;
-let info = null, activeHost = params.get('host') ?? '', loadId = 0, channel = '';
+let info = null, loadId = 0, channel = '';
 let repoSelection = null, repoQuery = '', repoPage = 0;
 let installedQuery = '', installedFilter = '', installedPage = 0;
 const comparisons = {
@@ -59,7 +60,7 @@ function renderOverview() {
   const byHost = Map.groupBy(snapshots,snap=>snap.host);
   const fields = [['Operating system','os'],['Distribution','distribution'],['Site','site'],['Environment','env'],['Host group','group'],['Team','team'],['System','system']];
   const menus = fields.map(([label,key])=>'<select aria-label="'+label+'" data-filter="'+key+'">'+
-    options(label,[...new Set(hosts.filter(host=>key!=='distribution'||!filter.os||host.os===filter.os).map(host=>host[key]).filter(Boolean))].sort(sortText),filter[key])+'</select>').join('');
+    options(label,[...new Set([...hosts.filter(host=>key!=='distribution'||!filter.os||host.os===filter.os).map(host=>host[key]),filter[key]].filter(Boolean))].sort(sortText),filter[key])+'</select>').join('');
   const toolbar = '<div class="filter-bar schedule-filters"><label class="search"><input type="search" id="inventory-query" aria-label="Search hosts" placeholder="Search hosts…" value="'+escape(filter.query)+'"></label>'+
     '<div class="filter-controls">'+menus+'<select aria-label="Patch status" data-filter="state">'+
     options('Patch status',['Incomplete inventory','Updates available','No updates reported','No report','Stale report','Partial results or errors','Unsupported'],filter.state)+'</select>'+'</div></div>';
@@ -80,6 +81,7 @@ function renderHostRows(byHost = Map.groupBy(info.snapshots,s=>s.host), serverTi
   }).sort((a,b)=>sortText(a.name,b.name));
   const size=25,max=Math.max(1,Math.ceil(matches.length/size));
   filter.page=Math.min(filter.page,max-1);
+  history.replaceState({...history.state,hosts:filter},'');
   const rows=matches.slice(filter.page*size,(filter.page+1)*size).map(host=>{
     const snaps=byHost.get(host.id) ?? [];
     const detail = snaps.filter(snap=>snap.received).map(snap=>escape(channelName[snap.channel])+': '+
@@ -90,7 +92,7 @@ function renderHostRows(byHost = Map.groupBy(info.snapshots,s=>s.host), serverTi
     const coverageNotes = issues.map(issue=>'<small>'+escape(channelName[issue.channel] ?? issue.channel)+
       ' · '+escape(issue.reason)+'</small>').join('');
     return cells([
-      '<a class="text-btn" href="/?host='+encodeURIComponent(host.id)+'#hosts">'+escape(host.name)+'</a> <a class="button" href="/patches?host='+encodeURIComponent(host.id)+'" data-open="'+escape(host.id)+'">Details</a>',
+      '<a class="text-btn" href="/?host='+encodeURIComponent(host.id)+'#hosts">'+escape(host.name)+'</a> <a class="button" href="/patches?host='+encodeURIComponent(host.id)+'">Details</a>',
       display(host.os), display(host.site)+'<small>'+escape(host.env)+'</small>',display(host.group),
       (detail||tag('No report','neutral'))+coverageNotes,fmt(snaps[0]?.received)
     ]);
@@ -226,7 +228,7 @@ function renderInstalledRows() {
     const repo = snapshot.repoPackages?.rows?.find(pkg=>pkg.comparison==='different' && ids.includes(pkg.name));
     const patch = offer ? (offer.id || offer.name) : repo?.name;
     const labelHtml = patch ? '<a class="text-btn" href="/patches?'+escape(new URLSearchParams({
-      target:info.host.id,channel,patch,q:patch
+      target:info.host.id,channel,patch,q:patch,state:offer?'offered':'repository'
     }).toString())+'">'+display(row.name)+'</a>' : '<b>'+display(row.name)+'</b>';
     return cells([labelHtml+(row.id&&row.id!==row.name&&row.id!==row.installed?'<small>'+display(row.id)+'</small>':''),
       display(row.installed),display(row.latest),display(row.latestSource),tag(label,tone)],'installed-'+key);
@@ -302,34 +304,22 @@ async function load(background = false) {
   try {
     const response=await fetch((demo?'/api/demo/inventory':'/api/schedule/inventory')+(activeHost?'?host='+encodeURIComponent(activeHost):''));
     const body=await response.json();
+    if (response.status===404 && !background) info=null; // the host was deleted: what was shown of it is no longer true
     if (!response.ok) throw new Error(body.message || 'Could not load inventory.');
     if (loadId!==current || background && !canRefreshInBackground()) return;
     if(background&&info&&JSON.stringify({...info,serverTime:0})===JSON.stringify({...body,serverTime:0})){refreshed();return;}
     info=body;
-    const currentTab = activeHost || showHosts ? '#package-host-view' : '#patch-view';
     refreshed();
-    $('#package-host-view').textContent = activeHost ? 'Return to all hosts and packages' : 'Hosts and installed packages';
-    for (const selector of ['#patch-view','#package-host-view']) {
-      const link=$(selector);
-      link.classList.toggle('primary',selector===currentTab);
-      if (selector===currentTab) link.setAttribute('aria-current','page');
-      else link.removeAttribute('aria-current');
-    }
-    document.querySelector('.patch-views').hidden=!(activeHost||showHosts);
     if (activeHost) renderDetail();
     else if (showHosts) renderOverview();
     else showPatchManagement($('#inventory-content'),info.hosts);
     $('#inventory-alert').textContent='';
   } catch (error) {
     if (background) throw error;
-    if (loadId===current) $('#inventory-alert').textContent=error.message || 'Could not load inventory.';
+    if (loadId!==current) return;
+    $('#inventory-alert').textContent=(error.message || 'Could not load inventory.')+(info?' The page still shows what was loaded earlier.':'');
+    if (!info) $('#inventory-content').innerHTML='<section class="panel space-top">'+empty('Nothing is known here until Refresh succeeds.')+'</section>';
   }
-}
-function go(host) {
-  activeHost=host; showHosts=!host; channel=''; repoSelection=null; installedQuery=''; installedFilter=''; installedPage=0;
-  history.pushState(null,'','/patches'+(host?'?host='+encodeURIComponent(host):'?view=hosts'));
-  load();
-  window.scrollTo(0,0);
 }
 document.addEventListener('click',event=>{
   const control=event.target.closest('button,a');
@@ -375,11 +365,6 @@ document.addEventListener('click',event=>{
     localStorage.setItem('patchplan-mode','live');
     location.assign('/patches');
   }
-  if ((control.id==='package-host-view' && activeHost) || control.dataset.open) {
-    if (event.ctrlKey||event.metaKey||event.shiftKey||event.altKey) return;
-    event.preventDefault();
-    go(control.dataset.open ?? '');
-  }
   if (control.dataset.action==='host-page') { filter.page=Number(control.value); renderHostRows(); }
   if (control.dataset.action==='open-repo') {
     repoSelection=control.value==='all'?'all':Number(control.value); repoQuery=''; repoPage=0; renderRepository();
@@ -411,7 +396,11 @@ document.addEventListener('change',event=>{
   if (input.id==='inventory-channel') { channel=input.value; repoSelection=null; installedQuery=''; installedFilter=''; installedPage=0; renderDetail(); $('#inventory-channel').focus(); }
   if (input.id==='installed-filter') { installedFilter=input.value; installedPage=0; renderInstalledRows(); }
 });
-window.addEventListener('popstate',()=>{const state=new URLSearchParams(location.search);activeHost=state.get('host')??'';showHosts=hostsView(state);filter.state=initialStatus(state);filter.page=0;repoSelection=null;installedQuery='';installedFilter='';installedPage=0;load();});
+// Which view this is, from the start: it does not wait for an answer.
+const currentTab=$(activeHost || showHosts ? '#package-host-view' : '#patch-view');
+currentTab.classList.add('primary');
+currentTab.setAttribute('aria-current','page');
+if (activeHost) currentTab.textContent='Return to all hosts and packages';
 if (demo) {
   $('#demo-inventory-banner').hidden=false;
 }

@@ -8,7 +8,7 @@ const get=async url=>{const r=await fetch(url);if(!r.ok)throw Error('Unavailable
 const hostUrl=id=>'/?host='+encodeURIComponent(id)+'#hosts';
 export function operationsTabs(active){
   return '<div class="actions subnav">'+[['health','Health'],['guide','Rollout status'],['attention','Needs attention'],['restart','Pending restarts'],['overdue','Patch compliance'],['jobs','Job history']].map(([key,label])=>
-    '<a class="button '+(key===active?'primary':'')+'" href="'+(key==='guide'?'/#guide':'/operations?tab='+key)+'">'+label+'</a>').join('')+'</div>';
+    '<a class="button '+(key===active?'primary" aria-current="page':'')+'" href="'+(key==='guide'?'/#guide':'/operations?tab='+key)+'">'+label+'</a>').join('')+'</div>';
 }
 async function search(initial='',critical=false){
   const dialog=el('dialog'),body=el('div',null,'dialog-body'),form=el('form',null,'actions'),input=el('input'),out=el('div');

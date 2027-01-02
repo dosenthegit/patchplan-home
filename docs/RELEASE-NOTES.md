@@ -40,11 +40,20 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 - Windows Update is searched once for a job when its offers answer for the whole order. The second search, for installed updates, can take minutes.
 - Simpler inside: one admission for installations and restarts, one decision about the named packages and one description of the result for both channels. Order of the steps, limits, licenses and sources are as before.
 
+### Finding the way
+
+- *Patches* always shows both of its tabs: *Patches* and *Hosts and installed packages*. The second one was hidden, so the list of hosts could only be reached through a number on the Dashboard.
+- The list of hosts, one host and the patches each have an address of their own. When a host cannot be loaded, nothing of the host before it stays on the page. Back finds the list as it was filtered; *Return to all hosts and packages* shows all hosts.
+- The link of an installed package leads to the list that has it, also when only its source has another version. A package on a later page of a long search is no longer called unavailable.
+- A link to a deleted host or an unknown channel no longer shows all hosts or channels. It says *Unavailable host*, and *Job history* shows what that host did.
+- *Agent management* and the other entries of the menu lead to the whole page, also from the same page for one host. A closed host card does not open again after a reload, and Back closes it.
+- The chosen tab in *Operations*, *Patches* and *Settings* is marked for screen readers too. An unknown tab of *Operations* shows *Health*.
+
 ### Other
 
 - The mail library nodemailer is updated from 11.3.1 to 11.4.1. Its security correction is for a setting that Patchplan does not use; the three encryption modes behave as before.
 - The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
-- The image scans of CI and of a release accept their vulnerability database before they scan anything. When the mirror has an old copy, the source is asked once, alone. The limits are as before, and without a current database nothing is scanned. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md#the-vulnerability-database).
+- The image scans of CI and of a release accept their vulnerability database before they scan anything. When the mirror has an old copy, the source is asked once, alone. A database may be 96 hours old, twice as much as before, and its own next update is no limit any more: on 1 January 2027 Trivy published none for more than a day. Without an accepted database nothing is scanned. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md#the-vulnerability-database).
 
 Latest publication [3.4.3](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3) on 2026-12-31. Packages 3.4.1.
 

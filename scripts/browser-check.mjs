@@ -11,11 +11,12 @@ import {request} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {navigation} from './browser-navigation.mjs';
 import {reviews} from './browser-reviews.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const origin = 'https://localhost:3000';
-const pages = ['/#overview', '/#hosts', '/#agents', '/#history', '/#guide', '/package-inventory', '/patches', '/vulnerabilities', '/schedules', '/operations', '/operations?tab=jobs', '/reports', '/settings'];
+const pages = ['/#overview', '/#hosts', '/#agents', '/#history', '/#guide', '/package-inventory', '/patches', '/patches?view=hosts', '/vulnerabilities', '/schedules', '/operations', '/operations?tab=jobs', '/reports', '/settings'];
 const work = mkdtempSync(join(tmpdir(), 'pph-browser-'));
 const until = async (what, check, seconds = 20) => {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) {
@@ -42,7 +43,7 @@ async function browser(spki) {
   await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
   const waiting = new Map(), problems = [], requests = [];
   let last = 0;
-  const page = {problems, requests, paused: null}; // "paused" gets the requests that a check holds back
+  const page = {problems, requests, changes: [], paused: null}; // "paused" gets the requests that a check holds back
   socket.onmessage = ({data}) => {
     const m = JSON.parse(data);
     if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); return; }
@@ -52,6 +53,7 @@ async function browser(spki) {
     if (m.method === 'Log.entryAdded' && p.entry.level === 'error' && p.entry.url !== origin + '/favicon.ico') problems.push('browser: ' + p.entry.text + ' ' + (p.entry.url ?? ''));
     if (m.method === 'Fetch.requestPaused') page.paused(p);
     if (m.method === 'Network.responseReceived') requests.push(p.response.url.replace(origin, ''));
+    if (m.method === 'Network.requestWillBeSent' && !['GET', 'HEAD'].includes(p.request.method)) page.changes.push(p.request.method + ' ' + p.request.url.replace(origin, ''));
     if (m.method === 'Network.requestWillBeSent' && !/^(blob|data):/.test(p.request.url) && !p.request.url.startsWith(origin + '/')) problems.push('request outside the server: ' + p.request.url);
   };
   const send = async (method, params = {}) => {
@@ -203,6 +205,7 @@ async function main() {
   console.log('ok   an order from Patches is for the latest allowed version or for exactly the offer on the page; a changed source, or version for the latter, is refused until the page is reloaded');
 
   await reviews({b, until, origin, ca: readFileSync(at('cert.pem')), password, file: join(at('data'), 'patchplan-home.sqlite'), agent, token, log: () => log});
+  await navigation({b, until, origin, file: join(at('data'), 'patchplan-home.sqlite'), agent, login: () => login(password)});
 
   await b.run('localStorage.setItem("patchplan-mode", "demo")');
   await visit(b, 'sample data');
