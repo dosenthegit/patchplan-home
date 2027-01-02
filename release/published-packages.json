@@ -30,6 +30,12 @@
    "packages": "3.4.1",
    "releaseIndexSha256": "5025721299f34fd5ac6b81ed2ee8ca3ca3f30d3627b0b118716bd22b96e2da70",
    "commit": "d0b5a0c2466992515123da4d028008af565102b7"
+  },
+  {
+   "product": "3.5.0",
+   "packages": "3.5.0",
+   "releaseIndexSha256": "bdbfba59d46e46b445409c1489239cbbd291111693a44a5bf509d1b71824da90",
+   "commit": "3b34b047d4a2c0a1212ddd5fe6028266c76a68b1"
   }
  ]
 }

@@ -1,9 +1,11 @@
 # Source and release notes
 
-## 3.5.0 — not published yet
+## 3.5.0 — 2027-01-02
 
 <!-- auto-summary -->
 Server 3.5.0, packages 3.5.0, Linux 3.5.0, Windows 3.5.0, Guard 3.3.0, agent protocol 1, database schema 3.
+
+Changed source components since the previous publication: agent-linux, agent-windows, interface, release-identity, server-boundary, server-deployment, server-process, verification.
 <!-- /auto-summary -->
 
 Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchanged. Agent protocol 1; database schema 3. Patchplan orders the patching; the package manager of the host decides about its packages. Upgrade and return: [MAINTENANCE.md](MAINTENANCE.md#from-343-to-350).
@@ -56,10 +58,10 @@ Server, Linux agent, Windows agent and packages 3.5.0. Guard stays 3.3.0, unchan
 - The generated documentation no longer has to be written again for every change of the source, so an update from Dependabot can pass the quick check as it is.
 - The image scans of CI and of a release accept their vulnerability database before they scan anything. When the mirror has an old copy, the source is asked once, alone. A database may be 96 hours old, twice as much as before, and its own next update is no limit any more: on 1 January 2027 Trivy published none for more than a day. Without an accepted database nothing is scanned. See [PRODUCTION-RELEASE.md](PRODUCTION-RELEASE.md#the-vulnerability-database).
 
-Latest publication [3.4.3](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.4.3) on 2026-12-31. Packages 3.4.1.
+Latest publication [3.5.0](https://github.com/dosenthegit/patchplan-home/releases/tag/v3.5.0) on 2027-01-02. Packages 3.5.0.
 
-Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:6c28970ce74a58491abc13cc8a3abacf3b6c5ed56433ce9ea75f503d2e40a9ed`
+Approved image `ghcr.io/dosenthegit/patchplan-home@sha256:feeeb04997312df39a0aa1145b6c558f7ffaa08a9f5e24273b598479e4fb1a8b`
 
-Source `d0b5a0c2466992515123da4d028008af565102b7` · Release index SHA-256 `5025721299f34fd5ac6b81ed2ee8ca3ca3f30d3627b0b118716bd22b96e2da70`
+Source `3b34b047d4a2c0a1212ddd5fe6028266c76a68b1` · Release index SHA-256 `bdbfba59d46e46b445409c1489239cbbd291111693a44a5bf509d1b71824da90`
 
 [Upgrade and migration](MAINTENANCE.md) · [Compatibility](COMPATIBILITY.md) · [Protocol](AGENT-PROTOCOL.md) · [Security](../SECURITY.md) · [Release evidence and scans](PRODUCTION-RELEASE.md)
