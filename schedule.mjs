@@ -340,6 +340,8 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
     return row.inventory_state==='ok' && row.inventory_truncated!==1 ? 'fresh' : 'incomplete';
   }
 
+  // With it a page that reads only contact or rollout sees that hosts, names or the threshold have changed.
+  const workspaceRevision = () => query('SELECT revision FROM rollout_workspace WHERE id=1').get()?.revision ?? 0;
   function rolloutStatuses(now) {
     const scans = inventory.dashboard({rollout:true}).details;
     const registered = listRunners(), runners = Map.groupBy(registered,row=>row.host);
@@ -405,7 +407,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       if (agents.some(row=>!row.last_seen)) return status('Awaiting first contact','A registered channel has yet to contact Patchplan.');
       return status('Awaiting inventory','A complete and current patch inventory is required.',null,'Queue an inventory scan');
     });
-    return {statuses,rebootRequired:[...restarts]};
+    return {statuses,rebootRequired:[...restarts],workspaceRevision:workspaceRevision()};
   }
 
   function finalizeRemoval(request, now, forced = false) {
@@ -1554,7 +1556,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
         const current=completeInventory(row,now);
         const limited=current && id==='winget' && m?.coverage==='partial' && m.collected>0 && m.collected===m.expected;
         return {id,registered:!!runner,uninstalledAt:!runner?removed.find(r=>r.channel===id)?.uninstalled_at:undefined,lastSeen:runner?.last_seen,received:row?.received,
-          offers:current?row.total:null,status:!runner?'Missing':row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':
+          offers:current&&runner?row.total:null,status:!runner?row?.received?'Historical':'Missing':row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':
             row?.scan_error_at?'Failed':!current?'Needs verification':limited?'Limited inventory':m?.coverage==='partial'?'Incomplete':'Current'};
       });
       const latest=meta.find(m=>ids.has(m.channel)&&m.system);
@@ -1571,11 +1573,11 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const host=parameters.get('host');
       if (!hosts().some(item=>item.id===host)) throw new InputError('Host not found.',404);
       const latest=predicate=>{
-        const row=query(`SELECT r.name,r.action,q.channel,q.state,q.started,q.finished,q.report
+        const row=query(`SELECT q.run_id AS run,r.name,r.action,q.channel,q.state,q.started,q.finished,q.report,${ops.reviewText('q')} AS review
           FROM schedule_result q JOIN schedule_run r ON r.id=q.run_id
-          WHERE q.host=? AND q.started IS NOT NULL AND q.report IS NOT NULL AND ${predicate}
-          ORDER BY q.started DESC,q.finished DESC,r.id DESC LIMIT 1`).get(host);
-        return row ? {...row,report:shownReport(row.report)} : null;
+          WHERE q.host=? AND q.finished IS NOT NULL AND ${predicate}
+          ORDER BY q.finished DESC,q.rowid DESC LIMIT 1`).get(host);
+        return row ? {...row,report:row.report?shownReport(row.report):{},review:ops.reviewFrom(row.review)} : null;
       };
       return {
         installation:latest("r.action IN ('linux','windows-update','winget')"),
@@ -1605,7 +1607,7 @@ export function scheduler(db, clock = Date.now, {agentRelease, components, centr
       const registrations = new Map(runners.filter(runner=>runner.channel==='linux').map(runner=>[runner.host,runner.last_seen]));
       const excluded = new Set(query('SELECT host FROM host_removal').all().map(row=>row.host));
       const scanners = new Map(trivy.list(hosts(),registrations,excluded,now).map(row=>[row.id,row]));
-      return {agentsAutoUpdate:false,agentRelease,components,uninstalled:query(`SELECT u.host,u.channel,u.uninstalled_at FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),runners:runners.map(row=>{
+      return {workspaceRevision:workspaceRevision(),agentsAutoUpdate:false,agentRelease,components,uninstalled:query(`SELECT u.host,u.channel,u.uninstalled_at FROM agent_uninstalled u WHERE NOT EXISTS (SELECT 1 FROM schedule_runner r WHERE r.host=u.host AND r.channel=u.channel)`).all(),runners:runners.map(row=>{
         const target=components?.[row.channel==='linux'?'linux':'windows']??agentRelease;
         const deployment=!row.agent_version?'pending':supported(row.agent_version)?'external':'blocked';
         const versionStatus=componentStatus(row.agent_version,target, deployment);

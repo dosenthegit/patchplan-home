@@ -40,7 +40,7 @@ export function project(db,ops,p,now=Date.now()){
           out.applicationsReceived=at;
           out.applicationStatus=result.status==='failed'?'failed':!at?'missing':old(at)?'stale':
             result.status!=='completed'||!Array.isArray(result.applications)?'incomplete':
-            at<received?'refresh-needed':'current';
+            scan==='Historical'?'incomplete':at<received?'refresh-needed':'current';
           const match=/^(.+) (\d+(?:\.\d+)+)$/.exec(clean(result.os));
           if(!match&&out.applicationStatus==='current')out.applicationStatus='incomplete';
           if(match)out.windows={edition:match[1],build:match[2],name:clean(inv.system?.os)||'Windows'};

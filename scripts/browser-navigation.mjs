@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {consistency} from './browser-consistency.mjs';
 
 const json = JSON.stringify, minute = 60_000;
 
@@ -24,6 +25,7 @@ export async function navigation({b, until, origin, file, agent, login}) {
     await agent('poll', {inventoryStart: due.inventoryAttempt}, token);
     const answer = await agent('poll', {...contact, inventoryAttempt: due.inventoryAttempt, inventory: {system: {os: 'Ubuntu', version: '24.04'}, updateState: 'ok', repoState: 'ok', repos: [], updates: [], packageComparison: true, ...inventory, total: inventory.updates?.length ?? 0}}, token);
     assert.equal(answer.inventoryAccepted, true, json(answer));
+    return token;
   };
   const rows = list => ({state: 'ok', total: list.length, rows: list}), differs = name => ({name, installed: '1.0', latest: '1.1', candidate: '1.0', latestSource: 'noble', comparison: 'different', installedRepos: [0], updateRepos: []});
   const many = Array.from({length: 45}, (_, i) => differs('a' + String(i).padStart(2, '0') + '-zeta')), shared = [...many, differs('zeta')]; // the exact name is the last of 46
@@ -35,11 +37,11 @@ export async function navigation({b, until, origin, file, agent, login}) {
   await enroll(id.echo, 'winget', {system: {os: 'Windows Server 2025'}, updates: [{id: 'Nav.App', name: 'Nav App', current: '1.0', candidate: '2.0', source: 'winget'}], installedPackages: rows([{id: 'Nav.App', name: 'Nav App', installed: '1.0', latest: '2.0', latestSource: 'winget', comparison: 'different'}])});
   db.prepare('UPDATE schedule_runner SET last_seen=? WHERE host=?').run(Date.now() - 90 * 60 * minute, id.charlie);
   let n = 0;
-  const past = ({run = crypto.randomUUID(), host, hostname, state = 'action', code = 'SOURCE_NOT_CONFIRMED', name = 'Nav job ' + ++n}) => {
+  const past = ({run = crypto.randomUUID(), host, hostname, state = 'action', code = 'SOURCE_NOT_CONFIRMED', name = 'Nav job ' + ++n, channel = 'linux'}) => {
     db.prepare("INSERT OR IGNORE INTO schedule_plan(id,name,action,packages,targets,wall,repeat,window_minutes,parallel,intent) VALUES(?,?,'linux','[\"openssl\"]','[]','2026-01-01T00:00','once',60,1,'latest')").run(run, name);
     db.prepare("INSERT OR IGNORE INTO schedule_run(id,plan_id,due,deadline,name,action,packages,intent) VALUES(?,?,1,2,?,'linux','[\"openssl\"]','latest')").run(run, run, name);
     const finished = Date.now() - ++n * minute;
-    db.prepare('INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished,report) VALUES(?,?,?,?,?,?,?,?)').run(run, host, hostname, 'linux', state, finished - minute, finished, json({message: 'x', code}));
+    db.prepare('INSERT INTO schedule_result(run_id,host,hostname,channel,state,started,finished,report) VALUES(?,?,?,?,?,?,?,?)').run(run, host, hostname, channel, state, finished - minute, finished, json({message: 'x', code}));
     return run;
   };
   for (let i = 0; i < 55; i++) past({host: id.bravo, hostname: 'nav-bravo'});
@@ -107,7 +109,7 @@ export async function navigation({b, until, origin, file, agent, login}) {
   await check('N06 N07 N08 N23', 'each number of the Dashboard leads to what it counts', async () => {
     for (const [action, path, content] of [['clear-hosts', '/patches?view=hosts&status=clear', `${listed}.includes('nav-bravo') && !${listed}.some(n => ['nav-alpha', 'nav-charlie', 'nav-delta', 'nav-echo'].includes(n)) && document.querySelector('[data-filter=state]').value === 'No updates reported'`],
       ['hosts-with-incomplete-inventory', '/patches?view=hosts&status=incomplete', `${list} && !${listed}.some(n => ['nav-alpha', 'nav-bravo', 'nav-echo'].includes(n)) && document.querySelector('[data-filter=state]').value === 'Incomplete inventory'`],
-      ['open-patches', '/patches', `${patches}.includes('nav-curl')`], ['security-patches', '/patches?security=1', `${patches}.includes('nav-openssl') && !${patches}.includes('nav-curl')`],
+      ['open-patches', '/patches?view=hosts&status=pending', `${listed}.includes('nav-alpha') && ${listed}.includes('nav-echo') && !${listed}.includes('nav-bravo') && document.querySelector('[data-filter=state]').value === 'Updates available'`], ['security-patches', '/patches?security=1', `${patches}.includes('nav-openssl') && !${patches}.includes('nav-curl')`],
       ['failed-hosts', '/operations?scope=Failed', `document.querySelector('#scope').value === 'Failed' && text('#rows').includes('nav-alpha') && !text('#rows').includes('nav-echo')`], ['offline', '/operations?scope=Offline', `text('#rows').includes('nav-charlie') && !text('#rows').includes('nav-alpha')`],
       ['to-verify', '/operations?scope=To%20verify', `text('#count').includes('to verify') && !!document.querySelector('.matter')`], ['restarts', '/operations?tab=restart', `document.querySelector('#scope').value === 'Restart required'`], ['overdue', '/operations?tab=overdue', `document.querySelector('#scope').value === 'Overdue'`]]) {
       await b.open('/'); if (!await see(`!!all('[data-action="${action}"]').find(seen)`) && !await when(action, `!!all('[data-action="${action}"]').find(seen)`, 6).then(() => true, () => false)) { assert.ok(['hosts-with-incomplete-inventory', 'open-patches'].includes(action), action + ' is not on the Dashboard'); await b.open(path); }
@@ -303,6 +305,7 @@ export async function navigation({b, until, origin, file, agent, login}) {
     }
     b.problems.length = 0; assert.ok(b.changes.every(c => c === 'POST /login'), json(b.changes)); b.changes.length = 0;
   });
+  await consistency({b, until, db, id, agent, contact, enroll, post, past, check, see, when, point, key, set, reload, catching, take, go, refuse, held, search: `all('dialog[open] .search-hit').map(a => a.textContent)`});
   db.close(); await b.send('Emulation.clearDeviceMetricsOverride');
   if (failures.length) assert.fail(failures.length + ' of the navigation checks failed:\n' + failures.join('\n'));
   console.log('PASS: the navigation, with real clicks, Back and Forward, slow, failed and late answers, and nothing but reads');

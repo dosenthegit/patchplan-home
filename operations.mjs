@@ -582,15 +582,15 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
   }
   function health(now=clock()){
     const data=workspace(), config=settings(), byId=new Map(data.hosts.map(h=>[h.id,h]));
-    const active=q(registered).all();
+    const active=q(registered).all(), open=matters();
     const seen=new Set(active.map(key));
-    for(const h of data.hosts){
-      const channel=h.os==='Linux'?'linux':'windows-update';
-      if(!seen.has(h.id+'|'+channel)){active.push({host:h.id,channel,missing:true});seen.add(h.id+'|'+channel);}
-    }
-    // A job that is open stops the whole host, also when the agent of its channel has been removed since.
-    for(const r of fixed(`SELECT DISTINCT host,channel FROM schedule_result WHERE channel<>'trivy' AND rowid IN (${resultsIn('unknown','running')})`).all())
-      if(!seen.has(key(r)))active.push({...r,missing:true});
+    const absent=({host,channel})=>{if(!seen.has(key({host,channel}))){active.push({host,channel,missing:true});seen.add(key({host,channel}));}};
+    for(const h of data.hosts)absent({host:h.id,channel:h.os==='Linux'?'linux':'windows-update'});
+    // A job that is open stops the whole host, and what has to be verified stays so, also when the agent of its channel has been
+    // removed since. A channel that was removed and left nothing open is not listed: nobody has to do anything about it.
+    for(const r of fixed(`SELECT DISTINCT host,channel FROM schedule_result WHERE channel<>'trivy' AND rowid IN (${resultsIn('unknown','running')})`).all())absent(r);
+    for(const [host,list] of open)for(const {channel} of list)absent({host,channel});
+    const removed=new Map(q('SELECT host,channel,uninstalled_at FROM agent_uninstalled').all().map(r=>[key(r),r.uninstalled_at]));
     const inventory=q(`SELECT i.host,i.channel,i.received,i.update_state,i.total,i.scan_requested,i.scan_started_at,i.scan_error_at,
       i.payload->>'$.truncated' truncated,json_array_length(i.payload,'$.updates') offers,
       coalesce(json_array_length(i.payload,'$.installedPackages.rows'),json_array_length(i.payload,'$.repoPackages.rows')) collected,
@@ -600,16 +600,17 @@ export function operations(db,clock,workspace,registered,ErrorType,lockedPolicy=
         AND q.finished>i.received AND q.state IN (${inventoryChangingStates})) outdated
       FROM runner_inventory i`).all();
     const scans=new Map(inventory.map(r=>[key(r),r]));
-    const worked=withJobs(active), jobs=latestJobs(worked), installs=latestInstallations(worked), failures=lastFailures(worked,now), open=matters();
+    const worked=withJobs(active), jobs=latestJobs(worked), installs=latestInstallations(worked), failures=lastFailures(worked,now);
     const age=new Map(q(`SELECT host,channel,min(first_seen) oldest,count(*) outstanding,
       sum(first_seen<=? - (CASE WHEN security THEN ? ELSE ? END)*86400000) overdue FROM offer_history WHERE resolved IS NULL GROUP BY host,channel`)
       .all(now,config.securityDays,config.days).map(r=>[key(r),r]));
     return active.filter(r=>byId.has(r.host)).map(r=>{
       const h=byId.get(r.host),row=scans.get(key(r)),job=jobs.get(key(r)),last=installs.get(key(r)),a=age.get(key(r)),verify=(open.get(r.host)??[]).filter(m=>m.channel===r.channel);
-      const contact=r.missing?'Missing':!r.last_seen?'Never':now-r.last_seen>(data.threshold||48)*3600000?'Offline':'Reporting';
-      const scan=row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':row?.scan_error_at?'Failed':!row?.received?'Missing':row.outdated?'Rescan needed':
+      const contact=r.missing?removed.has(key(r))?'Uninstalled':'Missing':!r.last_seen?'Never':now-r.last_seen>(data.threshold||48)*3600000?'Offline':'Reporting';
+      // Without an agent the last report is only what was so once, however young it is.
+      const scan=r.missing?row?.received?'Historical':'Missing':row?.scan_started_at?'Scanning':row?.scan_requested?'Queued':row?.scan_error_at?'Failed':!row?.received?'Missing':row.outdated?'Rescan needed':
         now-row.received>inventoryMaxAge?'Stale':row.update_state!=='ok'?row.update_state:row.truncated||row.coverage==='partial'?'Limited':'Current';
-      return {id:h.id,name:h.name,team:h.team,system:h.system,group:h.group,channel:r.channel,contact,seen:r.last_seen,scan,truncated:row?.truncated===1,
+      return {id:h.id,name:h.name,team:h.team,system:h.system,group:h.group,channel:r.channel,contact,uninstalledAt:r.missing?removed.get(key(r)):undefined,seen:r.last_seen,scan,truncated:row?.truncated===1,
         received:row?.received,packages:row?.collected,total:row?.expected,coverage:row?.coverage,offers:row?.offers,reported:row?.total,
         installation:last?.state,installationCode:last?.code??undefined,installedAt:last?.finished,job:job?.state||'None',jobCode:job?.code??undefined,jobStarted:job?.started,jobAction:job?.action,jobTime:job?.finished||job?.started,
         matters:verify.map(({message,...m})=>m),openIssues:openIssues(verify),failedAt:failures.get(key(r)),scanFailedAt:row?.scan_error_at??undefined,

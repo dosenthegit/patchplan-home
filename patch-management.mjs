@@ -120,6 +120,8 @@ export function patchManagement(db, registeredRunners, clock, describe) {
         min(os) AS os,min(host_name) AS first_host,min(host_group) AS first_group,
         count(DISTINCT CASE WHEN kind='offered' THEN host END) AS offered_hosts,
         count(DISTINCT CASE WHEN kind='repository' THEN host END) AS repository_hosts,
+        count(DISTINCT CASE WHEN kind='offered' AND registered AND update_state='ok' AND scan_error_at IS NULL
+          AND NOT coalesce(truncated,0) AND NOT needs_scan AND received>=:oldest THEN host END) AS current_hosts,
         max(security) AS security,max(reboot) AS reboot,max(received) AS last_report
       FROM offers WHERE package<>'' AND (:security=0 OR security=1) AND (:state='' OR kind=:state)
         AND (:search='' OR instr(lower(package),:search)>0 OR instr(lower(display_name),:search)>0)
@@ -137,7 +139,7 @@ export function patchManagement(db, registeredRunners, clock, describe) {
   const args = params=>Object.fromEntries(filters.map(field=>[field,text(params.get(field))]));
   return {
     list(params) {
-      const query = {...args(params),search:text(params.get('q'),100).toLowerCase(),security:params.get('security')==='1'?1:0,state:state(params)};
+      const query = {...args(params),search:text(params.get('q'),100).toLowerCase(),security:params.get('security')==='1'?1:0,state:state(params),oldest:clock()-12*3600000};
       const requested = Number.parseInt(params.get('page'),10);
       let page = Number.isSafeInteger(requested) ? Math.min(1_000_000,Math.max(0,requested)) : 0;
       const sort = params.get('sort');

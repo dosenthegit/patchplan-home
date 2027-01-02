@@ -237,6 +237,8 @@ export const reviewChecks = Object.freeze({
 export const limitedInventory = r => r.channel==='winget' && r.scan==='Limited' && r.truncated===false &&
   r.coverage==='partial' && r.packages>0 && r.packages===r.total &&
   Number.isInteger(r.offers) && r.offers===r.reported;
+/** In the words of Agent management, where the same agent is shown. */
+export const contactLabel = r => r.contact==='Never'?'Awaiting first contact':r.contact;
 export const inventoryLabel = r => limitedInventory(r)?'Limited inventory':r.scan;
 export const scanFailed = r => ['Failed','failed'].includes(r.scan);
 /** A job that failed in the last seven days, whatever came after it, or the latest inventory scan. */
@@ -259,7 +261,7 @@ export function healthRows({health, restart}, {scope='', term='', host='', team=
   const boot = new Set(restart), healthy = scope==='Healthy' ? healthyHosts(health,boot) : null, words = term.trim().toLowerCase();
   const matches = !scope ? ()=>true : healthy ? r=>healthy.has(r.id) : scope==='Restart required' ? r=>boot.has(r.id) : healthScopes[scope] ?? (()=>false);
   return health.filter(r=>(!host || r.id===host) && (!team || r.team===team) && (!system || r.system===system) && matches(r) &&
-    (!words || [r.name,r.team,r.system,r.group,r.channel,channelNames[r.channel],inventoryLabel(r),r.contact,r.job,r.installation,jobStatus(r.job)[0],jobStatus(r.installation)[0],
+    (!words || [r.name,r.team,r.system,r.group,r.channel,channelNames[r.channel],inventoryLabel(r),contactLabel(r),r.job,r.installation,jobStatus(r.job,{code:r.jobCode,started:r.jobStarted})[0],r.jobCode,jobStatus(r.installation,{code:r.installationCode})[0],r.installationCode,
       ...(r.matters ?? []).flatMap(m=>[matterLabel(m),m.name,m.code])].join(' ').toLowerCase().includes(words)));
 }
 export const hostCount = rows => new Set(rows.map(r=>r.id)).size;

@@ -1,8 +1,8 @@
 import { timeZone } from '/workspace-timezone.js';
-import { canRefreshInBackground, startAutoRefresh, refreshMarkup } from './auto-refresh.js';
-import { jobStatus, jobKind, matterLabel, matterLink, matterNote, channelFailed, scanFailed, outputTitle, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.5.0';
+import { canRefreshInBackground, startAutoRefresh, refreshMarkup, drawMarkup } from './auto-refresh.js';
+import { jobStatus, jobKind, matterLabel, matterLink, matterNote, channelFailed, scanFailed, outputTitle, noOutput, oses, states, agents, errors, guide, empty, keyFor, id, agentStatus, nextStep, outcome, runnerContact, guideTaskKey, importCsv, csvCell, example, normalizeWorkspace, isDemoMode } from './model.js?v=3.5.1';
 
-import {icon,renderNavigation,views} from './navigation.js?v=3.5.0';
+import {icon,renderNavigation,views} from './navigation.js?v=3.5.1';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const $ = selector => document.querySelector(selector);
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle:'short', timeStyle:'short', timeZone });
@@ -14,6 +14,9 @@ function localTime(value) {
   return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
 }
 const readTime = value => value ? new Date(value).toISOString() : '';
+// These fields are read and written in the time zone of the browser. Every other time is shown in that of the server.
+const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const timeField = label => label+(browserZone===timeZone?'':' · '+browserZone+' (this browser)');
 const tones = {
   Planned:'neutral', Started:'blue', Installed:'blue', Verified:'green', Failed:'red', 'Action required':'amber', 'Verification pending':'amber',
   'Awaiting first contact':'blue', 'Awaiting inventory':'amber', 'Maintenance in progress':'blue',
@@ -21,17 +24,17 @@ const tones = {
 };
 const tag = (label, tone = tones[label] ?? 'neutral') => '<span class="tag '+tone+'"><i></i>'+esc(label)+'</span>';
 const btn = (label, action, glyph, kind = '') => '<button type="button" class="button '+kind+'" data-action="'+action+'">'+(glyph ? icon(glyph,17) : '')+esc(label)+'</button>';
-import {operationsTabs,refreshed} from './workspace.js?v=3.5.0';
+import {operationsTabs,refreshed,change,stale} from './workspace.js?v=3.5.1';
 const currentRoute = () => {
   const route = location.hash.slice(1);
   return route === 'issues' ? 'agents' : views.has(route) ? route : 'overview';
 };
 let view = currentRoute();
-let demo = isDemoMode();
+const demo = isDemoMode();
 let exampleData = example(), liveData = empty(), revision = 0, liveReady = false, loadError = '', busy = false;
 const sampleHostIds = new Set(exampleData.hosts.map(host=>host.id));
 let filters = {}, hostPage = 1, groupBy = '', searchQuery = '', historyPage = 1;
-let toastTimer,lastWorkspaceRead;
+let toastTimer,lastWorkspaceRead=0,loads=0,knownRevision;
 const data = () => demo ? exampleData : liveData;
 const dashboards = { live:{}, demo:{} };
 const currentDashboard = () => dashboards[demo?'demo':'live'];
@@ -70,7 +73,8 @@ function refreshContacts(background = false) {
     try {
       const response = await fetch(demo?'/api/demo/agents':'/api/schedule/agents');
       if (!response.ok) throw new Error('Could not load agent contact information.');
-      const { runners, uninstalled=[], agentsAutoUpdate, agentRelease } = await response.json();
+      const { runners, uninstalled=[], agentsAutoUpdate, agentRelease, workspaceRevision } = await response.json();
+      knownRevision = workspaceRevision;
       agentAutoUpdate = agentsAutoUpdate;
       agentTargetRelease = agentRelease;
       const indexed = new Map();
@@ -81,7 +85,7 @@ function refreshContacts(background = false) {
       agentContacts = indexed; contactCheckedAt = Date.now();
       contactError = '';
     } catch (error) {
-      contactError = 'Agent contact could not be refreshed.'+(contactCheckedAt?' Last successful refresh '+fmt(contactCheckedAt)+'.':'');
+      contactError = stale('agent contact',contactCheckedAt);
       if(background) throw error;
     } finally { contactLoad = null; }
   })();
@@ -90,6 +94,7 @@ function refreshContacts(background = false) {
 
 async function updateContacts() {
   await refreshContacts();
+  await refreshWorkspace().catch(()=>{});
   if (view === 'agents') render();
 }
 
@@ -107,6 +112,18 @@ async function refreshSecurity() {
   } catch { securityInfo=undefined; }
 }
 
+/** Takes over hosts, names and the threshold when somebody has changed them, and never under an open form. */
+async function refreshWorkspace() {
+  if (demo || !knownRevision || knownRevision===revision) return;
+  const response = await fetch('/api/workspace');
+  const payload = await response.json();
+  if (!response.ok) throw new Error('Could not refresh the host list.');
+  if (busy || dialog.open || payload.revision<revision) return;
+  revision = payload.revision;
+  liveData = normalizeWorkspace(payload.data ?? {...empty(),threshold:payload.contactThreshold??48});
+  lastWorkspaceRead = Date.now();
+  loadError = '';
+}
 async function refreshRemovals() {
   const response = await fetch('/api/schedule/host-removal');
   if (!response.ok) throw new Error('Could not refresh removals.');
@@ -119,38 +136,43 @@ async function refreshRollout(background = false) {
       const result = await response.json();
       rebootRequired = new Set(result.rebootRequired);
       liveRollout = new Map(result.statuses.map(status=>[status.host,status]));
+      knownRevision = result.workspaceRevision;
       rolloutCheckedAt = Date.now();
       rolloutError = false;
     } else throw new Error('Could not refresh rollout.');
   } catch(error) { rolloutError = true; if(background) throw error; }
 }
 async function load() {
+  const current = ++loads;
   if (demo) { if(view==='history')render(); if (view === 'overview') await refreshDashboard(); if(view==='agents') await refreshContacts(); return; }
   try {
     const response = await fetch('/api/workspace');
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.message);
+    if (current!==loads) return;
     revision = payload.revision;
     lastWorkspaceRead=Date.now();
     liveData = normalizeWorkspace(payload.data ?? {...empty(),threshold:payload.contactThreshold??48});
     liveReady = true;
     loadError = '';
   } catch (error) {
+    if (current!==loads) return;
     loadError = error.message || 'The database is unavailable.';
   }
   if (!demo && liveReady) await Promise.all([refreshSecurity(),refreshRemovals().catch(()=>{})]);
   if (!demo && liveReady && view === 'agents') await refreshContacts();
   if (!demo && liveReady && view === 'hosts') await refreshRollout();
   if (!demo && liveReady && view === 'guide') await Promise.all([refreshRollout(),refreshContacts()]);
+  if (current!==loads) return;
   render();
   if (!demo && liveReady && view === 'overview') await refreshDashboard();
 }
 
-async function commit(change, event) {
+async function commit(edit, event) {
   if (busy) throw new Error('An update is already being saved.');
   if (!demo && !liveReady) throw new Error('Load the workspace before saving.');
   const draft = structuredClone(data());
-  change(draft);
+  edit(draft);
   if (event) draft.history.unshift({ time:new Date().toISOString(), ...event });
   if (demo) {
     exampleData = draft;
@@ -158,9 +180,7 @@ async function commit(change, event) {
   }
   busy = true;
   try {
-    const response = await fetch('/api/workspace', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({revision, data:draft}) });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message || 'Could not save your changes.');
+    const result = await change('/api/workspace',{revision,data:draft},'PUT');
     liveData = draft;
     revision = result.revision;
   } finally { busy = false; }
@@ -171,6 +191,8 @@ const input = (name, value = '', options = '') => '<input name="'+name+'" value=
 const area = (name, value = '', options = '') => '<textarea name="'+name+'" rows="3" '+options+'>'+esc(value)+'</textarea>';
 const option = (label, value, current) => '<option value="'+esc(value)+'"'+(value===current?' selected':'')+'>'+esc(label)+'</option>';
 const select = (name, options, val, attrs = '') => '<select name="'+name+'" '+attrs+'>'+options.map(v => Array.isArray(v)?option(v[0],v[1],val):option(v,v,val)).join('')+'</select>';
+/** The options with the chosen value, also when the current list does not hold it. A filter never becomes wider by itself. */
+const kept = (options, chosen, label) => !chosen || options.some(v=>(Array.isArray(v)?v[1]:v)===chosen) ? options : [...options,[label||chosen+' (not in current list)',chosen]];
 const values = (items, key) => [...new Set(items.map(item => item[key]).filter(Boolean))].sort((a,b) => a.localeCompare(b,'en'));
 const emptyState = (glyph, title, note, action = '') => '<div class="empty">'+icon(glyph,26)+'<strong>'+esc(title)+'</strong><p>'+esc(note)+'</p>'+action+'</div>';
 const panelTitle = (title, text = '', action = '') => '<div class="panel-head"><div><h2>'+esc(title)+'</h2>'+(text?'<p>'+esc(text)+'</p>':'')+'</div>'+action+'</div>';
@@ -196,7 +218,8 @@ function go(route, preset = {}) {
   if ((demo || liveReady) && route === 'overview') refreshDashboard();
 }
 function header(title, text, actions = '') {
-  return '<div class="page-head"><div><h1>'+esc(title)+'</h1><p>'+esc(text)+'</p></div><div class="actions">'+actions+'</div></div>';
+  return '<div class="page-head"><div><h1>'+esc(title)+'</h1><p>'+esc(text)+'</p></div><div class="actions">'+actions+'</div></div>'+
+    (!demo && liveReady && loadError ? '<p class="scheduler-message" role="status">'+esc(stale('the workspace',lastWorkspaceRead)+' '+loadError)+'</p>' : '');
 }
 function render() {
   renderNavigation(view,demo,securityInfo,liveReady);
@@ -207,10 +230,13 @@ function render() {
     return;
   }
   const renderer = { overview, hosts:inventory, agents:agentView, guide:guideView, history:historyView };
-  target.innerHTML = renderer[view]();
+  drawMarkup(target,renderer[view]());
   if(view==='history')historyTimeline();
-  if(liveReady||demo)refreshed(view==='overview'?currentDashboard().data?.serverTime:view==='guide'?rolloutCheckedAt:view==='agents'?contactCheckedAt:lastWorkspaceRead);
+  refreshed(refreshTime());
 }
+
+/** When what the page shows was last read. Nothing is shown as just refreshed that was not. */
+const refreshTime = () => view==='overview' ? currentDashboard().at??0 : demo ? Date.now() : view==='guide' ? rolloutCheckedAt : view==='agents' ? contactCheckedAt : lastWorkspaceRead;
 
 function metrics(items) {
   return '<div class="metrics">'+items.map(([label, count, detail, glyph, tone, action]) =>
@@ -234,14 +260,15 @@ function refreshDashboard(background = false) {
         nextData.detail={ops,critical,patch,jobs,failures};
       }
       state.data=nextData;
+      state.at=Date.now();
       state.error = '';
     } catch {
       if (background) throw new Error('Could not refresh overview.');
-      state.error = 'Could not refresh the patch overview.';
+      state.error = stale('the patch overview',state.at);
     } finally { state.loading = null; }
     if (view === 'overview' && currentDashboard() === state) {
       if (!background) render();
-      else if (canRefreshInBackground()) {refreshMarkup($('#content'),overview());refreshed();}
+      else if (canRefreshInBackground()) {refreshMarkup($('#content'),overview());refreshed(state.at);}
     }
   })();
   return state.loading;
@@ -273,7 +300,7 @@ function overview() {
     ...patchLevels.map(([label,count,tone],i)=>[label,number.format(count),
       [number.format(stats.offers)+' update offers across hosts'+(stats.awaitingScan?' · '+number.format(stats.awaitingScan)+' awaiting a new scan':''),'Current scans show no updates','Missing, failed, stale or incomplete scans'][i],
       ['box','shield','info'][i],tone,['open-patches','clear-hosts','hosts-with-incomplete-inventory'][i]])
-  ])+insights(dashboard.detail)+'<p class="muted">Scans are current for 12 hours. All registered update channels must report before a host can be marked clear.'+
+  ])+insights(dashboard.detail)+'<p class="muted">Scans are current for 12 hours. All registered update channels must report before a host can be marked clear. A host with updates whose inventory is incomplete is counted in both.'+
     '</p><section class="panel space-top">'+panelTitle('Operating systems and versions','Shows the reported OS when available and the recorded OS otherwise.')+
     (distribution?'<div class="table-wrap"><table class="os-table"><thead><tr><th scope="col">Operating system / version</th><th scope="col">Hosts</th><th scope="col">Share of all hosts</th></tr></thead><tbody>'+distribution+'</tbody></table></div>':
     emptyState('server','No registered hosts',''))+'</section>';
@@ -311,7 +338,7 @@ function filterBar(items) {
     ['Team','team',values(items,'team')],['System','system',values(items,'system')],
     ...(view === 'agents' ? [['All hosts','host',items.map(h=>[h.name,h.id])],['Agent status','agent',agentViewStates],['Channel','channel',Object.entries(channelName).map(([id,label])=>[label,id])]] : [['Error type','errorType',errors],['Rollout status','state',demo?states:[...states,'Awaiting first contact','Awaiting inventory','Maintenance in progress','Restart required','Verification pending','Removal pending','Unknown','Uninstalled']]])];
   return savedControls()+'<div class="filter-bar"><label class="search">'+icon('search',17)+'<input type="search" id="host-search" placeholder="Search hosts…" aria-label="Search hosts" value="'+esc(searchQuery)+'"></label>'+
-    '<div class="filter-controls">'+fields.map(([label,k,options])=>select('filter-'+k,[[label,''],...options],filters[k]??'','data-filter="'+k+'" aria-label="'+label+'"')).join('')+'</div>'+
+    '<div class="filter-controls">'+fields.map(([label,k,options])=>select('filter-'+k,kept([[label,''],...options],filters[k],{host:'Unavailable host'}[k]),filters[k]??'','data-filter="'+k+'" aria-label="'+label+'"')).join('')+'</div>'+
     '<div class="filter-end">'+(view === 'hosts' ? select('group-by',[['Group by',''],['Operating system','os'],['Environment','env'],['Site','site'],['Host group','group'],['Team','team'],['System','system']],groupBy,'id="group-by" aria-label="Group hosts"'):'')+
     (Object.values(filters).some(Boolean)||searchQuery?btn('Clear filters','clear-filters','close','subtle'):'')+'</div></div>';
 }
@@ -359,10 +386,7 @@ async function queueInventoryScanForm(host) {
       'Queue scan',async form=>{
         const selected=form.getAll('channel');
         if (!selected.length) throw new Error('Select at least one agent channel.');
-        const queued=await fetch('/api/schedule/inventory/rescan',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:host.id,channels:selected})});
-        const result=await queued.json();
-        if (!queued.ok) throw new Error(result.message || 'Could not queue inventory scans.');
+        const result=await change('/api/schedule/inventory/rescan',{host:host.id,channels:selected});
         await load();
         const requeued=new Set(result.requeued ?? []);
         const refreshed=selected.filter(channel=>requeued.has(channel)).map(channel=>channelName[channel] || channel);
@@ -399,11 +423,11 @@ const pager = (current,total,action,label) => '<div class="table-foot"><span>'+e
 function inventory() {
   const d = data();
   return header('Host inventory','Manage hosts and track each one from planning through verification.',btn('Refresh','reload','history')+btn('Export CSV','export','download')+btn('Import CSV','import','upload')+btn('Bulk edit','hosts-bulk','layers')+btn('Add host','host-new','plus','primary'))+
-    '<section class="panel inventory">'+panelTitle('Inventoried hosts','Search, filter or group by operating system, environment, site, host group, team or system.')+
+    '<p class="scheduler-message" id="rollout-stale" role="status">'+esc(rolloutStale())+'</p><section class="panel inventory">'+panelTitle('Inventoried hosts','Search, filter or group by operating system, environment, site, host group, team or system.')+
     filterBar(d.hosts)+hostTable(getHosts())+'</section>';
 }
 function agentView() {
-  const d = data(), agentCounts = agentViewStates.map(a => d.hosts.filter(h=>contact(h).status===a).length);
+  const d = data(), agentCounts = agentViewStates.map(a => demo||agentContacts ? d.hosts.filter(h=>contact(h).status===a).length : '—');
   return header('Agent management','Manage enrollment and inspect reported agent health. Maintenance runs locally on each host.',btn('Install agent','agent-install','download')+btn('Local maintenance','agent-maintenance','filter')+btn('Package downloads','agent-downloads','download')+btn('Refresh','refresh-contacts','history')+(securityInfo?.role==='admin'?'<a class="button" href="/settings?tab=agents">Agent settings</a>':''))+
     (!demo && contactError ? '<p class="scheduler-message" role="status">'+esc(contactError)+'</p>' : '')+
     metrics(agentViewStates.map((a,i)=>[a,agentCounts[i],
@@ -471,9 +495,11 @@ function agentRow(host) {
   const scanner = trivy ? '<div class="agent-channel"><b>Trivy</b><div class="agent-channel-status">'+
     (trivy.trivyAvailable ? tag(trivy.trivyStatus || 'Not scanned',({Completed:'green',Scanning:'blue',Queued:'amber',Failed:'red','Partial results':'amber','Coverage unverified':'amber'})[trivy.trivyStatus]) : '<small>'+esc(trivy.trivyCapabilityStatus==='awaiting'?'Awaiting agent capability report':'Scan capability unavailable')+'</small>')+
     '<a class="text-btn" href="/vulnerabilities?host='+encodeURIComponent(host.id)+'">Scan results</a></div></div>' : '';
+  // An optional channel that was removed does not count against the host, and a required one always does. Say which.
+  const gone = runners.filter(runner=>runner.uninstalled_at).map(runner=>channelName[runner.channel]+' uninstalled');
   return '<tr><td><button type="button" class="text-btn" data-action="agent-host:'+esc(host.id)+'"><b>'+
     esc(host.name)+'</b></button><small>'+esc(host.os+' · '+host.site)+'</small></td><td>'+
-    tag(summary.status)+'</td><td>'+primaryChannel+'</td><td>'+(secondaryChannel || scanner || '—')+'</td><td>'+
+    tag(summary.status)+(summary.status!=='Uninstalled'&&gone.length?'<small>'+esc(gone.join(' · '))+'</small>':'')+'</td><td>'+primaryChannel+'</td><td>'+(secondaryChannel || scanner || '—')+'</td><td>'+
     (!demo?btn('Permissions','agent-permissions:'+esc(host.id),'shield')+(runners.some(r=>r.permissions?.state==='review')?tag('Review','amber'):''):'')+
     btn('Agent logs','agent-logs:'+host.id,'history')+(!demo?btn('Manage agent','agent-manage:'+esc(host.id),'filter'):'')+'</td></tr>';
 }
@@ -501,10 +527,7 @@ function agentTokenForm(host, selectedChannel, action='create') {
       const revoke = action==='revoke', channel = get(form,'channel');
       busy = true;
       try {
-        const response = await fetch('/api/schedule/runner',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:host.id,channel,revoke})});
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.message || 'Could not manage the token.');
+        const result = await change('/api/schedule/runner',{host:host.id,channel,revoke});
         await refreshContacts();
         if (!revoke && securityInfo?.mode==='home') await refreshSecurity();
         return revoke?'Token revoked.':{token:result.token,expires:result.expires,channel,alpine:isAlpineHost(host.os,displayedOsVersion(host))};
@@ -519,6 +542,7 @@ async function waitForRefreshes(requests) {
 }
 async function refreshRolloutView(background = false) {
   await waitForRefreshes([refreshRollout(background),refreshContacts(background)]);
+  await refreshWorkspace().catch(error=>{if(background)throw error;});
   if (!demo && view==='guide' && (!background || canRefreshInBackground())) {
     if(background){refreshMarkup($('#content'),guideView());refreshed(rolloutCheckedAt);}else render();
   }
@@ -529,7 +553,7 @@ function guideView() {
     demo ? '' : btn('Refresh','refresh-rollout','history'));
   const hosts = data().hosts.filter(h=>['team','system'].every(k=>!rolloutScope[k]||h[k]===rolloutScope[k]));
   const notice = demo ? 'Demo mode · Sample host records.' :
-    rolloutError ? 'Could not refresh rollout status. Showing the last available evidence.' :
+    rolloutError ? stale('rollout status',rolloutCheckedAt) :
     rolloutCheckedAt ? 'Last checked '+fmt(rolloutCheckedAt)+'.' : 'Loading rollout status…';
   const checks = hosts.map(host=>{
     const report = rolloutFor(host);
@@ -560,7 +584,7 @@ function guideView() {
       ['Awaiting verification',hosts.length-verified-attention,'Planned, in progress or unknown','clock','blue']])+
     '<section class="panel space-top">'+panelTitle('Host checks','Status and evidence are derived from reports received by Patchplan.')+
     '<div class="filter-bar">'+select('rollout-filter',[['All statuses',''],['Needs attention','attention'],['Awaiting verification','awaiting']],rolloutFilter,'id="rollout-filter" aria-label="Rollout status"')+
-    ['team','system'].map(k=>select(k,[['All '+k+'s',''],...values(data().hosts,k)],rolloutScope[k],'data-rollout-scope="'+k+'" aria-label="'+k+'"')).join('')+'</div>'+
+    ['team','system'].map(k=>select(k,kept([['All '+k+'s',''],...values(data().hosts,k)],rolloutScope[k]),rolloutScope[k],'data-rollout-scope="'+k+'" aria-label="'+k+'"')).join('')+'</div>'+
     (rows?'<div class="table-wrap"><table><thead><tr><th>Host</th><th>Status</th><th>Agent contact</th><th>Patch inventory</th><th>Evidence / next check</th><th>Verified</th></tr></thead><tbody>'+rows+'</tbody></table></div>':
       emptyState('server',hosts.length?'No matching hosts':'No hosts registered',''))+'</section>'+
     '<details class="space-top"><summary>Manual rollout records</summary>'+manualRolloutRecords()+'</details>';
@@ -605,7 +629,7 @@ function archivedPatchRuns() {
 }
 
 const dialog = $('#dialog');
-let onSubmit, returnFocus;
+let onSubmit, returnFocus, submitting = false;
 function showDialog(title, subtitle, body, submit, handler, footerStart = '') {
   if (!dialog.open) returnFocus = document.activeElement;
   onSubmit = handler;
@@ -628,10 +652,7 @@ function removeHostForm(host) {
     'Delete host and uninstall agents',async form=>{
       busy = true;
       try {
-        const response=await fetch('/api/schedule/host-removal',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({host:host.id,confirmed:form.has('confirmRemoval')})});
-        const result=await response.json();
-        if (!response.ok) throw new Error(result.message || 'Could not request host removal.');
+        const result=await change('/api/schedule/host-removal',{host:host.id,confirmed:form.has('confirmRemoval')});
         await load();
         return result.finished?'Host removed.':'Agent removal requested.';
       } finally { busy = false; }
@@ -653,10 +674,7 @@ function hostRemovalForm(host) {
     'Confirm local removal',async form=>{
       busy = true;
       try {
-        const response=await fetch('/api/schedule/host-removal',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:host.id,channel:get(form,'removal-channel'),action:'confirm-local-removal',confirmed:form.has('confirmRemoval')})});
-        const result=await response.json();
-        if (!response.ok) throw new Error(result.message || 'Could not confirm local agent removal.');
+        const result=await change('/api/schedule/host-removal',{host:host.id,channel:get(form,'removal-channel'),action:'confirm-local-removal',confirmed:form.has('confirmRemoval')});
         await load();
         return result.finished?'Host removed.':'Local removal confirmed for this channel.';
       } finally { busy = false; }
@@ -674,10 +692,7 @@ function forceRemovalForm(host) {
     'Force removal',async form=>{
       busy = true;
       try {
-        const response=await fetch('/api/schedule/host-removal',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({host:host.id,removalId:removal.id,action:'force-removal',confirmed:form.has('confirmRemoval')})});
-        const result=await response.json();
-        if (!response.ok) throw new Error(result.message || 'Could not force host removal.');
+        await change('/api/schedule/host-removal',{host:host.id,removalId:removal.id,action:'force-removal',confirmed:form.has('confirmRemoval')});
         await load();
         return 'Host removed and agent credentials revoked.';
       } finally { busy = false; }
@@ -695,10 +710,10 @@ async function agentLogs(host){
   const panel=$('#activity-log');
   try{
     const v=await hostRead('host-activity',host.id);
-    panel.innerHTML=renderActivity('events',v)+['installation','reboot'].map(k=>'<details><summary>Latest '+k+'</summary>'+renderActivity(k,v)+'</details>').join('');
+    panel.innerHTML=renderActivity('events',v,host.id)+['installation','reboot'].map(k=>'<details><summary>Latest finished '+(k==='reboot'?'restart':k)+'</summary>'+renderActivity(k,v,host.id)+'</details>').join('');
   }catch(error){panel.textContent=error.message;}
 }
-  function renderActivity(key, data) {
+  function renderActivity(key, data, host) {
     if (key==='events') {
       const events=[...data.events];
       for (const scan of data.scans) {
@@ -714,12 +729,13 @@ async function agentLogs(host){
           '<p>No agent events recorded yet.</p>');
     }
     const job=data[key];
-    if (!job) return '<p>No '+(key==='reboot'?'restart':'installation')+' result has been reported for this host.</p>';
+    if (!job) return '<p>No '+(key==='reboot'?'restart':'installation')+' job has ended for this host.</p>';
     const report=job.report;
     const [label,tone]=jobStatus(job.state,job);
     return '<h3>'+esc(job.name)+'</h3><p>'+esc(channelName[job.channel] || job.channel)+' · '+tag(label,tone)+
-      '</p><p class="muted">'+esc('Started '+fmt(job.started)+' · Result recorded '+fmt(job.finished))+
-      '</p><pre class="host-activity-output">'+esc((report.code?report.code+'\n':'')+(report.message || 'No result details reported.'))+'</pre>'+
+      '</p><p class="muted">'+esc((job.started?'Started '+fmt(job.started):'Not started')+' · Ended '+fmt(job.finished))+
+      (job.run?' · <a href="/schedules?'+esc(new URLSearchParams({host:host,run:job.run}))+'">Open this result</a>':'')+
+      '</p>'+(job.review?'<p class="muted">'+esc('Reviewed by '+job.review.by+' · '+fmt(job.review.at))+'</p>':'')+'<pre class="host-activity-output">'+esc((report.code?report.code+'\n':'')+(report.message || 'No result details reported.'))+'</pre>'+
       (report.installed ? '<h4>Reported package changes</h4><pre class="host-activity-output">'+esc(report.installed)+'</pre>' : '')+
       (key==='installation' ? '<h4>'+esc(outputTitle(report))+'</h4>'+
         (report.packageOutput ? '<pre class="host-activity-output" tabindex="0">'+esc(report.packageOutput)+'</pre>' :
@@ -732,7 +748,7 @@ function manualRecord(h){
   const editable=demo||securityInfo?.role==='admin';
   showDialog(h.name,'Manual rollout record. Automatic checks remain independent.',
     '<div class="form-grid">'+field('Recorded rollout status',select('state',states,h.state))+
-    field('Verification time',input('verified',localTime(h.verified),'type="datetime-local"'))+
+    field(timeField('Verification time'),input('verified',localTime(h.verified),'type="datetime-local"'))+
     field('Verification evidence',area('evidence',h.evidence,'maxlength="2000"'),true)+
     field('Error type',select('errorType',[['None recorded',''],...errors],h.errorType))+
     field('Next action',input('next',h.next,'maxlength="200"'))+
@@ -800,7 +816,7 @@ function mountHostActivityTabs(form, host) {
       ['Host group',host.group],['Team',host.team],['System',host.system],
       ['Last boot',system.boot?fmt(system.boot):''],
       ['Uptime at report',system.boot&&v.received>=system.boot?Math.floor((v.received-system.boot)/3600000)+' h '+Math.floor((v.received-system.boot)/60000)%60+' min':''],
-      ['Last installation',job?jobStatus(job.state,{code:job.code})[0]+' · '+fmt(job.finished):'']];
+      ['Latest finished installation',job?jobStatus(job.state,{code:job.code})[0]+' · '+fmt(job.finished):'']];
     const notice=report.state==='Verified'?'':[report.error||report.reason,report.nextAction].filter(Boolean).join(' · ');
     const rows=(v.channels||[]).map(c=>{
       const status=c.uninstalledAt?'Uninstalled':c.registered?runnerContact([{last_seen:c.lastSeen}],data().threshold).status:'Missing agent';
@@ -954,7 +970,9 @@ function picker(items, chosen, fixed = []) {
 }
 function countPicked() {
   const count = $('#picker-count');
-  if (count) count.textContent = dialog.querySelectorAll('.picker-row input:checked').length+' selected';
+  if (!count) return;
+  const hidden = dialog.querySelectorAll('.picker-row[hidden] input:checked').length;
+  count.textContent = dialog.querySelectorAll('.picker-row input:checked').length+' selected'+(hidden?' · '+hidden+' of them not shown by the search':'');
 }
 function thresholdForm() {
   if(!demo&&securityInfo?.serverPolicyLocked){showDialog('Agent contact threshold','Deployment-managed setting.', '<p>'+esc(data().threshold)+' hours. Change contactThreshold in the server policy and recreate Patchplan.</p>','',null);return;}
@@ -975,14 +993,18 @@ function guideForm(phase) {
     });
 }
 
-let previousHostMarkup,previousHostDOM;
+const rolloutStale = () => !demo && rolloutError ? stale('the rollout status of the hosts',rolloutCheckedAt) : '';
+let previousHostMarkup,previousHostNode;
 function updateHostResults() {
   const current = $('#host-results');
   if (!current) return;
+  const notice=$('#rollout-stale');
+  if(notice&&notice.textContent!==rolloutStale())notice.textContent=rolloutStale();
   const html=hostTable(getHosts());
-  if(html!==previousHostMarkup||current.outerHTML!==previousHostDOM){
+  // The page sorts the table and adds tools to it, so its text is no measure of whether it is the one that was drawn here.
+  if(html!==previousHostMarkup||current!==previousHostNode){
     current.outerHTML=html;
-    previousHostMarkup=html;previousHostDOM=$('#host-results')?.outerHTML;
+    previousHostMarkup=html;previousHostNode=$('#host-results');
   }
   const link = $('.filter-end [data-action="clear-filters"]');
   const canClear = Object.values(filters).some(Boolean)||searchQuery;
@@ -1005,11 +1027,9 @@ document.addEventListener('click', event => {
   const actions = {
     'mode':()=>{
       if (busy) return;
-      agentContacts=null; contactCheckedAt=0; contactError='';
-      demo = !demo;
-      localStorage.setItem('patchplan-mode',demo?'demo':'live');
-      go('overview');
-      if (!demo&&!liveReady) load();
+      // A new page, as in the other views: no answer and no control of the mode that was left can reach it.
+      localStorage.setItem('patchplan-mode',demo?'live':'demo');
+      location.assign('/');
     },
     'clear-hosts':()=>location.assign('/patches?view=hosts&status=clear'),
     'security-patches':()=>location.assign('/patches?security=1'),
@@ -1019,7 +1039,7 @@ document.addEventListener('click', event => {
     'offline':()=>location.assign('/operations?scope=Offline'),
     'overdue':()=>location.assign('/operations?tab=overdue'),
     'all-hosts':()=>go('hosts'),
-    'open-patches':()=>location.assign('/patches'),
+    'open-patches':()=>location.assign('/patches?view=hosts&status=pending'),
     'hosts-with-incomplete-inventory':()=>location.assign('/patches?view=hosts&status=incomplete'),
     'reload':()=>load(),
     'refresh-contacts':()=>updateContacts(),
@@ -1068,7 +1088,7 @@ document.addEventListener('click', event => {
     'agent-revoke':()=>agentTokenForm(d.hosts.find(h=>h.id===a),b,'revoke'),
     'agent-token':()=>agentTokenForm(d.hosts.find(h=>h.id===a)),
     'guide-note':()=>guideForm(Number(a)),
-    'close':()=>{if(!busy)dialog.close();},
+    'close':()=>{if(!busy&&!submitting)dialog.close();},
     'pick-all':()=>pickVisible(true),
     'pick-none':()=>pickVisible(false)
   };
@@ -1084,6 +1104,7 @@ document.addEventListener('input',event=>{
   if (input.id==='picker-search') {
     const query = input.value.toLowerCase().trim();
     dialog.querySelectorAll('.picker-row').forEach(row=>{row.hidden=!row.dataset.picker.includes(query);});
+    countPicked();
   }
 });
 document.addEventListener('change',async event=>{
@@ -1203,7 +1224,8 @@ dialog.addEventListener('submit',async event=>{
   event.preventDefault();
   if (!onSubmit) return;
   const form = event.target, submit = form.querySelector('button[type="submit"]');
-  submit.disabled = true;
+  if (submitting) return;
+  submitting = submit.disabled = form.inert = true;
   $('#form-error').textContent = '';
   try {
     const message = await onSubmit(new FormData(form));
@@ -1226,9 +1248,12 @@ dialog.addEventListener('submit',async event=>{
     }
   } catch (error) {
     $('#form-error').textContent = error.message || 'Could not save your changes.';
-  } finally { submit.disabled=false; }
+  } finally {
+    submitting = submit.disabled = form.inert = false;
+    if (form.isConnected && dialog.open) submit.focus(); // a form that was locked has lost the focus
+  }
 });
-dialog.addEventListener('cancel',event=>{if(busy) event.preventDefault();});
+dialog.addEventListener('cancel',event=>{if(busy||submitting) event.preventDefault();});
 let leaving=false;
 dialog.addEventListener('close',()=>{
   if(!dialog.open){dialog.replaceChildren();onSubmit=null;}
@@ -1282,8 +1307,8 @@ function bulkHostsForm() {
     '<p class="muted">Leave fields blank to keep existing values. Changing host group, site or environment can affect dynamic schedules. Host group also controls package exceptions.</p>'+
     '<details class="space-top"><summary>Rollout and verification</summary><div class="form-grid space-top">'+field('Rollout status',select('state',[['Keep existing',''],...states],''))+
     (demo ? field('Agent status',select('agent',[['Keep existing',''],...agents],''))+
-      field('Last observed agent report',input('report','','type="datetime-local"')) : '')+
-    field('Verified at',input('verified','','type="datetime-local"'))+
+      field(timeField('Last observed agent report'),input('report','','type="datetime-local"')) : '')+
+    field(timeField('Verified at'),input('verified','','type="datetime-local"'))+
     field('Shared verification evidence',area('evidence','','maxlength="2000"'),true)+
     field('Error type',select('errorType',[['Keep existing',''],...errors],''))+
     field('Next action',input('next','','maxlength="200"'))+
@@ -1321,13 +1346,20 @@ startAutoRefresh(async ()=>{
   if (route==='overview') return refreshDashboard(true);
   if (route==='guide') return refreshRolloutView(true);
   if (route==='history') return historyTimeline(true);
-  if (route==='agents') await refreshContacts(true);
-  else if (route==='hosts') await waitForRefreshes([refreshRemovals(),refreshRollout(true)]);
-  else return;
+  if (route!=='agents' && route!=='hosts') return;
+  try {
+    await waitForRefreshes(route==='agents' ? [refreshContacts(true),refreshSecurity()] : [refreshRemovals(),refreshRollout(true),refreshSecurity()]);
+    await refreshWorkspace();
+  } catch (error) {
+    // The page says above the counts that they are old. The next turn that succeeds takes that away.
+    if (route==='hosts' && view===route && !busy && canRefreshInBackground()) updateHostResults();
+    if (route==='agents' && view===route && !busy && canRefreshInBackground()) {refreshMarkup($('#content'),agentView());refreshed(contactCheckedAt);}
+    throw error;
+  }
   if (demo || view!==route || busy || !canRefreshInBackground()) return;
   if (route==='agents') refreshMarkup($('#content'),agentView());
   else updateHostResults();
-  refreshed(route==='agents'?contactCheckedAt:rolloutCheckedAt);
+  refreshed(route==='agents'?contactCheckedAt:lastWorkspaceRead=Math.max(lastWorkspaceRead,rolloutCheckedAt));
 },()=>view==='overview'?10000:['hosts','agents','guide','history'].includes(view)?5000:15000);
 function savedKey(){return JSON.stringify(['patchplan-filters',securityInfo?.userKey,view,demo]);}
 function savedList(){

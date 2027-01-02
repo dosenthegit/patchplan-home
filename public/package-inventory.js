@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.5.0';
+import {refreshed,keepOption} from './workspace.js?v=3.5.1';
 import {isDemoMode} from './model.js';
 import {timeZone} from '/workspace-timezone.js';
 
@@ -18,7 +18,7 @@ const states={offered:'Update offered',different:'Repository version differs',cu
 const scopes={linux:'Linux packages',machine:'Windows machine-wide','windows-update':'Windows Update'};
 const labels={os:'Operating system',distribution:'Distribution',site:'Site',env:'Environment',group:'Host group',team:'Team',system:'System',host:'Host',scope:'Scope',state:'Version status'};
 const selects={};
-let sequence=0, lookupSequence=0, timer;
+let sequence=0, lookupSequence=0, timer, shown=null;
 function element(type,text) {
   const node=document.createElement(type);
   if(text!=null) node.textContent=text;
@@ -64,16 +64,20 @@ search.oninput=()=>{
 function options(hosts) {
   for(const [key,select] of Object.entries(selects)) {
     const values=key==='scope'?Object.entries(scopes):
-      key==='state'?Object.entries(states):key==='host'?hosts.map(h=>[h.host,h.name]):
+      key==='state'?Object.entries(states):key==='host'?hosts.map(h=>[h.host,hosts.some(o=>o!==h&&o.name===h.name)?[h.name,h.site,h.env].filter(Boolean).join(' · '):h.name]):
       [...new Set(hosts.map(h=>h[key]).filter(Boolean))].sort().map(v=>[v,v]);
     select.replaceChildren(new Option(labels[key],''));
     for(const [value,label] of values) select.add(new Option(label,value));
-    if(key==='host'&&query.get(key)&&!values.some(([v])=>v===query.get(key))) select.add(new Option('Unavailable host',query.get(key)));
-    select.value=query.get(key)||'';
+    keepOption(select,query.get(key),key==='host'?'Unavailable host':'');
   }
 }
 function button(label,click) {
   const b=element('button',label);b.type='button';b.className='button';b.onclick=click;return b;
+}
+/** The time of the report a row comes from, and that it says nothing about now when it is not current. */
+function reportTime(cell,pkg) {
+  cell.textContent=pkg.received?format.format(pkg.received):'—';
+  if(pkg.current===false)cell.append(element('small','Historical, not a current inventory'));
 }
 function coverageNote(data) {
   return data.incomplete?' Inventory missing, incomplete or stale on '+data.incomplete+' host(s). Results may omit installations.':'';
@@ -98,15 +102,15 @@ function showHosts(pkg) {
         const row=body.insertRow(), link=element('a',pkg.hostname);
         link.href='/?host='+encodeURIComponent(pkg.host)+'#hosts';
         row.insertCell().append(link);
-        for (const value of [pkg.installed,pkg.latest,pkg.received?format.format(pkg.received):'']) {
-          row.insertCell().textContent=value||'—';
-        }
+        for (const value of [pkg.installed,pkg.latest]) row.insertCell().textContent=value||'—';
+        reportTime(row.insertCell(),pkg);
       }
       const wrap=element('div');
       wrap.className='table-wrap';
       wrap.append(table);
       results.replaceChildren(data.rows.length?wrap:element('p','No matching hosts.'));
       if (data.incomplete) results.prepend(element('p',coverageNote(data)));
+      results.prepend(element('p','All hosts that reported this package, whatever the filters of the page are.'));
       if (page) results.append(button('Previous',()=>loadHosts(page-1)));
       if (data.more) results.append(button('Next',()=>loadHosts(page+1)));
     } catch (error) {
@@ -117,7 +121,7 @@ function showHosts(pkg) {
   loadHosts(0);
 }
 async function load() {
-  const id=++sequence;
+  const id=++sequence, asked=query.toString();
   try {
     const response=await fetch(endpoint+'?'+query);
     const data=await response.json();
@@ -125,7 +129,7 @@ async function load() {
     if(!response.ok)throw Error(data.message||'Could not load package inventory.');
     options(data.hosts);
     $("sbom-export").hidden=!data.canExport || isDemoMode();
-    refreshed();
+    refreshed();shown=asked;
     const table=element('table'), head=table.createTHead().insertRow();
     for(const title of ['Package','Scope','Host','Installed','Candidate / latest','Version status','Last inventory',''])head.append(element('th',title));
     const body=table.createTBody();
@@ -136,7 +140,8 @@ async function load() {
       row.insertCell().textContent=scopes[pkg.scope];
       const link=element('a',pkg.hostname);
       link.href='/?host='+encodeURIComponent(pkg.host)+'#hosts';row.insertCell().append(link);
-      for(const value of [pkg.installed,pkg.latest,(states[pkg.state]||states.unknown)+(pkg.security?' · Security':''),pkg.received?format.format(pkg.received):''])row.insertCell().textContent=value||'—';
+      for(const value of [pkg.installed,pkg.latest,(states[pkg.state]||states.unknown)+(pkg.security?' · Security':'')])row.insertCell().textContent=value||'—';
+      reportTime(row.insertCell(),pkg);
       const action=row.insertCell();
       if(pkg.identity) action.append(button('Show hosts',()=>showHosts(pkg)));
     }
@@ -146,7 +151,12 @@ async function load() {
     if(data.more)controls.append(button('Next',()=>{set('page',String(data.page+1));navigate();}));
     list.replaceChildren(wrap,controls);
     status.textContent=(query.has('identity')?'Matching installations · ':'')+(data.rows.length?'Showing '+(data.page*50+1)+'–'+(data.page*50+data.rows.length):'No matching inventory rows.')+coverageNote(data);
-  } catch(error) {if(id===sequence){list.replaceChildren();status.textContent=error.message;}}
+  } catch(error) {
+    if(id!==sequence)return;
+    const same=shown===asked; // rows of another search would answer another question
+    if(!same)list.replaceChildren();
+    status.textContent=error.message+(same?' The page still shows what was loaded earlier.':'');
+  }
 }
 document.addEventListener('inventory-received',load);
 $('refresh').addEventListener('click',load);

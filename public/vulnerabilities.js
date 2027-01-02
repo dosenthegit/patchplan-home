@@ -1,4 +1,4 @@
-import {refreshed} from './workspace.js?v=3.5.0';
+import {refreshed,change,stale} from './workspace.js?v=3.5.1';
 import { timeZone } from '/workspace-timezone.js';
 import { isDemoMode } from './model.js';
 import { canRefreshInBackground, startAutoRefresh } from './auto-refresh.js';
@@ -19,12 +19,13 @@ const panel = (title,html)=>'<section class="panel space-top"><div class="panel-
 const empty = text=>'<p class="empty">'+escape(text)+'</p>';
 const endpoint = isDemoMode()?'/api/demo/vulnerabilities':'/api/schedule/vulnerabilities';
 let active = new URLSearchParams(location.search).get('host') ?? '';
-let search = new URLSearchParams(location.search).get('q')||'', severity = '', sequence = 0, busy = false, snapshot;
+let search = new URLSearchParams(location.search).get('q')||'', severity = '', sequence = 0, busy = false, snapshot, loadedAt = 0, queued = false, outdated = false;
 
 async function request(path, payload) {
-  const response = await fetch(endpoint+path,payload?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}:undefined);
+  if (payload) return change(endpoint+path,payload);
+  const response = await fetch(endpoint+path);
   const data = await response.json();
-  if (!response.ok) throw new Error(data.message || 'Could not load vulnerability scans.');
+  if (!response.ok) throw Object.assign(new Error(data.message || 'Could not load vulnerability scans.'),{status:response.status});
   return data;
 }
 
@@ -105,22 +106,24 @@ function render() {
   const dimensions=['team','system'];
   const linux=snapshot.hosts.filter(row=>row.os!=='Windows');
   const controls='<div class="filter-bar">'+dimensions.map(k=>'<select aria-label="'+k+'" data-linux="'+k+'"><option value="">All '+k+'s</option>'+
-    [...new Set(linux.map(h=>h[k]).filter(Boolean))].sort().map(v=>'<option '+(context.get(k)===v?'selected':'')+'>'+escape(v)+'</option>').join('')+'</select>').join('')+'</div>';
+    [...new Set([...linux.map(h=>h[k]),context.get(k)].filter(Boolean))].sort().map(v=>'<option value="'+escape(v)+'" '+(context.get(k)===v?'selected':'')+'>'+
+      escape(v+(linux.some(h=>h[k]===v)?'':' (not in current list)'))+'</option>').join('')+'</select>').join('')+'</div>';
   const list = linux.filter(row=>dimensions.every(k=>!context.get(k)||row[k]===context.get(k))).map(row=>'<tr><td><a class="text-btn" href="/?host='+encodeURIComponent(row.id)+'#hosts">'+escape(row.name)+'</a> <a class="button" href="?'+escape(new URLSearchParams({...Object.fromEntries(context),host:row.id,q:''}).toString())+'">Scan results</a>'+
     '<small>'+escape([row.site,row.env,row.group].filter(Boolean).join(' · '))+'</small></td><td>'+hostStatus(row)+'</td><td>'+resultStatus(row)+'</td><td>'+displayTime(row.received)+
     '</td><td>'+escape(row.status==='failed' || row.status==='unsupported' && !row.total ? '—' : row.total ?? '—')+(row.uniqueCves==null?'':'<small>'+escape(row.uniqueCves)+' unique CVEs</small>')+(row.runningCVEs==null?'':'<small>'+escape(row.runningCVEs)+' unique CVEs in running kernel</small>')+'</td><td>'+displayTime(row.next)+'</td></tr>').join('');
   $('#scan-content').innerHTML = panel('Linux vulnerability scans',controls+(list ? table(['Host','Current request','Last result','Last scan','Findings','Next scheduled scan'],list) :
-    empty('No matching Linux hosts.')))+
+    empty(linux.length?'No Linux hosts match the filters.':'No Linux hosts in the workspace.')))+
     (host ? panel(host.name,
       '<div class="filter-bar schedule-filters"><b>Current request</b>'+
         hostStatus(host)+(snapshot.canScan ?
         (host.running?'<button type="button" class="button warning" data-trivy-action="cancel">Cancel scan</button>':
-          host.queued?'<button type="button" class="button primary" data-trivy-action="retry">Retry scan</button><button type="button" class="button warning" data-trivy-action="cancel">Cancel scan</button>':
-          host.status==='failed'?'<button type="button" class="button primary" data-trivy-action="retry">Retry scan</button>':
+          host.queued?(host.available?'<button type="button" class="button primary" data-trivy-action="retry">Retry scan</button>':'')+'<button type="button" class="button warning" data-trivy-action="cancel">Cancel scan</button>':
+          host.available&&host.status==='failed'?'<button type="button" class="button primary" data-trivy-action="retry">Retry scan</button>':
           host.available?'<button type="button" class="button primary" data-trivy-action="scan">'+(host.os==='Windows'?'Refresh application inventory':'Scan now')+'</button>':'')+
         (host.available && host.os!=='Windows'?(host.nextPlan?'<a class="button" href="/schedules?edit='+encodeURIComponent(host.nextPlan)+'">Manage schedule</a>':
         '<a class="button" href="/schedules?trivy='+encodeURIComponent(active)+'">Schedule scan</a>'):'') : '')+'</div>'+
-      (      report?'<p class="inventory-notes"><b>Last result</b> · '+escape([report.os, lastScanLabel(report), report.reason].filter(Boolean).join(' · '))+'</p>'+
+      (!isDemoMode()&&!host.available&&report?'<p class="inventory-notes">No scan can be started for this host now. What follows is from an earlier scan.</p>':'')+
+      (report?'<p class="inventory-notes"><b>Last result</b> · '+escape([report.os, lastScanLabel(report), report.reason].filter(Boolean).join(' · '))+'</p>'+
         (report.catalogSource?'<p class="inventory-notes">'+escape(report.catalogSource)+
           (report.catalogUpdated?' · '+displayTime(report.catalogUpdated):'')+'</p>':'')+
         (Number.isFinite(report.queueWaitMs)?'<p class="inventory-notes">Central queue '+Math.round(report.queueWaitMs/1000)+
@@ -139,7 +142,8 @@ function render() {
             (scopeFilter===key?' selected':'')+'>'+label+'</option>').join('')+'</select>':'')+
         '</div><div id="finding-rows"></div>'+
         '' :
-        empty('No scan report received yet.'))) : '');
+        empty('No scan report received yet.'))) :
+      active ? panel('Host not found',empty('This host is not in the workspace. Nothing is known about its vulnerabilities.')+'<div class="actions"><a class="button" href="/vulnerabilities">All Linux hosts</a></div>') : '');
   if (!inventoryPage && host && report && host.os!=='Windows') findings();
 }
 
@@ -152,18 +156,37 @@ function lastScanLabel(report) {
   return (statuses[report.status] || report.status)+' · '+displayTime(report.received)+' · '+source+' · '+unique+total;
 }
 
+function loaded() {
+  loadedAt = Date.now();
+  if (!inventoryPage) refreshed(loadedAt); // the packages of the other page are read by that page
+  if (outdated) { $('#message').textContent=''; outdated=false; }
+}
 async function load(background = false) {
   const id = ++sequence;
-  const data = await request(active?'?'+new URLSearchParams({host:active}):'');
+  let data;
+  try { data = await request(active?'?'+new URLSearchParams({host:active}):''); }
+  catch (error) {
+    if (id!==sequence) return;
+    if (error.status===404 && active && !inventoryPage) {
+      // The host was deleted. The list still says what is known of the others.
+      data = await request('');
+      if (id!==sequence) return;
+    } else {
+      outdated = true;
+      $('#message').textContent=stale('the vulnerability scans',loadedAt)+' '+error.message;
+      throw error;
+    }
+  }
   if (id!==sequence || background && (busy || !canRefreshInBackground())) return;
   if (inventoryPage && snapshot && snapshot.report?.received!==data.report?.received) {
     document.dispatchEvent(new Event('inventory-received'));
   }
-  if(background&&snapshot&&JSON.stringify({...snapshot,serverTime:0})===JSON.stringify({...data,serverTime:0})){refreshed();return;}
+  if(background&&snapshot&&JSON.stringify({...snapshot,serverTime:0})===JSON.stringify({...data,serverTime:0})){loaded();return;}
   snapshot = data;
-    refreshed();
-  if ($('#message').textContent==='Scan queued for the next idle agent poll.' &&
-      !data.hosts.some(host=>host.id===active && (host.queued || host.running))) $('#message').textContent='';
+  loaded();
+  if (active && !inventoryPage && !data.hosts.some(host=>host.id===active)) $('#message').textContent='Host not found. It no longer exists in the workspace.';
+  if (queued &&
+      !data.hosts.some(host=>host.id===active && (host.queued || host.running))) { $('#message').textContent=''; queued=false; }
   render();
 }
 
@@ -173,9 +196,11 @@ async function configure(payload) {
   const buttons = [...document.querySelectorAll('[data-trivy-action]')];
   buttons.forEach(button=>button.disabled=true);
   try {
+    const running=snapshot?.hosts.find(host=>host.id===active)?.running;
     await request('',{host:active,...payload});
-    $('#message').textContent=payload.action==='cancel'?'Scan cancelled.':payload.action==='retry'?'Scan queued again for the next idle agent poll.':'Scan queued for the next idle agent poll.';
-    await load();
+    const done=payload.action==='cancel'?'Scan cancelled.'+(running?' A scanner that has already begun can finish, and its result is not used.':''):payload.action==='retry'?'Scan queued again for the next idle agent poll.':'Scan queued for the next idle agent poll.';
+    $('#message').textContent=done; queued=payload.action!=='cancel'; outdated=false;
+    await load().catch(error=>{$('#message').textContent=done+' '+stale('the vulnerability scans',loadedAt);});
   } catch (error) {
     $('#message').textContent=error.message;
   } finally {
@@ -186,7 +211,7 @@ async function configure(payload) {
 
 
 {
-  const refresh = ()=>load().catch(error=>{$('#message').textContent=error.message;});
+  const refresh = ()=>load().catch(()=>{}); // load() has said what it could not read
   $('#refresh').addEventListener('click',refresh);
   $('#scan-content')?.addEventListener('input',event=>{
     if (event.target.id==='finding-search') {search=event.target.value;findings();}

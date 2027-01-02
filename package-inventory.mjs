@@ -15,6 +15,8 @@ export function packageInventory(db, clock=Date.now) {
       EXISTS(SELECT 1 FROM schedule_result q WHERE q.host=i.host AND q.channel=i.channel
         AND q.finished>i.received AND q.state IN (${inventoryChangingStates})) needs_scan,
       i.scan_error_at, i.received, i.update_state, i.payload->>'$.truncated' truncated,
+      EXISTS(SELECT 1 FROM schedule_runner r WHERE r.host=h.value->>'host'
+        AND r.channel=CASE h.value->>'os' WHEN 'Linux' THEN 'linux' ELSE 'windows-update' END) registered,
       w.result->>'status' app_state,coalesce(w.result->>'inventoryReceived',w.received) app_time
     FROM json_each(?) h LEFT JOIN runner_inventory i ON i.host=h.value->>'host'
       AND i.channel=CASE h.value->>'os' WHEN 'Linux' THEN 'linux' ELSE 'windows-update' END
@@ -92,11 +94,15 @@ export function packageInventory(db, clock=Date.now) {
     const scope=params.get('scope')||'';
     const selection=JSON.stringify(selected.map(({host,os,name})=>({host,os,name})));
     const cutoff=clock()-inventoryMaxAge;
+    // Read anew for every answer, unlike the rows: whether a report is current also depends on the agent and on the clock.
+    const earlier={packages:new Set(),apps:new Set()};
     const incomplete=coverage.all(selection).filter(row=>{
       if (scope==='linux' && row.os!=='Linux' || ['machine','windows-update'].includes(scope) && row.os!=='Windows') return false;
-      const packages=scope!=='machine' && (row.needs_scan || row.package_state!=='ok' || row.scan_error_at!=null ||
+      const packages=scope!=='machine' && (!row.registered || row.needs_scan || row.package_state!=='ok' || row.scan_error_at!=null ||
         row.update_state!=='ok' || row.truncated || !row.received || row.received<cutoff);
-      const apps=row.os==='Windows' && scope!=='windows-update' && (row.app_state!=='completed' || !row.app_time || row.app_time<cutoff || row.app_time<row.received);
+      const apps=row.os==='Windows' && scope!=='windows-update' && (!row.registered || row.app_state!=='completed' || !row.app_time || row.app_time<cutoff || row.app_time<row.received);
+      if (packages) earlier.packages.add(row.host);
+      if (apps) earlier.apps.add(row.host);
       return packages || apps;
     }).length;
     const args={hosts:selection,scope,
@@ -113,7 +119,7 @@ export function packageInventory(db, clock=Date.now) {
         cache.set(key,rows);
       }
     }
-    return {hosts:all,incomplete,rows:rows.slice(0,limit),total:rows[0]?.match_count??0,more:rows.length>limit,page:number};
+    return {hosts:all,incomplete,rows:rows.slice(0,limit).map(row=>({...row,current:!earlier[row.scope==='machine'?'apps':'packages'].has(row.host)})),total:rows[0]?.match_count??0,more:rows.length>limit,page:number};
   };
   list.hostIds=params=>selectedHosts(params).selected.map(h=>h.host);
   return list;
