@@ -958,7 +958,7 @@ def release_evidence_tests(rel, good):
     refused('an automatic release has no scan exceptions', waived, file=SCAN, change=lambda r: r['Results'][0]['Vulnerabilities'].append(
         {'VulnerabilityID': 'CVE-0000-0001', 'Severity': 'LOW', 'PkgName': 'fixture', 'InstalledVersion': '1.0', 'PkgPath': 'usr/lib/fixture'}))
     refused('covers another image', file=SCAN, change=lambda r: r['Metadata'].update(ImageID='sha256:' + '7' * 64))
-    refused('database was not current', file=DB, change=lambda d: d['database'].update(UpdatedAt=z(-3), NextUpdate=z(-2)))
+    refused('database was not current', file=DB, change=lambda d: d['database'].update(UpdatedAt=z(-5), NextUpdate=z(-4)))
     refused('database was not current', file=DB, change=lambda d: d['database'].update(DownloadedAt=z(-0.5)))
     refused('bill of materials is not that of the image', file='scan/server-image.cdx.json', change=lambda b: b['metadata'].clear())
     refused('metadata', lambda d: d['build']['metadata'].update(sha256='0' * 64))

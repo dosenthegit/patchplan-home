@@ -150,7 +150,7 @@ for name, change, needle in (
         ('old scan', put('report', 'CreatedAt', value=at(hours=2)), 'not from this run'),
         ('future scan', put('report', 'CreatedAt', value='2027-01-01T00:00:00Z'), 'not from this run'),
         ('no time', put('report', 'CreatedAt', value=None), 'invalid time'),
-        ('old database', put('scanner', 'database', 'UpdatedAt', value=at(hours=80)), 'not current'),
+        ('old database', put('scanner', 'database', 'UpdatedAt', value=at(hours=100)), 'not current'),
         ('database not loaded now', put('scanner', 'database', 'DownloadedAt', value=at(hours=1)), 'not from this run'),
         ('no database', put('scanner', 'database', value=None), 'database is missing'),
         ('no bill of materials', lambda d: d.__setitem__('sbom', None), 'sbom.cdx.json'),
@@ -220,7 +220,7 @@ for name, change, needle in (
         ('built in the future', stamp('UpdatedAt', at(minutes=-5)), 'time in the future'), ('loaded in the future', stamp('DownloadedAt', at(minutes=-5)), 'time in the future'),
         ('one second in the future', stamp('DownloadedAt', at(seconds=-1)), 'time in the future'), ('built after it was loaded', stamp('UpdatedAt', at(minutes=8)), 'loaded before it was built'),
         ('next update before this one', stamp('NextUpdate', at(hours=6)), 'inconsistent next update'), ('next update at the same time', stamp('NextUpdate', at(hours=5)), 'inconsistent next update'),
-        ('next update in a month', stamp('NextUpdate', at(days=-30)), 'inconsistent next update'), ('outdated by its own measure', stamp('NextUpdate', at(minutes=1)), 'not current'),
+        ('next update in a month', stamp('NextUpdate', at(days=-30)), 'inconsistent next update'),
         ('no next update', stamp('NextUpdate', None), 'invalid time'), ('no loading time', stamp('DownloadedAt', '0001-01-01T00:00:00Z'), 'loaded before it was built'),
         ('no time zone', stamp('UpdatedAt', '2026-12-23T07:00:00'), 'invalid time'), ('impossible date', stamp('UpdatedAt', '2026-12-32T07:00:00Z'), ''), ('a number', stamp('UpdatedAt', 1798012773), 'invalid time'),
         ('another format', stamp('Version', 1), 'another format'), ('the scan starts in the future', put('scanner', 'startedAt', value=at(minutes=-1)), 'started in the future'),
@@ -231,10 +231,10 @@ for name, change, needle in (
 
 
 def outdated(d):
-    d['scanner']['database'].update(UpdatedAt=at(hours=49), NextUpdate=at(hours=-1))
+    d['scanner']['database'].update(UpdatedAt=at(hours=97), NextUpdate=at(hours=73))
 
 
-refused('database: 49 hours old', outdated, 'not current')
+refused('database: 97 hours old', outdated, 'not current')
 print('PASS (synthetic, G03): future, inconsistent and outdated database times are refused')
 
 # G04: every group of packages in all three lists, npm of the baseline included.
@@ -812,29 +812,32 @@ def judged(change=None, now=NOW, start=START):
         return ('outdated: ' if isinstance(e, C['Outdated']) else 'refused: ') + str(e)
 
 
-LATE, OLD, BOTH = ('outdated: vulnerability database is not current: ' + x for x in ('past its next update', 'older than 48 hours', 'older than 48 hours and past its next update'))
+OLD = 'outdated: vulnerability database is not current: older than 96 hours'
 INCIDENT = {'DownloadedAt': '2027-01-01T21:10:18.456740262Z', 'NextUpdate': '2027-01-01T07:08:14.1435781Z', 'UpdatedAt': '2026-12-31T07:08:14.143578721Z', 'Version': 2}
-assert judged(INCIDENT, C['moment']('2027-01-01T21:10:22.601143283Z'), C['moment']('2027-01-01T21:10:13Z')) == LATE  # DB01: CI run 53193360049, attempt 2
+assert judged(INCIDENT, C['moment']('2027-01-01T21:10:22.601143283Z'), C['moment']('2027-01-01T21:10:13Z')) == 'current'  # DB01: CI run 53193360049, attempt 2, was refused for its next update
+for now, expected in (('2027-01-04T07:08:14.143578Z', 'current'), ('2027-01-04T07:08:14.143579Z', OLD)):  # that copy is good for 96 hours
+    assert judged({**INCIDENT, 'DownloadedAt': now}, C['moment'](now), C['moment'](now)) == expected, now
 for name, change, expected in (
-        ('DB02', {}, 'current'), ('DB03 exactly', {'NextUpdate': iso(NOW)}, 'current'), ('DB03 past', {'NextUpdate': iso(NOW - ms(1))}, LATE),
-        ('DB04 exactly', {'UpdatedAt': iso(NOW - hours(48))}, 'current'), ('DB04 past', {'UpdatedAt': iso(NOW - hours(48) - ms(1))}, OLD),
-        ('DB05', {'UpdatedAt': iso(NOW - hours(50)), 'NextUpdate': iso(NOW - hours(2))}, BOTH),
+        ('DB02', {}, 'current'), ('DB03 exactly', {'NextUpdate': iso(NOW)}, 'current'), ('DB03 past', {'NextUpdate': iso(NOW - ms(1))}, 'current'),
+        ('DB04 exactly', {'UpdatedAt': iso(NOW - hours(96))}, 'current'), ('DB04 past', {'UpdatedAt': iso(NOW - hours(96) - ms(1))}, OLD), ('DB04 both', {'UpdatedAt': iso(NOW - hours(96)), 'NextUpdate': iso(NOW - hours(72))}, 'current'),
+        ('DB05', {'UpdatedAt': iso(NOW - hours(98)), 'NextUpdate': iso(NOW - hours(74))}, OLD),
         ('DB06 equal', {'NextUpdate': GOOD['UpdatedAt']}, 'refused: '), ('DB06 before', {'NextUpdate': iso(NOW - hours(4))}, 'refused: '),
         ('DB07 exactly', {'NextUpdate': iso(NOW - hours(3) + days(7))}, 'current'), ('DB07 longer', {'NextUpdate': iso(NOW - hours(3) + days(7) + ms(1))}, 'refused: '),
         ('DB08 after the download', {'UpdatedAt': iso(NOW - ms(4))}, 'refused: '), ('DB08 future', {'UpdatedAt': iso(NOW + ms(1))}, 'refused: '),
         ('DB09 future', {'DownloadedAt': iso(NOW + ms(1))}, 'refused: '), ('DB09 before the start', {'DownloadedAt': iso(START - ms(1))}, 'refused: '),
-        ('DB11 offset', {'NextUpdate': (NOW + hours(3)).astimezone(datetime.timezone(hours(-5))).isoformat()}, 'current'), ('DB11 offset, past', {'NextUpdate': (NOW - ms(1)).astimezone(datetime.timezone(hours(5))).isoformat()}, LATE),
+        ('DB11 offset', {'NextUpdate': (NOW + hours(3)).astimezone(datetime.timezone(hours(-5))).isoformat()}, 'current'), ('DB11 offset, past', {'NextUpdate': (NOW - ms(1)).astimezone(datetime.timezone(hours(5))).isoformat()}, 'current'),
+        ('DB11 offset, old', {'UpdatedAt': (NOW - hours(96) - ms(1)).astimezone(datetime.timezone(hours(5))).isoformat()}, OLD),
         ('DB11 nanoseconds', {'DownloadedAt': NOW.strftime('%Y-%m-%dT%H:%M:%S.000000999Z')}, 'current'),
         ('DB12 no zone', {'NextUpdate': '2026-12-23T15:00:00'}, 'refused: '), ('DB12 no day', {'NextUpdate': '2026-02-30T15:00:00Z'}, None), ('DB12 missing', {'NextUpdate': None}, 'refused: '),
         ('DB13 version', {'Version': 1}, 'refused: '), ('DB13 type', {'Version': '2'}, 'refused: '),
         # Another fault beside the age: never a reason to ask another source.
-        ('old and from another run', {'UpdatedAt': iso(NOW - hours(50)), 'DownloadedAt': iso(START - ms(1))}, 'refused: '), ('old and seven days', {'UpdatedAt': iso(NOW - hours(50)), 'NextUpdate': iso(NOW + days(6))}, 'refused: ')):
+        ('old and from another run', {'UpdatedAt': iso(NOW - hours(98)), 'DownloadedAt': iso(START - ms(1))}, 'refused: '), ('old and seven days', {'UpdatedAt': iso(NOW - hours(98)), 'NextUpdate': iso(NOW + days(6))}, 'refused: ')):
     try:
         found = judged(change)
     except ValueError:
         found = None  # a day that does not exist; every caller treats it as a refusal
     assert found == expected or (expected == 'refused: ' and found.startswith(expected)), (name, found)
-print('PASS (G03, DB01-DB13): the recorded incident and every limit of the rule, to the microsecond; only age alone is called outdated')
+print('PASS (G03, DB01-DB13): the recorded incident and every limit of the rule, to the microsecond; 96 hours are the limit, a passed next update is none, and only age alone is called outdated')
 
 FAKE = '#!' + sys.executable + r''' -I
 import datetime, json, os, signal, subprocess, sys, time
@@ -848,7 +851,7 @@ if '--download-db-only' in a:
     cache = Path(opt('--cache-dir')); n = 1 + sum('--download-db-only' in json.loads(l)['argv'] for l in log.read_text().splitlines()) if log.exists() else 1
     note(kind='database', cacheEmpty=not any(cache.iterdir()), mode=oct(cache.stat().st_mode & 0o777))
     what = plan['database'][n - 1]; print('SECRET-MARKER 429 toomanyrequests'); print('SECRET-MARKER', file=sys.stderr)
-    times = {'current': (-3, 3, 0), 'late': (-38.04, -14.04, 0), 'old': (-50, 40, 0), 'both': (-60, -36, 0), 'early': (-38, -14, -2), 'future': (-3, 3, 1), 'order': (-3, -4, 0)}
+    times = {'current': (-3, 3, 0), 'passed': (-38.04, -14.04, 0), 'late': (-110.04, -86.04, 0), 'old': (-98, 40, 0), 'early': (-110, -86, -2), 'future': (-3, 3, 1), 'order': (-3, -4, 0)}
     if isinstance(what, int): sys.exit(what)
     if what == 'hang':
         child = subprocess.Popen(['/bin/sleep', '60']); (home / 'child').write_text(str(child.pid)); time.sleep(60)
@@ -896,8 +899,8 @@ MIRROR, SOURCE = 'mirror.gcr.io/aquasec/trivy-db:2', 'ghcr.io/aquasecurity/trivy
 WHY = 'vulnerability database is not current: '
 with tempfile.TemporaryDirectory() as tmp:
     # name, what each download gives, accepted, downloads, words of the reason
-    table = (('DB14', ['current'], True, 1, 'accepted after 1 download,'), ('DB15', ['late', 'current'], True, 2, WHY + 'past its next update'), ('DB16', ['old', 'current'], True, 2, WHY + 'older than 48 hours'),
-             ('DB05 in a download', ['both', 'current'], True, 2, 'older than 48 hours and past its next update'), ('DB17 DB19', ['late', 'late', 'current'], False, 2, WHY + 'past its next update'), ('DB18', ['late', 1, 'current'], False, 2, 'the download failed (Trivy ended with 1)'),
+    table = (('DB14', ['current'], True, 1, 'accepted after 1 download,'), ('DB03 in a download', ['passed', 'current'], True, 1, 'accepted after 1 download,'), ('DB15', ['late', 'current'], True, 2, WHY + 'older than 96 hours'), ('DB16', ['old', 'current'], True, 2, WHY + 'older than 96 hours'),
+             ('second one passed', ['late', 'passed', 'current'], True, 2, 'accepted after 2 downloads,'), ('DB17 DB19', ['late', 'late', 'current'], False, 2, WHY + 'older than 96 hours'), ('DB18', ['late', 1, 'current'], False, 2, 'the download failed (Trivy ended with 1)'),
              ('DB21 DB24', [1, 'current'], False, 1, 'the download failed (Trivy ended with 1)'), ('DB23', [75, 'current'], False, 1, 'ended with 75'), ('DB10', ['early', 'current'], False, 1, 'not from this run'),
              ('DB09', ['future', 'current'], False, 1, 'time in the future'), ('DB06', ['order', 'current'], False, 1, 'inconsistent next update'), ('DB25 nothing', ['nothing', 'current'], False, 1, 'incomplete'),
              ('DB25 no metadata', ['no metadata', 'current'], False, 1, 'incomplete'), ('DB25 no file', ['no file', 'current'], False, 1, 'incomplete'), ('DB25 empty file', ['empty file', 'current'], False, 1, 'incomplete'), ('DB25 void', ['void', 'current'], False, 1, 'incomplete'),
@@ -919,7 +922,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The log of the incident: each time, the age and the two sources, and no guess which of them has answered.
     s = Scans(Path(tempfile.mkdtemp(dir=tmp)), 'late', 'late'); summary = s.base / 'summary.md'
     s.load(env={'GITHUB_STEP_SUMMARY': str(summary)}); first, second = summary.read_text().strip().split('\n\n')
-    assert f'Sources in this order: {MIRROR}, {SOURCE}; used: unknown.' in first and f'Sources in this order: {SOURCE}; used: {SOURCE}.' in second and re.search(r'age 1 day, 14:02:\d\d, past its next update by 14:02:\d\d\.$', first), first
+    assert f'Sources in this order: {MIRROR}, {SOURCE}; used: unknown.' in first and f'Sources in this order: {SOURCE}; used: {SOURCE}.' in second and re.search(r'age 4 days, 14:02:\d\d, past its next update by 3 days, 14:02:\d\d\.$', first), first
     # DB30: no variable, configuration or credential of the runner reaches the program.
     s = Scans(Path(tempfile.mkdtemp(dir=tmp)), 'current')
     assert s.load(env={'TRIVY_DB_REPOSITORY': 'example.org/x', 'TRIVY_INSECURE': 'true', 'DOCKER_CONFIG': '/secret', 'HTTPS_PROXY': 'http://example.org'}) == 0

@@ -34,7 +34,9 @@ from pathlib import Path
 TRIVY = '0.77.0'
 FAMILY = ('busybox', 'busybox-binsh', 'ssl_client')
 CORRECTED = (1, 38, 0, 13)
-DATABASE_AGE = datetime.timedelta(hours=48)
+# The owner's decision of 2 January 2027, after Trivy published no database for days: the age decides. Its own next update
+# (a day after it was built) is checked for sense and shown in the log, and no longer makes it too old.
+DATABASE_AGE = datetime.timedelta(hours=96)
 SHA = re.compile(r'sha256:[0-9a-f]{64}')
 PROPERTY = 'aquasecurity:trivy:'
 APK_DATABASE = ('/lib/apk/db/installed', '/usr/lib/apk/db/installed')
@@ -368,16 +370,15 @@ def corrected(version):
 
 
 def current_database(database, started, now):
-    """Built before it was loaded, loaded by this run, and not outdated by its own or our measure."""
+    """Built before it was loaded, loaded by this run, and at most 96 hours old."""
     need(isinstance(database, dict) and database.get('Version') == 2, 'vulnerability database is missing or has another format')
     updated, downloaded, following = (moment(database.get(k)) for k in ('UpdatedAt', 'DownloadedAt', 'NextUpdate'))
     need(updated <= now and downloaded <= now, 'vulnerability database has a time in the future')
     need(updated <= downloaded, 'vulnerability database was loaded before it was built')
     need(updated < following <= updated + datetime.timedelta(days=7), 'vulnerability database has an inconsistent next update')
     need(downloaded >= started, 'vulnerability database is not from this run')
-    late = [*(['older than 48 hours'] if now - updated > DATABASE_AGE else []), *(['past its next update'] if now > following else [])]
-    if late:
-        raise Outdated('vulnerability database is not current: ' + ' and '.join(late))
+    if now - updated > DATABASE_AGE:
+        raise Outdated('vulnerability database is not current: older than 96 hours')
     return downloaded
 
 

@@ -153,13 +153,13 @@ What remains: the entry point is the workflow file of the release commit, becaus
 
 `ci`, `security scan` and both stages of a release scan images with the Trivy of this source. `scripts/vulnerability-database.py` loads its database once for each group of scans, before the first one: for the server image, for both integration images together, and for the kept integration image. All reports and bills of materials of a group come from that copy.
 
-A copy is accepted if it was built at most 48 hours ago, its own next update is not past, all its times fit together and it was loaded by this very attempt. The first download names two sources, `mirror.gcr.io/aquasec/trivy-db:2` and `ghcr.io/aquasecurity/trivy-db:2`. Trivy goes on to the second one by itself when the first answers with 429 or 5xx. If the copy is in order but too old, `ghcr.io` is asked once more, alone, because a mirror can lag behind. There is no third download and no waiting. Every other fault ends the step at once. Each download may take 120 seconds.
+A copy is accepted if it was built at most 96 hours ago, all its times fit together and it was loaded by this very attempt. Its own next update, a day after it was built, is shown in the log and is no limit: a copy can be used although Trivy should have published a newer one. What became known since it was built is then missing from the scan. Until 2 January 2027 the limits were 48 hours and the next update. The first download names two sources, `mirror.gcr.io/aquasec/trivy-db:2` and `ghcr.io/aquasecurity/trivy-db:2`. Trivy goes on to the second one by itself when the first answers with 429 or 5xx. If the copy is in order but too old, `ghcr.io` is asked once more, alone, because a mirror can lag behind. There is no third download and no waiting. Every other fault ends the step at once. Each download may take 120 seconds.
 
 The log has a line for each attempt, with the times of the copy and the reason:
 
 | Reason | Means |
 |---|---|
-| not current: older than 48 hours, past its next update | The copy is genuine and too old. After the second attempt: both sources are behind. Only a new run later helps. |
+| not current: older than 96 hours | The copy is genuine and too old. After the second attempt: both sources are behind. Only a new run later helps. |
 | the download failed, did not end within 120 seconds | No copy. Look at the state of the registries and run again. |
 | incomplete, no readable times or format, inconsistent next update, not from this run | The copy cannot be trusted. Do not run again before you know why. |
 | has changed during the scans | Something wrote to the copy while it was in use. Nothing of this group counts. |

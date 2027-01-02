@@ -200,7 +200,7 @@ if '--download-db-only' in a:  # no image and no result yet: a SIMULATED databas
     assert sources in (['mirror.gcr.io/aquasec/trivy-db:2', 'ghcr.io/aquasecurity/trivy-db:2'], ['ghcr.io/aquasecurity/trivy-db:2']), sources
     with (S / 'downloads').open('a') as f: f.write(str(len(sources)) + '\n')
     db = Path(opt('--cache-dir')) / 'db'; db.mkdir()
-    stale = 60 * 24 * 3 if state.get('staleDatabase') or (state.get('staleMirror') and len(sources) == 2) else 0
+    stale = 60 * 24 * 5 if state.get('staleDatabase') or (state.get('staleMirror') and len(sources) == 2) else 0
     (db / 'trivy.db').write_text('SIMULATED database, ' + ('of the source' if len(sources) == 1 else 'first'))
     (db / 'metadata.json').write_text(json.dumps({'Version': 2, 'UpdatedAt': z(-300 - stale), 'NextUpdate': z(1000 - stale), 'DownloadedAt': z()}))
     sys.exit()

@@ -451,8 +451,9 @@ def scan_rule(work):
     run('bundled scanner binary missing',results=covered()[:2])
     run('previously fixed findings are back',results=finding('LOW',VulnerabilityID='CVE-2026-97044'))
     run('out of security support',report={'Metadata':{'ImageID':D1,'OS':{'EOSL':True}}})
-    for database in ({'UpdatedAt':z(-80),'NextUpdate':z(-56)},{'DownloadedAt':z(-5)},{'UpdatedAt':z(2)},{'Version':1},{'NextUpdate':z(-7)},{'DownloadedAt':None}):
+    for database in ({'UpdatedAt':z(-97),'NextUpdate':z(-73)},{'DownloadedAt':z(-5)},{'UpdatedAt':z(2)},{'Version':1},{'NextUpdate':z(-7)},{'DownloadedAt':None}):
         run('the vulnerability database is not current',database=database)
+    run(database={'UpdatedAt':z(-95),'NextUpdate':z(-71)}) # past its next update, and within 96 hours
     for bill in ({'components':[]},{'bomFormat':'other'},{'vulnerabilities':[{'id':'x'}]}):
         run('incomplete bill of materials',bill=bill)
     print('PASS: every severity, missing coverage, a returned finding, a stale, future or cached database and an incomplete bill of materials fail the scan')
